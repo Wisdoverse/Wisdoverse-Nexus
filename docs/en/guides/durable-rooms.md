@@ -148,3 +148,17 @@ NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_agent_smoke.sh
 ```
 
 The script builds the locked SQLx gateway and starts PostgreSQL 16 in Docker. After the streaming provider sends partial output, the script kills the gateway process. It restarts the gateway and checks completed, cancelled and interrupted runs, exclusive cursors and scoped retries. It also checks revocation, erasure, a database outage and restoration into a separate empty database. The report records provider dispatch counts, source and binary identities, restore time and cleanup in `artifacts/m3-agent/report.json`.
+
+### Assistant recovery on commit `89e65b5d`
+
+On 2026-11-29 the SQLx gateway passed six recovery scenarios against PostgreSQL 16.16. The independent streaming fixture counted one model dispatch for each of nine distinct invocations.
+
+| Check | Local observation |
+| --- | --- |
+| Kill during a partial answer | An authenticated client verified all four earlier runs after 1.284 s. The interrupted run retained its partial answer and received one terminal event at cursor 5. |
+| Stop PostgreSQL | Readiness, agent requests and member export returned 503. Liveness returned 200. Recovery checks passed 2.289 s after the database restarted. |
+| Erase data and restore | Erasure removed 4 runs. Restoring the post-erasure backup into an empty database and verifying via clients took 11.799 s. The database contained 5 runs, 5 source links and zero erased retry keys. |
+| Restart the Compose gateway | Readiness returned in 1.803 s. The original key returned the same run with zero additional provider calls. A new key reached the restarted provider once. |
+
+The Docker room-only profile also restored 10 rooms and 10,000 messages on this revision.
+Both drills use a single tenant and synthetic data. Scheduled backup RPO was `NOT_RUN`. Multi-writer deployment, production recovery and 24-hour load testing require separate qualification.
