@@ -133,6 +133,33 @@ async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
     );
     assert_eq!(history.messages[0].text, " first ");
     assert_eq!(history.messages[1].reply_to.as_deref(), Some("a"));
+    assert_eq!(
+        rooms
+            .agent_source_messages("legacy", "member", &[], 1)
+            .await
+            .unwrap(),
+        history.messages[1..],
+    );
+    let chosen = rooms
+        .agent_source_messages("legacy", "owner", &["b".into(), "a".into()], 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        chosen.iter().map(|msg| msg.id.as_str()).collect::<Vec<_>>(),
+        ["b", "a"]
+    );
+    assert!(matches!(
+        rooms
+            .agent_source_messages("legacy", "member", &["missing".into()], 1)
+            .await,
+        Err(RoomCommandError::Validation(_))
+    ));
+    assert_eq!(
+        rooms
+            .agent_source_messages("legacy", "outsider", &[], 1)
+            .await,
+        Err(RoomCommandError::Forbidden)
+    );
     rooms.delete_room("legacy").await.unwrap();
     fixture.clean().await;
 }
@@ -483,3 +510,5 @@ async fn history_excludes_content_committed_after_the_authorized_snapshot() {
     ));
     fixture.clean().await;
 }
+
+mod durable_agent;

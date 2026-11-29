@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  canRetryAgent,
   createAgentRunController,
   type AgentRun,
   type AgentView,
@@ -38,9 +39,23 @@ const completed: AgentRun = {
   errorCode: null,
   events: [],
 };
+const running: AgentRun = {
+  ...completed,
+  status: "running",
+  answer: "partial answer",
+  finishedAt: null,
+  latencyMs: null,
+};
+const interrupted: AgentRun = {
+  ...running,
+  status: "failed",
+  finishedAt: 2,
+  latencyMs: 1,
+  errorCode: "AGENT_INTERRUPTED",
+};
 const port = () => ({
   capabilities: vi.fn().mockResolvedValue(capabilities),
-  invoke: vi.fn().mockResolvedValue(completed),
+  invoke: vi.fn().mockResolvedValue(running),
   read: vi.fn().mockResolvedValue(completed),
   cancel: vi.fn().mockResolvedValue(completed),
 });
@@ -48,7 +63,9 @@ const port = () => ({
 describe("room assistant observation and recovery", () => {
   it("reuses the request identity after losing the invocation acknowledgement", async () => {
     const api = port();
-    api.invoke.mockRejectedValueOnce(new Error("acknowledgement lost"));
+    api.invoke
+      .mockRejectedValueOnce(new Error("acknowledgement lost"))
+      .mockResolvedValueOnce(interrupted);
     const views: AgentView[] = [];
     const controller = createAgentRunController(
       "room-1",
@@ -58,10 +75,75 @@ describe("room assistant observation and recovery", () => {
     await controller.initialize();
     await controller.invoke("Summarize this room");
     expect(views.at(-1)?.error).toContain("Retry");
+    expect(canRetryAgent(views.at(-1)!)).toBe(true);
     await controller.retry();
     expect(api.invoke).toHaveBeenCalledTimes(2);
     expect(api.invoke.mock.calls[0][1]).toEqual(api.invoke.mock.calls[1][1]);
-    expect(views.at(-1)?.run?.answer).toBe("private answer");
+    expect(views.at(-1)).toMatchObject({ run: interrupted, busy: false });
+    expect(views.at(-1)?.error).toContain("Ask again");
+    expect(canRetryAgent(views.at(-1)!)).toBe(false);
+    await controller.retry();
+    expect(api.invoke).toHaveBeenCalledTimes(2);
+    expect(api.read).not.toHaveBeenCalled();
+
+    await controller.invoke("Summarize this room");
+    expect(api.invoke.mock.calls[2][1].clientRunId).not.toBe(
+      api.invoke.mock.calls[0][1].clientRunId,
+    );
+    controller.dispose();
+  });
+
+  it("keeps the accepted run and partial answer when storage is unavailable", async () => {
+    const api = port();
+    api.read
+      .mockRejectedValueOnce({
+        response: { status: 503, data: { code: "AGENT_STORAGE_UNAVAILABLE" } },
+      })
+      .mockResolvedValueOnce(interrupted);
+    const emit = vi.fn();
+    const controller = createAgentRunController("room-1", emit, api);
+    await controller.invoke("Summarize");
+    expect(emit.mock.lastCall?.[0]).toMatchObject({ run: running, busy: false });
+    expect(emit.mock.lastCall?.[0].error).toContain("storage");
+    expect(canRetryAgent(emit.mock.lastCall![0])).toBe(true);
+
+    await controller.retry();
+    expect(api.invoke).toHaveBeenCalledTimes(1);
+    expect(api.read.mock.calls.map((call) => call[1])).toEqual([running.id, running.id]);
+    expect(emit.mock.lastCall?.[0]).toMatchObject({ run: interrupted, busy: false });
+    expect(canRetryAgent(emit.mock.lastCall![0])).toBe(false);
+    controller.dispose();
+  });
+
+  it.each([
+    ["retry", "AGENT_RUN_NOT_FOUND"],
+    ["cancel", "ROOM_NOT_FOUND"],
+  ] as const)("clears an erased run from %s and allows a new question", async (action, code) => {
+    const api = port();
+    api.read.mockRejectedValueOnce({
+      response: { status: 503, data: { code: "AGENT_STORAGE_UNAVAILABLE" } },
+    });
+    const emit = vi.fn();
+    const controller = createAgentRunController("room-1", emit, api);
+    await controller.initialize();
+    await controller.invoke("Summarize");
+    expect(emit.mock.lastCall?.[0].run).toBe(running);
+
+    const endpoint = action === "retry" ? api.read : api.cancel;
+    endpoint.mockRejectedValueOnce({ response: { status: 404, data: { code } } });
+    await controller[action]();
+    const erased = emit.mock.lastCall![0];
+    expect(erased).toMatchObject({ run: null, busy: false, capabilities });
+    expect(erased.error).toMatch(/expired or was deleted/);
+    expect(canRetryAgent(erased)).toBe(false);
+
+    await controller.retry();
+    expect(api.invoke).toHaveBeenCalledTimes(1);
+    expect(api.capabilities).toHaveBeenCalledTimes(1);
+    await controller.invoke("A new question");
+    expect(api.invoke.mock.calls[1][1].clientRunId).not.toBe(
+      api.invoke.mock.calls[0][1].clientRunId,
+    );
     controller.dispose();
   });
 
@@ -74,10 +156,13 @@ describe("room assistant observation and recovery", () => {
       api,
     );
     await controller.initialize();
+    api.read
+      .mockRejectedValueOnce(new Error("observation interrupted"))
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { code: "AGENT_ACCESS_DENIED" } },
+      });
     await controller.invoke("Summarize");
-    api.read.mockRejectedValueOnce({
-      response: { status: 403, data: { code: "AGENT_ACCESS_DENIED" } },
-    });
+    expect(views.at(-1)?.run?.answer).toBe(running.answer);
     await controller.retry();
     expect(views.at(-1)?.run).toBeNull();
     expect(views.at(-1)?.capabilities).toBeNull();

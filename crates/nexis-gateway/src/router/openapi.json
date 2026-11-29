@@ -376,7 +376,7 @@
     },
     "/v1/members/me/export": {
       "get": {
-        "summary": "Export authenticated member data",
+        "summary": "Export authenticated member data, including retained authorized assistant runs",
         "security": [
           {
             "bearerAuth": []
@@ -384,7 +384,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Member data export"
+            "description": "Member data export",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberDataExport"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -400,7 +407,7 @@
     },
     "/v1/members/me": {
       "delete": {
-        "summary": "Delete authenticated member data",
+        "summary": "Delete authenticated member data and dependent assistant runs",
         "security": [
           {
             "bearerAuth": []
@@ -408,7 +415,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Deletion completed"
+            "description": "Deletion receipt; deleted_items.agent_runs reports assistant run records removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionReceipt"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -421,6 +435,16 @@
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionRequest"
+              }
+            }
           }
         }
       }
@@ -940,7 +964,7 @@
     },
     "/v1/rooms/{room_id}/agent-runs": {
       "post": {
-        "summary": "Explicit human invocation; clientRunId is an idempotency key within the one-hour process retry window",
+        "summary": "Explicit human invocation; clientRunId replay is scoped to actor and room, fingerprints the full request, and is retained for one hour after terminal completion",
         "security": [
           {
             "bearerAuth": []
@@ -958,7 +982,7 @@
         ],
         "responses": {
           "202": {
-            "description": "Authorized result",
+            "description": "Run admission committed (in PostgreSQL mode) or accepted in memory; provider execution is asynchronous.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1018,7 +1042,17 @@
             }
           },
           "503": {
-            "description": "Request rejected; code and error contain no provider response or credentials",
+            "description": "Provider disabled, run capacity exhausted, or run storage unavailable before acceptance. PostgreSQL admission is acknowledged only after commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request deadline elapsed before run acceptance; this does not represent an asynchronous provider failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1037,12 +1071,13 @@
               }
             }
           }
-        }
+        },
+        "description": "In PostgreSQL mode, the run, replay key, and request fingerprint commit before HTTP 202; an identical retry returns the same run across gateway restarts during the retention window. In memory mode, run and replay state do not survive a process restart. Provider execution starts after acceptance; asynchronous provider failures are reported on the run and do not change the invocation response."
       }
     },
     "/v1/rooms/{room_id}/agent-runs/{run_id}": {
       "get": {
-        "summary": "Read current run; room permission checked on every read",
+        "summary": "Read current run; room permission checked on every read. PostgreSQL runs survive restarts; recovered interrupted runs are terminal failed runs.",
         "security": [
           {
             "bearerAuth": []
@@ -1068,7 +1103,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Authorized result",
+            "description": "Run state. Startup recovery reports interrupted work as status failed with errorCode AGENT_INTERRUPTED.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1128,7 +1163,7 @@
             }
           },
           "503": {
-            "description": "Request rejected; code and error contain no provider response or credentials",
+            "description": "PostgreSQL run storage is unavailable; returned as AGENT_STORAGE_UNAVAILABLE, distinct from a recovered AGENT_INTERRUPTED run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1142,7 +1177,7 @@
     },
     "/v1/rooms/{room_id}/agent-runs/{run_id}/events": {
       "get": {
-        "summary": "Poll ordered events after the exclusive sequence cursor; terminal status stops observation",
+        "summary": "Poll ordered events strictly after the exclusive sequence cursor; terminal status stops observation. Fetch the run for its terminal errorCode.",
         "security": [
           {
             "bearerAuth": []
@@ -1177,7 +1212,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Authorized result",
+            "description": "Events with sequence greater than after and the current status; recovered interruption appears as status failed and a terminal failed event.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1237,7 +1272,7 @@
             }
           },
           "503": {
-            "description": "Request rejected; code and error contain no provider response or credentials",
+            "description": "PostgreSQL run storage is unavailable (AGENT_STORAGE_UNAVAILABLE).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1337,7 +1372,7 @@
             }
           },
           "503": {
-            "description": "Request rejected; code and error contain no provider response or credentials",
+            "description": "PostgreSQL run storage is unavailable (AGENT_STORAGE_UNAVAILABLE).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1834,7 +1869,8 @@
               "completed",
               "failed",
               "cancelled"
-            ]
+            ],
+            "description": "A run interrupted by gateway restart is terminal status failed with errorCode AGENT_INTERRUPTED; interrupted is not a separate status value."
           },
           "answer": {
             "type": "string"
@@ -1880,7 +1916,8 @@
           },
           "errorCode": {
             "type": "string",
-            "nullable": true
+            "nullable": true,
+            "description": "Terminal run failure code. Restart recovery uses AGENT_INTERRUPTED; AGENT_STORAGE_UNAVAILABLE is a separate HTTP 503 response."
           },
           "events": {
             "type": "array",
@@ -2009,7 +2046,8 @@
               "completed",
               "failed",
               "cancelled"
-            ]
+            ],
+            "description": "Current run status; a recovered interrupted run is failed."
           }
         },
         "additionalProperties": false
@@ -2028,6 +2066,245 @@
           }
         },
         "additionalProperties": false
+      },
+      "MemberDataExport": {
+        "type": "object",
+        "description": "Authenticated member export, including retained authorized assistant runs.",
+        "required": [
+          "member",
+          "messages",
+          "rooms",
+          "agent_runs",
+          "exported_at",
+          "format"
+        ],
+        "properties": {
+          "member": {
+            "$ref": "#/components/schemas/ExportMember"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportMessage"
+            }
+          },
+          "rooms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportRoom"
+            }
+          },
+          "agent_runs": {
+            "type": "array",
+            "description": "Retained runs invoked by this member that remain authorized in their room and source messages. Contains answers, source IDs, usage, status, and error code; it omits prompts and event streams.",
+            "items": {
+              "$ref": "#/components/schemas/RunSubjectRecord"
+            }
+          },
+          "exported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "json"
+            ]
+          }
+        }
+      },
+      "ExportMember": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExportMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "room_id",
+          "sender",
+          "content"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "room_id": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      },
+      "ExportRoom": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "topic"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "RunSubjectRecord": {
+        "type": "object",
+        "description": "Privacy export projection of a retained run; field names use snake_case.",
+        "required": [
+          "id",
+          "room_id",
+          "status",
+          "created_at",
+          "finished_at",
+          "answer",
+          "source_message_ids",
+          "usage",
+          "error_code"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "room_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in milliseconds."
+          },
+          "finished_at": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Unix time in milliseconds."
+          },
+          "answer": {
+            "type": "string"
+          },
+          "source_message_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AgentUsage"
+          },
+          "error_code": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "DeletionRequest": {
+        "type": "object",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "DeletionReceipt": {
+        "type": "object",
+        "required": [
+          "status",
+          "deleted_at",
+          "deleted_items",
+          "retention_until"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "deleted"
+            ]
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deleted_items": {
+            "$ref": "#/components/schemas/DeletedItems"
+          },
+          "retention_until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DeletedItems": {
+        "type": "object",
+        "required": [
+          "messages",
+          "rooms_created",
+          "agent_runs"
+        ],
+        "properties": {
+          "messages": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rooms_created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "agent_runs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Number of assistant run records removed for this member, including records removed with rooms they created."
+          }
+        }
       }
     }
   }

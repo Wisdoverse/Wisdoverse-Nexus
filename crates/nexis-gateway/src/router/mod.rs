@@ -17,6 +17,9 @@ use std::time::Instant;
 use tracing::Instrument;
 use uuid::Uuid;
 
+#[cfg(feature = "persistence-sqlx")]
+use crate::agent_runs::postgres::SqlxAgentRunRepository;
+use crate::agent_runs::{infrastructure::configured_provider, AgentApplication};
 use crate::connection::WebSocketState;
 use crate::metrics::{
     export as export_metrics, HTTP_LATENCY, HTTP_REQUESTS_TOTAL, HTTP_RESPONSES,
@@ -29,12 +32,12 @@ use crate::search::{SearchApplication, SearchInterfaceState, SearchService};
 #[derive(Clone)]
 pub(crate) struct AppState {
     rooms: RoomApplication,
-    agents: crate::agent_runs::AgentApplication,
+    agents: AgentApplication,
     privacy: PrivacyApplication,
     search_application: Option<SearchApplication>,
     ws_state: WebSocketState,
     #[cfg(feature = "persistence-sqlx")]
-    database: Option<crate::db::DatabasePool>,
+    durable_runs: Option<Arc<SqlxAgentRunRepository>>,
 }
 
 impl Default for AppState {
@@ -45,18 +48,20 @@ impl Default for AppState {
 
 impl AppState {
     fn try_new(rooms: RoomApplication) -> Result<Self, crate::agent_runs::domain::RunError> {
-        Ok(Self {
-            agents: crate::agent_runs::AgentApplication::new(
-                rooms.clone(),
-                crate::agent_runs::infrastructure::configured_provider()?,
-            ),
-            privacy: PrivacyApplication::new(rooms.clone()),
+        let agents = AgentApplication::new(rooms.clone(), configured_provider()?);
+        Ok(Self::with_agents(rooms, agents))
+    }
+
+    fn with_agents(rooms: RoomApplication, agents: AgentApplication) -> Self {
+        Self {
+            privacy: PrivacyApplication::with_agents(rooms.clone(), agents.clone()),
+            agents,
             ws_state: WebSocketState::default().with_rooms(rooms.clone()),
             rooms,
             search_application: None,
             #[cfg(feature = "persistence-sqlx")]
-            database: None,
-        })
+            durable_runs: None,
+        }
     }
 }
 
@@ -71,9 +76,14 @@ impl AppState {
     }
 }
 
+#[async_trait::async_trait]
 impl RoomInterfaceState for AppState {
     fn rooms(&self) -> &RoomApplication {
         &self.rooms
+    }
+
+    async fn delete_room_data(&self, id: &str) -> Result<(), crate::rooms::RoomCommandError> {
+        self.privacy.delete_room_data(id).await
     }
 }
 
@@ -178,8 +188,17 @@ async fn postgres_routes() -> anyhow::Result<Router> {
     let rooms = RoomApplication::new(Arc::new(crate::rooms::SqlxRoomRepository::new(
         pool.clone(),
     )));
-    let mut state = AppState::try_new(rooms)?;
-    state.database = Some(pool);
+    let provider = configured_provider()?;
+    let runs = Arc::new(if provider.is_some() {
+        SqlxAgentRunRepository::start(pool).await?
+    } else {
+        SqlxAgentRunRepository::observer(pool)
+    });
+    let agents = AgentApplication::with_repository(rooms.clone(), provider, runs.clone());
+    agents.recover_interrupted().await?;
+    agents.start_maintenance();
+    let mut state = AppState::with_agents(rooms, agents);
+    state.durable_runs = Some(runs);
     Ok(routes_with_state(state))
 }
 
@@ -215,10 +234,9 @@ async fn readiness_check(
     #[cfg(feature = "persistence-sqlx")] State(state): State<SharedState>,
 ) -> StatusCode {
     #[cfg(feature = "persistence-sqlx")]
-    if let Some(pool) = state.database {
-        let ping = sqlx::query("SELECT 1").execute(&pool);
+    if let Some(runs) = state.durable_runs {
         if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), ping).await,
+            tokio::time::timeout(std::time::Duration::from_secs(2), runs.ready()).await,
             Ok(Ok(_))
         ) {
             return StatusCode::SERVICE_UNAVAILABLE;

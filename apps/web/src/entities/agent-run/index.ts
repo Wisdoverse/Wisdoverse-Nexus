@@ -1,4 +1,5 @@
 export {
+  canRetryAgent,
   createAgentRunController,
   initialAgentView,
   terminalRun,

@@ -10,15 +10,19 @@ export interface AgentView {
   run: AgentRun | null;
   busy: boolean;
   error: string | null;
+  retryable: boolean;
 }
 export const initialAgentView: AgentView = {
   capabilities: null,
   run: null,
   busy: false,
   error: null,
+  retryable: false,
 };
 export const terminalRun = (run: AgentRun) =>
   ["completed", "failed", "cancelled"].includes(run.status);
+export const canRetryAgent = ({ busy, error, retryable, run }: AgentView) =>
+  !busy && !!error && retryable && (!run || !terminalRun(run));
 const messages: Record<string, string> = {
   AGENT_DISABLED: "The assistant is not enabled for this workspace.",
   AGENT_ACCESS_DENIED: "You no longer have access to this room.",
@@ -26,6 +30,8 @@ const messages: Record<string, string> = {
   AGENT_BUDGET_EXCEEDED: "This run reached its output or context limit.",
   AGENT_PROVIDER_FAILED: "The model could not complete this request.",
   AGENT_TIMEOUT: "The assistant reached its time limit.",
+  AGENT_INTERRUPTED: "This run was interrupted. Ask again to start a new run.",
+  AGENT_STORAGE_UNAVAILABLE: "The assistant's storage is temporarily unavailable.",
   INVALID_AGENT_REQUEST: "Check the question and request limits.",
   AGENT_UNSUPPORTED_TENANCY:
     "The assistant is unavailable in this deployment mode.",
@@ -84,6 +90,16 @@ export function createAgentRunController(
       emit(view);
     }
   };
+  const publishRun = (run: AgentRun) =>
+    publish({
+      run,
+      busy: !terminalRun(run),
+      error: run.errorCode
+        ? (messages[run.errorCode] ??
+          "The assistant could not complete this request.")
+        : null,
+      retryable: false,
+    });
   const begin = () => {
     active?.abort();
     active = new AbortController();
@@ -93,10 +109,21 @@ export function createAgentRunController(
   function fail(error: unknown, stamp: number) {
     if (!current(stamp)) return;
     const response = (error as AgentError | null)?.response;
+    if (response?.status === 404 && view.run) {
+      lastRequest = null;
+      publish({
+        run: null,
+        busy: false,
+        error: "This run has expired or was deleted.",
+        retryable: false,
+      });
+      return;
+    }
     const denied = response?.status === 401 || response?.status === 403;
     if (denied) lastRequest = null;
     publish({
       busy: false,
+      retryable: true,
       error:
         messages[response?.data?.code ?? ""] ??
         (denied
@@ -124,14 +151,7 @@ export function createAgentRunController(
         }
         if (!current(stamp)) return;
         if (observer.signal.aborted) break;
-        publish({
-          run,
-          busy: !terminalRun(run),
-          error: run.errorCode
-            ? (messages[run.errorCode] ??
-              "The assistant could not complete this request.")
-            : null,
-        });
+        publishRun(run);
         if (terminalRun(run)) return;
         await sleep(observer.signal, pollMs);
       }
@@ -144,19 +164,19 @@ export function createAgentRunController(
   async function start(request: InvokeAgentOptions) {
     const { stamp, signal } = begin();
     lastRequest = request;
-    publish({ busy: true, error: null, run: null });
+    publish({ busy: true, error: null, retryable: false, run: null });
     try {
       const run = await api.invoke(roomId, request, signal);
       if (!current(stamp)) return;
-      publish({ run });
-      await watch(run.id, stamp, signal);
+      publishRun(run);
+      if (!terminalRun(run)) await watch(run.id, stamp, signal);
     } catch (error) {
       fail(error, stamp);
     }
   }
   async function initialize() {
     const { stamp, signal } = begin();
-    publish({ busy: true, error: null });
+    publish({ busy: true, error: null, retryable: false });
     try {
       const capabilities = await api.capabilities(roomId, signal);
       if (current(stamp)) publish({ capabilities, busy: false });
@@ -177,6 +197,7 @@ export function createAgentRunController(
       });
     },
     async retry() {
+      if (!canRetryAgent(view)) return;
       if (!view.run && lastRequest) {
         await start(lastRequest);
         return;
@@ -184,7 +205,7 @@ export function createAgentRunController(
       if (view.run) {
         const id = view.run.id;
         const { stamp, signal } = begin();
-        publish({ busy: true, error: null });
+        publish({ busy: true, error: null, retryable: false });
         try {
           await watch(id, stamp, signal);
         } catch (error) {
@@ -200,7 +221,7 @@ export function createAgentRunController(
       const { stamp, signal } = begin();
       try {
         const run = await api.cancel(roomId, id, signal);
-        if (current(stamp)) publish({ run, busy: false, error: null });
+        if (current(stamp)) publishRun(run);
       } catch (error) {
         fail(error, stamp);
       }

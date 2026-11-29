@@ -10,9 +10,9 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 use crate::crypto::DataEncryption;
 
 use super::application::{
-    validate_message_text, InviteMemberResult, ListRoomsResult, MemberDataExport,
-    MemberDeletionResult, MemberMessageRecord, MemberRoomRecord, MessageWrite, RoomApplication,
-    RoomCommandError, RoomDetails, RoomRepository, RoomSummary,
+    select_messages, validate_message_text, AgentRunDeletion, InviteMemberResult, ListRoomsResult,
+    MemberDataExport, MemberDeletionResult, MemberMessageRecord, MemberRoomRecord, MessageWrite,
+    RoomApplication, RoomCommandError, RoomDetails, RoomRepository, RoomSummary,
 };
 use super::domain::{Room, StoredMessage};
 
@@ -47,6 +47,32 @@ impl Default for InMemoryRoomRepository {
 }
 
 impl InMemoryRoomRepository {
+    async fn readable_room(
+        &self,
+        id: &str,
+        member: Option<&str>,
+    ) -> Result<Room, RoomCommandError> {
+        let room = self.get_room(id).await?;
+        if let Some(member) = member {
+            if room.creator_id.as_deref() != Some(member) && !self.is_member(id, member).await? {
+                return Err(RoomCommandError::Forbidden);
+            }
+        }
+        Ok(room)
+    }
+
+    fn decode_messages(&self, mut messages: Vec<StoredMessage>) -> Vec<StoredMessage> {
+        if let Some(encryption) = &self.encryption {
+            for msg in &mut messages {
+                match encryption.decrypt_string(&msg.text) {
+                    Ok(text) => msg.text = text,
+                    Err(error) => tracing::warn!("failed to decrypt message {}: {}", msg.id, error),
+                }
+            }
+        }
+        messages
+    }
+
     #[cfg(test)]
     pub fn without_encryption() -> Self {
         Self {
@@ -174,14 +200,7 @@ impl RoomRepository for InMemoryRoomRepository {
         member_id: Option<&str>,
     ) -> Result<RoomDetails, RoomCommandError> {
         let snapshot = self.retries.lock().await;
-        let room = self.get_room(id).await?;
-        if let Some(member_id) = member_id {
-            if room.creator_id.as_deref() != Some(member_id)
-                && !self.is_member(id, member_id).await?
-            {
-                return Err(RoomCommandError::Forbidden);
-            }
-        }
+        let room = self.readable_room(id, member_id).await?;
         let raw_messages = self
             .room_messages
             .read()
@@ -191,22 +210,26 @@ impl RoomRepository for InMemoryRoomRepository {
             .unwrap_or_default();
         drop(snapshot);
 
-        let messages = if let Some(ref enc) = self.encryption {
-            raw_messages
-                .into_iter()
-                .map(|mut msg| {
-                    msg.text = enc.decrypt_string(&msg.text).unwrap_or_else(|error| {
-                        tracing::warn!("failed to decrypt message {}: {}", msg.id, error);
-                        msg.text.clone()
-                    });
-                    msg
-                })
-                .collect()
-        } else {
-            raw_messages
-        };
+        Ok(RoomDetails {
+            room,
+            messages: self.decode_messages(raw_messages),
+        })
+    }
 
-        Ok(RoomDetails { room, messages })
+    async fn source_messages(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, RoomCommandError> {
+        let snapshot = self.retries.lock().await;
+        self.readable_room(room_id, Some(member_id)).await?;
+        let stored = self.room_messages.read().await;
+        let messages = select_messages(stored.get(room_id).map_or(&[], Vec::as_slice), ids, limit)?;
+        drop(stored);
+        drop(snapshot);
+        Ok(self.decode_messages(messages))
     }
 
     async fn invite_member(
@@ -373,6 +396,9 @@ impl RoomRepository for InMemoryRoomRepository {
         Ok(MemberDeletionResult {
             messages: message_count,
             rooms_created,
+            agent_runs: AgentRunDeletion::Pending {
+                removed_rooms: room_ids,
+            },
         })
     }
 }

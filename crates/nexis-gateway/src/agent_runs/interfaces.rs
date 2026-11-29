@@ -136,9 +136,11 @@ fn error(e: RunError) -> Response {
     let status = match e {
         RunError::Forbidden => StatusCode::FORBIDDEN,
         RunError::NotFound => StatusCode::NOT_FOUND,
-        RunError::Disabled | RunError::Capacity | RunError::UnsupportedMode => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+        RunError::Disabled
+        | RunError::Capacity
+        | RunError::UnsupportedMode
+        | RunError::Interrupted
+        | RunError::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         RunError::Provider => StatusCode::BAD_GATEWAY,
         RunError::Conflict => StatusCode::CONFLICT,
         RunError::Timeout => StatusCode::GATEWAY_TIMEOUT,
@@ -201,6 +203,9 @@ async fn mcp<S: AgentInterfaceState>(
                     Ok(sources) => Ok(
                         json!({"content":[{"type":"text","text":json!({"sources":sources}).to_string()}],"isError":false}),
                     ),
+                    Err(RunError::StorageUnavailable) => {
+                        return error(RunError::StorageUnavailable)
+                    }
                     Err(_) => Err((-32001, "Room access denied")),
                 }
             }

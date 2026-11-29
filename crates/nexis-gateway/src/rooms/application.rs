@@ -78,10 +78,17 @@ pub struct MemberDataExport {
     pub rooms: Vec<MemberRoomRecord>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MemberDeletionResult {
     pub messages: i64,
     pub rooms_created: i64,
+    pub agent_runs: AgentRunDeletion,
+}
+
+#[derive(Debug, Clone)]
+pub enum AgentRunDeletion {
+    Committed(u64),
+    Pending { removed_rooms: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +118,16 @@ pub trait RoomRepository: Send + Sync {
         id: &str,
         member_id: Option<&str>,
     ) -> Result<RoomDetails, RoomCommandError>;
+    async fn source_messages(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, RoomCommandError> {
+        let room = self.get_room_details(room_id, Some(member_id)).await?;
+        select_messages(&room.messages, ids, limit)
+    }
     async fn invite_member(
         &self,
         room_id: String,
@@ -178,6 +195,29 @@ pub(super) fn validate_message_text(text: &str) -> Result<(), RoomCommandError> 
         ));
     }
     Ok(())
+}
+
+pub(super) fn select_messages(
+    messages: &[StoredMessage],
+    ids: &[String],
+    limit: usize,
+) -> Result<Vec<StoredMessage>, RoomCommandError> {
+    if ids.is_empty() {
+        return Ok(messages[messages.len().saturating_sub(limit)..].to_vec());
+    }
+    ids.iter()
+        .map(|id| {
+            messages
+                .iter()
+                .find(|message| &message.id == id)
+                .cloned()
+                .ok_or_else(|| {
+                    RoomCommandError::Validation(
+                        "source message is unavailable in this room".into(),
+                    )
+                })
+        })
+        .collect()
 }
 
 /// A committed message, shared by HTTP and realtime consumers.
@@ -325,6 +365,29 @@ impl RoomApplication {
         member_id: &str,
     ) -> Result<RoomDetails, RoomCommandError> {
         self.repository.get_room_details(id, Some(member_id)).await
+    }
+
+    /// Select explicit source IDs in request order, or the last messages in room order.
+    pub async fn agent_source_messages(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, RoomCommandError> {
+        if ids.len() > limit
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| id.is_empty() || id.contains('\0') || ids[..i].contains(id))
+        {
+            return Err(RoomCommandError::Validation(
+                "invalid source message IDs".into(),
+            ));
+        }
+        self.repository
+            .source_messages(room_id, member_id, ids, limit)
+            .await
     }
 
     pub async fn invite_member(

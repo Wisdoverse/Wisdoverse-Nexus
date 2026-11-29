@@ -6,7 +6,7 @@ use sqlx::{postgres::PgRow, PgConnection, PgExecutor, Postgres, Row, Transaction
 use crate::db::DatabasePool;
 
 use super::application::{
-    validate_message_text, InviteMemberResult, ListRoomsResult, MemberDataExport,
+    validate_message_text, AgentRunDeletion, InviteMemberResult, ListRoomsResult, MemberDataExport,
     MemberDeletionResult, MemberMessageRecord, MemberRoomRecord, MessageWrite, RoomCommandError,
     RoomDetails, RoomRepository, RoomSummary,
 };
@@ -114,13 +114,30 @@ async fn lock_room(
         .ok_or(RoomCommandError::RoomNotFound)
 }
 
+async fn readable_room(
+    connection: &mut PgConnection,
+    id: &str,
+    member: Option<&str>,
+) -> Result<Room, RoomCommandError> {
+    let room = load_room(&mut *connection, id).await?;
+    if let Some(member) = member {
+        validate_member_id(member)?;
+        if room.creator_id.as_deref() != Some(member)
+            && !is_room_member(connection, id, member).await?
+        {
+            return Err(RoomCommandError::Forbidden);
+        }
+    }
+    Ok(room)
+}
+
 async fn lock_room_writes(connection: &mut PgConnection) -> Result<(), RoomCommandError> {
     // Order message acceptance, retry capacity checks and member data deletion.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *connection)
         .await
         .map_err(database_error)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(1313167433, 5)")
+    sqlx::query("SELECT nexis_lock_room_writes()")
         .execute(connection)
         .await
         .map_err(database_error)?;
@@ -297,15 +314,7 @@ impl RoomRepository for SqlxRoomRepository {
         member_id: Option<&str>,
     ) -> Result<RoomDetails, RoomCommandError> {
         let mut transaction = self.snapshot().await?;
-        let room = load_room(&mut *transaction, id).await?;
-        if let Some(member_id) = member_id {
-            validate_member_id(member_id)?;
-            if room.creator_id.as_deref() != Some(member_id)
-                && !is_room_member(&mut *transaction, id, member_id).await?
-            {
-                return Err(RoomCommandError::Forbidden);
-            }
-        }
+        let room = readable_room(&mut transaction, id, member_id).await?;
         let rows = sqlx::query(
             "SELECT id, sender_id, reply_to, COALESCE(content_bytes, convert_to(content, 'UTF8')) AS payload \
              FROM messages WHERE room_id = $1 ORDER BY position",
@@ -317,6 +326,50 @@ impl RoomRepository for SqlxRoomRepository {
         let messages = rows.iter().map(parse_message).collect::<Result<_, _>>()?;
         transaction.commit().await.map_err(database_error)?;
         Ok(RoomDetails { room, messages })
+    }
+
+    async fn source_messages(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, RoomCommandError> {
+        let mut transaction = self.snapshot().await?;
+        readable_room(&mut transaction, room_id, Some(member_id)).await?;
+        let rows = if ids.is_empty() {
+            sqlx::query(
+                "SELECT id, sender_id, reply_to, COALESCE(content_bytes, convert_to(content, 'UTF8')) AS payload \
+                 FROM messages WHERE room_id = $1 ORDER BY position DESC LIMIT $2",
+            )
+            .bind(room_id)
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *transaction)
+            .await
+        } else {
+            sqlx::query(
+                "SELECT id, sender_id, reply_to, COALESCE(content_bytes, convert_to(content, 'UTF8')) AS payload \
+                 FROM messages WHERE room_id = $1 AND id = ANY($2) ORDER BY array_position($2, id)",
+            )
+            .bind(room_id)
+            .bind(ids)
+            .fetch_all(&mut *transaction)
+            .await
+        }.map_err(database_error)?;
+        if !ids.is_empty() && rows.len() != ids.len() {
+            return Err(RoomCommandError::Validation(
+                "source message is unavailable in this room".into(),
+            ));
+        }
+        let mut messages = rows
+            .iter()
+            .map(parse_message)
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.is_empty() {
+            messages.reverse();
+        }
+        transaction.commit().await.map_err(database_error)?;
+        Ok(messages)
     }
 
     async fn invite_member(
@@ -450,6 +503,11 @@ impl RoomRepository for SqlxRoomRepository {
         validate_member_id(member_id)?;
         let mut transaction = self.pool.begin().await.map_err(database_error)?;
         lock_room_writes(&mut transaction).await?;
+        let agent_runs: i64 = sqlx::query_scalar("SELECT nexis_delete_member_agent_runs($1)")
+            .bind(member_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(database_error)?;
         sqlx::query("DELETE FROM room_message_retries WHERE sender_id = $1")
             .bind(member_id)
             .execute(&mut *transaction)
@@ -478,6 +536,7 @@ impl RoomRepository for SqlxRoomRepository {
         Ok(MemberDeletionResult {
             messages: i64::try_from(messages.rows_affected()).unwrap_or(i64::MAX),
             rooms_created: i64::try_from(rooms.rows_affected()).unwrap_or(i64::MAX),
+            agent_runs: AgentRunDeletion::Committed(u64::try_from(agent_runs).unwrap_or(0)),
         })
     }
 }

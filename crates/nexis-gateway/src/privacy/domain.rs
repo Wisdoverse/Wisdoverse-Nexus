@@ -1,5 +1,6 @@
 //! Privacy domain types for data subject rights.
 
+use crate::agent_runs::domain::RunSubjectRecord;
 use chrono::{DateTime, Utc};
 
 /// Data export assembled for a member.
@@ -8,6 +9,7 @@ pub struct DataExport {
     pub member: MemberExport,
     pub messages: Vec<MessageExport>,
     pub rooms: Vec<RoomExport>,
+    pub agent_runs: Vec<RunSubjectRecord>,
     pub exported_at: DateTime<Utc>,
     pub format: String,
 }
@@ -46,6 +48,7 @@ pub struct DeletionReceipt {
 pub struct DeletedItems {
     pub messages: i64,
     pub rooms_created: i64,
+    pub agent_runs: u64,
 }
 
 pub const EXPORT_FORMAT_JSON: &str = "json";

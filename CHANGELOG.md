@@ -10,6 +10,11 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- The optional PostgreSQL room assistant preserves acknowledged runs, answers,
+  usage and event cursors across restarts. An interrupted run ends with
+  `AGENT_INTERRUPTED` and its original retry key. Member export and erasure now
+  include retained assistant results.
+
 - Added a single-tenant PostgreSQL room storage profile for Compose. Room membership,
   ordered history and message retry keys survive gateway restarts. The gateway
   checks the database at startup and exposes dependency readiness at `/ready`.

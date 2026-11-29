@@ -3,7 +3,8 @@
 use chrono::{Duration, Utc};
 use tracing::info;
 
-use crate::rooms::{RoomApplication, RoomCommandError};
+use crate::agent_runs::AgentApplication;
+use crate::rooms::{application::AgentRunDeletion, RoomApplication, RoomCommandError};
 
 use super::domain::{
     DataExport, DeletedItems, DeletionReceipt, MemberExport, MessageExport, RoomExport,
@@ -13,11 +14,22 @@ use super::domain::{
 #[derive(Clone)]
 pub struct PrivacyApplication {
     rooms: RoomApplication,
+    agents: Option<AgentApplication>,
 }
 
 impl PrivacyApplication {
     pub fn new(rooms: RoomApplication) -> Self {
-        Self { rooms }
+        Self {
+            rooms,
+            agents: None,
+        }
+    }
+
+    pub fn with_agents(rooms: RoomApplication, agents: AgentApplication) -> Self {
+        Self {
+            rooms,
+            agents: Some(agents),
+        }
     }
 
     pub async fn export_member_data(
@@ -25,6 +37,13 @@ impl PrivacyApplication {
         member_id: &str,
     ) -> Result<DataExport, PrivacyApplicationError> {
         let export = self.rooms.export_member_data(member_id).await?;
+        let agent_runs = match &self.agents {
+            Some(agents) => agents
+                .export_subject(member_id)
+                .await
+                .map_err(|_| PrivacyApplicationError::ServiceUnavailable)?,
+            None => Vec::new(),
+        };
         let now = Utc::now();
         let messages = export
             .messages
@@ -54,6 +73,7 @@ impl PrivacyApplication {
             },
             messages,
             rooms,
+            agent_runs,
             exported_at: now,
             format: EXPORT_FORMAT_JSON.to_string(),
         })
@@ -67,6 +87,20 @@ impl PrivacyApplication {
             return Err(PrivacyApplicationError::ConfirmationRequired);
         }
 
+        if self.agents.is_none() {
+            return self.delete_confirmed_member(command).await;
+        }
+        // A disconnected caller must not cancel derived-data cleanup after room erasure.
+        let app = self.clone();
+        tokio::spawn(async move { app.delete_confirmed_member(command).await })
+            .await
+            .map_err(|_| PrivacyApplicationError::ServiceUnavailable)?
+    }
+
+    async fn delete_confirmed_member(
+        &self,
+        command: DeleteMemberDataCommand,
+    ) -> Result<DeletionReceipt, PrivacyApplicationError> {
         info!("Processing GDPR deletion for member: {}", command.member_id);
 
         let deleted_at = Utc::now();
@@ -76,14 +110,51 @@ impl PrivacyApplication {
             .await
             .map_err(PrivacyApplicationError::from)?;
 
+        let agent_runs = match (deletion.agent_runs, &self.agents) {
+            (AgentRunDeletion::Committed(count), _) => count,
+            (AgentRunDeletion::Pending { removed_rooms }, Some(agents)) => {
+                let mut count = agents
+                    .purge_subject(&command.member_id)
+                    .await
+                    .map_err(|_| PrivacyApplicationError::ServiceUnavailable)?;
+                for room_id in removed_rooms {
+                    count += agents
+                        .purge_room(&room_id)
+                        .await
+                        .map_err(|_| PrivacyApplicationError::ServiceUnavailable)?;
+                }
+                count
+            }
+            (AgentRunDeletion::Pending { .. }, None) => 0,
+        };
+
         Ok(DeletionReceipt {
             deleted_at,
             deleted_items: DeletedItems {
                 messages: deletion.messages,
                 rooms_created: deletion.rooms_created,
+                agent_runs,
             },
             retention_until: deleted_at + Duration::days(RETENTION_DAYS),
         })
+    }
+
+    pub async fn delete_room_data(&self, room_id: &str) -> Result<(), RoomCommandError> {
+        let Some(agents) = self.agents.clone() else {
+            return self.rooms.delete_room(room_id).await;
+        };
+        let rooms = self.rooms.clone();
+        let room_id = room_id.to_owned();
+        tokio::spawn(async move {
+            rooms.delete_room(&room_id).await?;
+            agents
+                .purge_room(&room_id)
+                .await
+                .map_err(|_| RoomCommandError::ServiceUnavailable)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| RoomCommandError::ServiceUnavailable)?
     }
 }
 

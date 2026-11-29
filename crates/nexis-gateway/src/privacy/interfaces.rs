@@ -30,6 +30,7 @@ struct DataExportResponse {
     member: MemberExportData,
     messages: Vec<MessageExportData>,
     rooms: Vec<RoomExportData>,
+    agent_runs: Vec<crate::agent_runs::domain::RunSubjectRecord>,
     exported_at: DateTime<Utc>,
     format: String,
 }
@@ -75,6 +76,7 @@ struct DeletionResponse {
 struct DeletedItemsResponse {
     messages: i64,
     rooms_created: i64,
+    agent_runs: u64,
 }
 
 /// Build privacy routes.
@@ -182,6 +184,7 @@ where
         member,
         messages,
         rooms,
+        agent_runs: export.agent_runs,
         exported_at: export.exported_at,
         format: export.format,
     })
@@ -247,6 +250,7 @@ where
         deleted_items: DeletedItemsResponse {
             messages: deletion.deleted_items.messages,
             rooms_created: deletion.deleted_items.rooms_created,
+            agent_runs: deletion.deleted_items.agent_runs,
         },
         retention_until: deletion.retention_until,
     })

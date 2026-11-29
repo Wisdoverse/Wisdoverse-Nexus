@@ -64,7 +64,9 @@ surfaces and verification commands.
 
 ## Prioritized Milestones
 
-M1 implementation is **merged** in PR #110. M2 passed the synthetic suite and one local real-model smoke. Broader model quality and reviewer acceptance remain open. The [single-tenant PostgreSQL profile](guides/durable-rooms.md) passed a local room crash and restore drill. M3 remains **in progress**. M4 and M5 remain **planned**. See the [room agent guide](guides/room-agent.md). Mark a milestone complete only when its
+M1 implementation is **merged** in PR #110. M2 passed the synthetic suite and one local real-model smoke. Broader model quality and reviewer acceptance remain open. The [single-tenant PostgreSQL profile](guides/durable-rooms.md) supports recovery of room messages and acknowledged assistant runs. M3 remains **in progress**. M4 and M5 remain **planned**.
+
+See the [room agent guide](guides/room-agent.md). Mark a milestone complete only when its
 acceptance checks have passed and the evidence is linked from its public issue
 or pull request. Priority indicates order, not a release date. M1 precedes M2;
 M3 must pass before expanding deployment scope, and M4 requires M2 and M3.
@@ -73,7 +75,7 @@ M5 follows a validated M4 workflow.
 ## Execution and Quality Gates
 
 The [execution standard](guides/roadmap-execution.md) decomposes M1–M5 into
-20 work packages (RD-001–RD-020). RD-001–RD-004 are merged. RD-005–RD-008 have synthetic tests and one local real-model result. RD-009 has a room recovery implementation. RD-010 and RD-011 include partial room-store checks.
+20 work packages (RD-001–RD-020). RD-001–RD-004 are merged. RD-005–RD-008 have synthetic tests and one local real-model result. RD-009 implements room and assistant run recovery for a single PostgreSQL writer. RD-010 and RD-011 have scoped room and assistant checks.
 The remaining packages await their dependencies and exit evidence.
 Assign actual owners before Ready; publish dates only with reviewed estimates.
 

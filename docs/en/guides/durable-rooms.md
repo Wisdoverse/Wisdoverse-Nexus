@@ -42,8 +42,20 @@ Changing the request content returns a conflict. The ledger admits up to 10,000 
 The profile accepts single-tenant credentials. It rejects tenant-scoped credentials.
 Leave `NEXIS_ENCRYPTION_KEY` unset and `NEXIS_ENCRYPTION_ENABLED` disabled.
 The gateway stores new message content as UTF-8 bytes. Protect the database volume and backup archives as plaintext application data.
-Compose disables the room assistant. Agent runs, WebSocket subscriptions and presence remain process-local.
+The base Compose file disables the assistant. WebSocket subscriptions and presence are process-local. Migration 0006 adds agent run storage, and an opt-in override enables the provider.
 Search, external indexes, application-layer message encryption and multi-replica delivery are outside this profile.
+
+## Enable the durable room assistant
+
+Supply `OPENAI_API_BASE`, `OPENAI_DEFAULT_MODEL` and `OPENAI_API_KEY` in addition to the evaluation secrets. Configure a provider reachable from the gateway container. The provider URL requires HTTPS except on loopback inside the gateway’s network namespace.
+
+```bash
+docker compose -p nexis-eval -f docker-compose.m3.yml -f docker-compose.m3-agent.yml --profile m3 up --build --wait -d
+```
+
+The gateway acquires a PostgreSQL writer lock before serving provider traffic. Use one writer. The run ID, retry record, source references and initial event commit before the client receives 202. A restart preserves terminal results and marks interrupted work `failed` with `AGENT_INTERRUPTED`. Recovery and retry read the stored result. Stop this deployment with the same Compose files and project name followed by `--profile m3 down`.
+
+Terminal run state remains readable for one hour. Room deletion or member erasure removes the corresponding answers, events and retry records. A backup can contain answer text and events as well as room content. If you restore an older snapshot, reconcile subsequent erasures before opening access. [Room assistant API](room-agent.md)
 
 ## Migrate an evaluation database
 
@@ -125,4 +137,14 @@ Commit `707eb33800c7468a4c3604316fbc2a2b4954e770` passed one complete drill on D
 | Remove source storage and recover | A separate empty database restored 10 rooms, 10,000 messages, 10 owner relationships, 1 invitation and all 3 expected retry keys. Verifying client histories, permissions and replays took the total recovery time to **16.027 s**. |
 
 The gateway image ID was `sha256:1f067a99ab80aa3c6789797f7e15d4ae091472c70cf050e50e18ba387ec69d68`.
-The seed phase used a fixture-only limit of 20,000 HTTP requests per minute. Scheduled backup RPO was `NOT_RUN`. Production storage, availability, agent state and horizontal delivery require separate qualification.
+The seed phase used a fixture-only limit of 20,000 HTTP requests per minute. Scheduled backup RPO was `NOT_RUN`. This room-only receipt covered schema version 5. The agent recovery drill uses schema version 6. Production storage, availability and horizontal delivery have separate gates.
+
+## Reproduce agent recovery
+
+Use the Python environment above and the repository Rust toolchain.
+
+```bash
+NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_agent_smoke.sh
+```
+
+The script builds the locked SQLx gateway and starts PostgreSQL 16 in Docker. After the streaming provider sends partial output, the script kills the gateway process. It restarts the gateway and checks completed, cancelled and interrupted runs, exclusive cursors and scoped retries. It also checks revocation, erasure, a database outage and restoration into a separate empty database. The report records provider dispatch counts, source and binary identities, restore time and cleanup in `artifacts/m3-agent/report.json`.

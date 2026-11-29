@@ -1,14 +1,24 @@
 //! Agent use cases; provider I/O is behind a port and room access uses the room contract.
 
-use std::{collections::HashMap, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::domain::{self, AgentRun, InvokeAgent, RunError, RunStatus, SourceMessage, Usage};
+use super::domain::{
+    self, AgentRun, InvokeAgent, RunError, RunMutation, RunStatus, SourceMessage, Usage,
+};
+use super::repository::{
+    Admission, MemoryRunRepository, Mutation, RunAdmission, RunRepository, RunSubjectRecord,
+    SourceReference,
+};
 use crate::rooms::{RoomApplication, RoomCommandError};
 
 #[derive(Debug, Clone)]
@@ -39,19 +49,13 @@ pub trait AgentProvider: Send + Sync {
     async fn stream(&self, request: ProviderRequest) -> Result<AgentStream, RunError>;
 }
 
-struct RunEntry {
-    run: AgentRun,
-    expires_at: i64,
-    replay_key: String,
-    fingerprint: [u8; 32],
-}
-
 #[derive(Clone)]
 pub struct AgentApplication {
     rooms: RoomApplication,
     provider: Option<Arc<dyn AgentProvider>>,
-    runs: Arc<Mutex<HashMap<String, RunEntry>>>,
-    capacity: Arc<Semaphore>,
+    repository: Arc<dyn RunRepository>,
+    worker_capacity: Arc<Semaphore>,
+    maintenance: Arc<OnceLock<()>>,
 }
 
 impl AgentApplication {
@@ -62,12 +66,58 @@ impl AgentApplication {
         self.provider.is_some()
     }
     pub fn new(rooms: RoomApplication, provider: Option<Arc<dyn AgentProvider>>) -> Self {
+        let repository = Arc::new(MemoryRunRepository::new(rooms.clone()));
+        Self::with_repository(rooms, provider, repository)
+    }
+
+    pub fn with_repository(
+        rooms: RoomApplication,
+        provider: Option<Arc<dyn AgentProvider>>,
+        repository: Arc<dyn RunRepository>,
+    ) -> Self {
         Self {
             rooms,
             provider,
-            runs: Arc::new(Mutex::new(HashMap::new())),
-            capacity: Arc::new(Semaphore::new(4)),
+            repository,
+            worker_capacity: Arc::new(Semaphore::new(domain::ACTIVE_RUN_LIMIT)),
+            maintenance: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub async fn recover_interrupted(&self) -> Result<(), RunError> {
+        self.repository.maintain(now_millis(), true).await
+    }
+
+    /// Reclaim expired runs and observational state even when no client is polling.
+    pub fn start_maintenance(&self) {
+        self.maintenance.get_or_init(|| {
+            let repository = Arc::downgrade(&self.repository);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let Some(repository) = repository.upgrade() else {
+                        break;
+                    };
+                    if let Err(error) = repository.maintain(now_millis(), false).await {
+                        tracing::warn!(code = error.code(), "agent run maintenance failed");
+                    }
+                }
+            });
+        });
+    }
+
+    pub async fn export_subject(&self, member_id: &str) -> Result<Vec<RunSubjectRecord>, RunError> {
+        self.repository
+            .export_subject(member_id, now_millis())
+            .await
+    }
+
+    pub async fn purge_subject(&self, member_id: &str) -> Result<u64, RunError> {
+        self.repository.purge_subject(member_id).await
+    }
+
+    pub async fn purge_room(&self, room_id: &str) -> Result<u64, RunError> {
+        self.repository.purge_room(room_id).await
     }
 
     pub async fn sources(
@@ -80,48 +130,19 @@ impl AgentApplication {
         if ids.len() > domain::MAX_CONTEXT_MESSAGES {
             return Err(RunError::InvalidRequest);
         }
-        let details = self
+        let selected: Vec<_> = self
             .rooms
-            .get_room_for(room_id, &actor.member_id)
+            .agent_source_messages(room_id, &actor.member_id, ids, domain::MAX_CONTEXT_MESSAGES)
             .await
-            .map_err(room_error)?;
-        let mut selected = Vec::new();
-        if ids.is_empty() {
-            for message in details
-                .messages
-                .into_iter()
-                .rev()
-                .take(domain::MAX_CONTEXT_MESSAGES)
-                .rev()
-            {
-                selected.push(SourceMessage {
-                    room_id: room_id.to_string(),
-                    message_id: message.id,
-                    sender: message.sender,
-                    text: message.text,
-                });
-            }
-        } else {
-            for id in ids {
-                let message = details
-                    .messages
-                    .iter()
-                    .find(|message| &message.id == id)
-                    .ok_or(RunError::InvalidRequest)?;
-                if selected
-                    .iter()
-                    .any(|source: &SourceMessage| &source.message_id == id)
-                {
-                    return Err(RunError::InvalidRequest);
-                }
-                selected.push(SourceMessage {
-                    room_id: room_id.to_string(),
-                    message_id: message.id.clone(),
-                    sender: message.sender.clone(),
-                    text: message.text.clone(),
-                });
-            }
-        }
+            .map_err(room_error)?
+            .into_iter()
+            .map(|message| SourceMessage {
+                room_id: room_id.to_string(),
+                message_id: message.id,
+                sender: message.sender,
+                text: message.text,
+            })
+            .collect();
         if serde_json::to_vec(&selected)
             .map_err(|_| RunError::InvalidRequest)?
             .len()
@@ -153,8 +174,8 @@ impl AgentApplication {
         actor: RunActor,
         command: InvokeAgent,
     ) -> Result<AgentRun, RunError> {
+        let requested_at = now_millis();
         self.authorize(room_id, &actor).await?;
-        let provider = self.provider.clone().ok_or(RunError::Disabled)?;
         if command.prompt.trim().is_empty()
             || command.client_run_id.trim().is_empty()
             || command.client_run_id.len() > 128
@@ -174,18 +195,20 @@ impl AgentApplication {
         let fingerprint: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&command).map_err(|_| RunError::InvalidRequest)?)
                 .into();
+        if let Some(run) = self
+            .repository
+            .replay(
+                room_id,
+                &actor,
+                &command.client_run_id,
+                &fingerprint,
+                now_millis(),
+            )
+            .await?
         {
-            let runs = self.runs.lock().await;
-            if let Some(run) = replay(&runs, room_id, &actor, &command.client_run_id, &fingerprint)?
-            {
-                return Ok(run);
-            }
+            return Ok(run);
         }
-        let permit = self
-            .capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| RunError::Capacity)?;
+        let provider = self.provider.clone().ok_or(RunError::Disabled)?;
         let sources = if let Some(tool) = command.tool.as_deref() {
             self.read_tool(room_id, &actor, tool, &command.source_message_ids)
                 .await?
@@ -193,79 +216,47 @@ impl AgentApplication {
             self.sources(room_id, &actor, &command.source_message_ids)
                 .await?
         };
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut runs = self.runs.lock().await;
-        runs.retain(|_, entry| {
-            entry
-                .run
-                .finished_at
-                .is_none_or(|finished| now - finished < 3_600_000)
-        });
-        if let Some(run) = replay(&runs, room_id, &actor, &command.client_run_id, &fingerprint)? {
-            return Ok(run);
-        }
-        if runs.len() >= 1000
-            || runs
-                .values()
-                .any(|entry| entry.run.room_id == room_id && !entry.run.status.terminal())
-        {
-            return Err(RunError::Capacity);
-        }
-        let id = format!("run_{}", Uuid::new_v4().simple());
-        let trace_id = Uuid::new_v4().to_string();
-        let mut run = AgentRun {
-            contract_version: domain::CONTRACT_VERSION.to_string(),
-            id: id.clone(),
-            room_id: room_id.to_string(),
-            invoked_by: actor.member_id.clone(),
-            agent_id: domain::AGENT_ID.to_string(),
-            agent_name: "Room Assistant".to_string(),
-            trace_id: trace_id.clone(),
-            status: RunStatus::Queued,
-            answer: String::new(),
-            source_message_ids: sources
-                .iter()
-                .map(|source| source.message_id.clone())
-                .collect(),
-            usage: Usage {
-                tool_calls: u32::from(command.tool.is_some()),
-                ..Usage::default()
-            },
-            max_output_tokens: command.max_output_tokens,
-            max_output_bytes: command.max_output_tokens as usize,
-            deadline_ms: command.deadline_ms,
-            created_at: now,
-            finished_at: None,
-            latency_ms: None,
-            error_code: None,
-            events: Vec::new(),
-        };
-        run.event("queued", None, now);
-        if command.tool.is_some() {
-            run.event("tool_completed:room_history", None, now);
-        }
-        let response = run.clone();
-        runs.insert(
-            id.clone(),
-            RunEntry {
+        let run = queued_run(room_id, &actor, &command, &sources, requested_at);
+        let references = sources
+            .iter()
+            .map(|source| SourceReference {
+                message_id: source.message_id.clone(),
+                author: source.sender.clone(),
+                content_digest: Sha256::digest(source.text.as_bytes()).into(),
+            })
+            .collect();
+        // Start cleanup before admission in case storage commits but the acknowledgement is lost.
+        self.start_maintenance();
+        let response = match self
+            .repository
+            .accept(RunAdmission {
                 run,
-                expires_at: actor.expires_at,
-                replay_key: command.client_run_id.clone(),
+                actor: actor.clone(),
+                replay_key: command.client_run_id,
                 fingerprint,
-            },
-        );
-        drop(runs);
+                sources: references,
+            })
+            .await?
+        {
+            Admission::Replay(run) => return Ok(run),
+            Admission::New(run) => run,
+        };
         let app = self.clone();
+        let accepted = response.clone();
+        let trace_id = accepted.trace_id.clone();
         tokio::spawn(async move {
-            let deadline = command.deadline_ms;
-            let request = ProviderRequest {
-                prompt: command.prompt,
-                sources,
-                max_output_tokens: command.max_output_tokens,
-                trace_id,
-            };
-            app.execute(id, actor, provider, request, deadline, permit)
-                .await;
+            app.execute(
+                accepted,
+                actor,
+                provider,
+                ProviderRequest {
+                    prompt: command.prompt,
+                    sources,
+                    max_output_tokens: command.max_output_tokens,
+                    trace_id,
+                },
+            )
+            .await;
         });
         Ok(response)
     }
@@ -276,13 +267,7 @@ impl AgentApplication {
         id: &str,
         actor: &RunActor,
     ) -> Result<AgentRun, RunError> {
-        self.authorize(room_id, actor).await?;
-        let runs = self.runs.lock().await;
-        let entry = runs
-            .get(id)
-            .filter(|entry| entry.run.room_id == room_id)
-            .ok_or(RunError::NotFound)?;
-        Ok(entry.run.clone())
+        self.repository.read(room_id, id, actor, now_millis()).await
     }
 
     pub async fn cancel(
@@ -291,21 +276,10 @@ impl AgentApplication {
         id: &str,
         actor: &RunActor,
     ) -> Result<AgentRun, RunError> {
-        let run = self.get(room_id, id, actor).await?;
-        if run.invoked_by != actor.member_id {
-            self.rooms
-                .authorize(room_id, &actor.member_id, true)
-                .await
-                .map_err(room_error)?;
-        }
-        let mut runs = self.runs.lock().await;
-        let entry = runs.get_mut(id).ok_or(RunError::NotFound)?;
-        entry.run.finish(
-            RunStatus::Cancelled,
-            None,
-            chrono::Utc::now().timestamp_millis(),
-        );
-        Ok(entry.run.clone())
+        Ok(self
+            .update(room_id, id, actor, RunMutation::Cancel)
+            .await?
+            .run)
     }
 
     async fn authorize(&self, room_id: &str, actor: &RunActor) -> Result<(), RunError> {
@@ -320,40 +294,45 @@ impl AgentApplication {
 
     async fn execute(
         &self,
-        id: String,
+        accepted: AgentRun,
         actor: RunActor,
         provider: Arc<dyn AgentProvider>,
         request: ProviderRequest,
-        deadline_ms: u64,
-        _permit: OwnedSemaphorePermit,
     ) {
+        let id = &accepted.id;
+        let room = &accepted.room_id;
         let started = std::time::Instant::now();
-        let result = tokio::time::timeout(
-            Duration::from_millis(deadline_ms),
-            self.consume(&id, &actor, provider, request),
-        )
-        .await;
-        let error = match result {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error),
-            Err(_) => Some(RunError::Timeout),
-        };
-        if let Some(error) = error {
-            let mut runs = self.runs.lock().await;
-            if let Some(entry) = runs.get_mut(&id) {
-                entry.run.finish(
-                    RunStatus::Failed,
-                    Some(error.code()),
-                    chrono::Utc::now().timestamp_millis(),
-                );
+        let elapsed = now_millis().saturating_sub(accepted.created_at).max(0) as u64;
+        let remaining = accepted.deadline_ms.saturating_sub(elapsed);
+        let error = if remaining == 0 {
+            Some(RunError::Timeout)
+        } else {
+            match tokio::time::timeout(
+                Duration::from_millis(remaining),
+                self.consume(&accepted, &actor, provider, request),
+            )
+            .await
+            {
+                Ok(Ok(())) => None,
+                Ok(Err(RunError::StorageUnavailable)) => Some(RunError::Interrupted),
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some(RunError::Timeout),
             }
-        }
-        let runs = self.runs.lock().await;
-        if let Some(entry) = runs.get(&id) {
-            let status = match entry.run.status {
+        };
+        let terminal = if let Some(error) = error {
+            // If the terminal write also fails, maintenance retires the abandoned run.
+            self.update(room, id, &actor, RunMutation::Fail(error))
+                .await
+                .map(|update| update.run)
+        } else {
+            self.get(room, id, &actor).await
+        };
+        if let Ok(run) = terminal {
+            let status = match run.status {
                 RunStatus::Completed => "completed",
                 RunStatus::Cancelled => "cancelled",
-                _ => "failed",
+                RunStatus::Failed => "failed",
+                _ => return,
             };
             crate::metrics::AGENT_RUNS_TOTAL
                 .with_label_values(&[status])
@@ -361,133 +340,182 @@ impl AgentApplication {
             crate::metrics::AI_LATENCY
                 .with_label_values(&["openai-compatible"])
                 .observe(started.elapsed().as_secs_f64());
-            tracing::info!(trace_id = %entry.run.trace_id, run_id = %id, status, latency_ms = started.elapsed().as_millis(), "agent run finished");
+            tracing::info!(trace_id = %run.trace_id, run_id = %id, status, latency_ms = started.elapsed().as_millis(), "agent run finished");
         }
     }
 
     async fn consume(
         &self,
-        id: &str,
+        accepted: &AgentRun,
         actor: &RunActor,
         provider: Arc<dyn AgentProvider>,
         request: ProviderRequest,
     ) -> Result<(), RunError> {
+        let room = &accepted.room_id;
+        let id = &accepted.id;
+        let _permit = self
+            .worker_capacity
+            .acquire()
+            .await
+            .map_err(|_| RunError::Capacity)?;
+        if !self
+            .update(room, id, actor, RunMutation::Start)
+            .await?
+            .changed
         {
-            let mut runs = self.runs.lock().await;
-            let entry = runs.get_mut(id).ok_or(RunError::NotFound)?;
-            if entry.run.status.terminal() {
-                return Ok(());
-            }
-            entry.run.status = RunStatus::Running;
-            entry
-                .run
-                .event("running", None, chrono::Utc::now().timestamp_millis());
+            return Ok(());
         }
-        // Poll policy while waiting for headers as well as while receiving streamed content.
-        let mut policy = tokio::time::interval(Duration::from_millis(100));
+        if !self
+            .check_dispatch(room, id, actor, &request.sources)
+            .await?
+        {
+            return Ok(());
+        }
+        // The first policy check and the persisted Start precede all provider I/O.
+        let check_every = Duration::from_millis(100);
+        let mut policy =
+            tokio::time::interval_at(tokio::time::Instant::now() + check_every, check_every);
+        policy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let now = now_millis();
+        if now.div_euclid(1000) >= actor.expires_at {
+            return Err(RunError::Forbidden);
+        }
+        if accepted.past_deadline(now) {
+            return Err(RunError::Timeout);
+        }
         let mut pending = Box::pin(provider.stream(request));
         let mut stream = loop {
             tokio::select! {
                 result = &mut pending => break result?,
-                _ = policy.tick() => { if !self.check_run(id, actor).await? { return Ok(()); } }
+                _ = policy.tick() => {
+                    if !self.repository.worker_active(room, id, actor, now_millis()).await? {
+                        return Ok(());
+                    }
+                }
             }
         };
         loop {
             let next = tokio::select! {
-                _ = policy.tick() => { if !self.check_run(id, actor).await? { return Ok(()); } continue; }
+                _ = policy.tick() => {
+                    if !self.repository.worker_active(room, id, actor, now_millis()).await? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 event = stream.next() => event.ok_or(RunError::Provider)??,
             };
-            if !self.check_run(id, actor).await? {
+            let mutation = match next {
+                ProviderEvent::Delta(text) => RunMutation::Delta(text),
+                ProviderEvent::Usage { input, output } => RunMutation::Usage { input, output },
+                ProviderEvent::Done => RunMutation::Complete,
+            };
+            let update = self.update(room, id, actor, mutation).await?;
+            if !update.changed || update.run.status.terminal() {
                 return Ok(());
-            }
-            let mut runs = self.runs.lock().await;
-            let entry = runs.get_mut(id).ok_or(RunError::NotFound)?;
-            if entry.run.status.terminal() {
-                return Ok(());
-            }
-            match next {
-                ProviderEvent::Delta(text) => {
-                    if entry.run.answer.len() + text.len() > entry.run.max_output_bytes
-                        || entry.run.events.len() >= domain::MAX_EVENTS - 1
-                    {
-                        return Err(RunError::Budget);
-                    }
-                    entry.run.answer.push_str(&text);
-                    entry.run.usage.output_bytes = entry.run.answer.len();
-                    entry
-                        .run
-                        .event("delta", Some(text), chrono::Utc::now().timestamp_millis());
-                }
-                ProviderEvent::Usage { input, output } => {
-                    if output > u64::from(entry.run.max_output_tokens) {
-                        return Err(RunError::Budget);
-                    }
-                    entry.run.usage.input_tokens = Some(input);
-                    entry.run.usage.output_tokens = Some(output);
-                }
-                ProviderEvent::Done => {
-                    if entry.run.answer.trim().is_empty()
-                        || entry.run.usage.input_tokens.is_none()
-                        || entry.run.usage.output_tokens.is_none()
-                    {
-                        return Err(RunError::Provider);
-                    }
-                    entry.run.finish(
-                        RunStatus::Completed,
-                        None,
-                        chrono::Utc::now().timestamp_millis(),
-                    );
-                    return Ok(());
-                }
             }
         }
     }
 
-    async fn check_run(&self, id: &str, actor: &RunActor) -> Result<bool, RunError> {
-        let room_id = {
-            let runs = self.runs.lock().await;
-            let entry = runs.get(id).ok_or(RunError::NotFound)?;
-            if entry.run.status.terminal() {
-                return Ok(false);
-            }
-            if chrono::Utc::now().timestamp() >= entry.expires_at {
+    async fn check_dispatch(
+        &self,
+        room: &str,
+        id: &str,
+        actor: &RunActor,
+        sources: &[SourceMessage],
+    ) -> Result<bool, RunError> {
+        if !sources.is_empty() {
+            let ids = sources
+                .iter()
+                .map(|source| source.message_id.clone())
+                .collect::<Vec<_>>();
+            let current = self
+                .rooms
+                .agent_source_messages(room, &actor.member_id, &ids, ids.len())
+                .await
+                .map_err(|error| match room_error(error) {
+                    RunError::InvalidRequest | RunError::NotFound => RunError::Forbidden,
+                    error => error,
+                })?;
+            if current.len() != sources.len()
+                || !current.iter().zip(sources).all(|(message, source)| {
+                    message.id == source.message_id
+                        && message.sender == source.sender
+                        && message.text == source.text
+                })
+            {
                 return Err(RunError::Forbidden);
             }
-            entry.run.room_id.clone()
-        };
-        self.authorize(&room_id, actor).await?;
-        Ok(true)
+        }
+        self.repository
+            .worker_active(room, id, actor, now_millis())
+            .await
+    }
+
+    async fn update(
+        &self,
+        room: &str,
+        id: &str,
+        actor: &RunActor,
+        mutation: RunMutation,
+    ) -> Result<Mutation, RunError> {
+        self.repository
+            .mutate(room, id, actor, mutation, now_millis())
+            .await
     }
 }
 
-fn replay(
-    runs: &HashMap<String, RunEntry>,
+fn queued_run(
     room_id: &str,
     actor: &RunActor,
-    key: &str,
-    fingerprint: &[u8; 32],
-) -> Result<Option<AgentRun>, RunError> {
-    if let Some(entry) = runs.values().find(|entry| {
-        entry.run.room_id == room_id
-            && entry.run.invoked_by == actor.member_id
-            && entry.replay_key == key
-            && entry
-                .run
-                .finished_at
-                .is_none_or(|finished| chrono::Utc::now().timestamp_millis() - finished < 3_600_000)
-    }) {
-        if &entry.fingerprint != fingerprint {
-            return Err(RunError::Conflict);
-        }
-        return Ok(Some(entry.run.clone()));
+    command: &InvokeAgent,
+    sources: &[SourceMessage],
+    now: i64,
+) -> AgentRun {
+    let id = format!("run_{}", Uuid::new_v4().simple());
+    let trace_id = Uuid::new_v4().to_string();
+    let mut run = AgentRun {
+        contract_version: domain::CONTRACT_VERSION.to_string(),
+        id,
+        room_id: room_id.to_string(),
+        invoked_by: actor.member_id.clone(),
+        agent_id: domain::AGENT_ID.to_string(),
+        agent_name: "Room Assistant".to_string(),
+        trace_id,
+        status: RunStatus::Queued,
+        answer: String::new(),
+        source_message_ids: sources
+            .iter()
+            .map(|source| source.message_id.clone())
+            .collect(),
+        usage: Usage {
+            tool_calls: u32::from(command.tool.is_some()),
+            ..Usage::default()
+        },
+        max_output_tokens: command.max_output_tokens,
+        max_output_bytes: command.max_output_tokens as usize,
+        deadline_ms: command.deadline_ms,
+        created_at: now,
+        finished_at: None,
+        latency_ms: None,
+        error_code: None,
+        events: Vec::new(),
+    };
+    run.event("queued", None, now);
+    if command.tool.is_some() {
+        run.event("tool_completed:room_history", None, now);
     }
-    Ok(None)
+    run
 }
 
-fn room_error(error: RoomCommandError) -> RunError {
+pub(super) fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub(super) fn room_error(error: RoomCommandError) -> RunError {
     match error {
         RoomCommandError::Forbidden => RunError::Forbidden,
         RoomCommandError::RoomNotFound => RunError::NotFound,
+        RoomCommandError::ServiceUnavailable => RunError::StorageUnavailable,
         _ => RunError::InvalidRequest,
     }
 }
@@ -497,6 +525,7 @@ mod tests {
     use super::*;
     use crate::rooms::{CreateRoomCommand, InviteMemberCommand, SendMessageCommand};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Mutex;
 
     #[derive(Clone, Copy)]
     enum Mode {
@@ -618,6 +647,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disconnect_after_request_does_not_abandon_memory_erasure() {
+        use crate::privacy::{DeleteMemberDataCommand, PrivacyApplication};
+
+        for delete_member in [false, true] {
+            let (agents, rooms, id, _) = setup(Mode::Complete).await;
+            let run = agents.invoke(&id, actor("owner"), command()).await.unwrap();
+            assert_eq!(
+                terminal(&agents, &id, &run.id).await.status,
+                RunStatus::Completed
+            );
+            let privacy = PrivacyApplication::with_agents(rooms.clone(), agents.clone());
+            let mut request = Box::pin(async {
+                if delete_member {
+                    privacy
+                        .delete_member_data(DeleteMemberDataCommand {
+                            member_id: "owner".into(),
+                            confirm: true,
+                            reason: None,
+                        })
+                        .await
+                        .unwrap();
+                } else {
+                    privacy.delete_room_data(&id).await.unwrap();
+                }
+            });
+            assert!(futures::poll!(request.as_mut()).is_pending());
+            drop(request);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while rooms.get_room(&id).await.is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(agents.purge_room(&id).await.unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn only_authorized_sources_reach_provider_with_shared_trace_and_usage() {
         let (app, rooms, id, provider) = setup(Mode::Complete).await;
         let source = rooms
@@ -685,6 +753,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lost_admission_reply_replays_without_dispatch_and_expires_after_recovery() {
+        let (app, rooms, room_id, provider) = setup(Mode::Waiting).await;
+        let actor = RunActor {
+            member_id: "owner".to_string(),
+            expires_at: i64::MAX,
+        };
+        let command = command();
+        let run = queued_run(&room_id, &actor, &command, &[], now_millis());
+        let fingerprint = Sha256::digest(serde_json::to_vec(&command).unwrap()).into();
+        let admitted = app
+            .repository
+            .accept(RunAdmission {
+                run: run.clone(),
+                actor: actor.clone(),
+                replay_key: command.client_run_id.clone(),
+                fingerprint,
+                sources: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(admitted, Admission::New(_)));
+
+        let retry = app
+            .invoke(&room_id, actor.clone(), command.clone())
+            .await
+            .unwrap();
+        assert_eq!(retry.id, run.id);
+        assert!(provider.calls.lock().await.is_empty());
+
+        app.recover_interrupted().await.unwrap();
+        let observer = AgentApplication::with_repository(rooms, None, app.repository.clone());
+        let interrupted = observer
+            .invoke(&room_id, actor.clone(), command.clone())
+            .await
+            .unwrap();
+        assert_eq!(interrupted.id, run.id);
+        assert_eq!(interrupted.error_code.as_deref(), Some("AGENT_INTERRUPTED"));
+        assert_eq!(interrupted.events.last().unwrap().kind, "failed");
+        let expiry = interrupted.finished_at.unwrap() + domain::RUN_RETENTION_MS;
+        assert!(matches!(
+            observer
+                .repository
+                .read(&room_id, &run.id, &actor, expiry)
+                .await,
+            Err(RunError::NotFound)
+        ));
+        assert!(observer
+            .repository
+            .replay(
+                &room_id,
+                &actor,
+                &command.client_run_id,
+                &fingerprint,
+                expiry
+            )
+            .await
+            .unwrap()
+            .is_none());
+        observer.repository.maintain(expiry, false).await.unwrap();
+        assert!(observer.export_subject("owner").await.unwrap().is_empty());
+        assert!(provider.calls.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expired_admission_and_an_expired_worker_do_not_call_the_provider() {
+        let (app, _, room_id, provider) = setup(Mode::Waiting).await;
+        let actor = actor("owner");
+        let command = command();
+        let draft = |created_at| RunAdmission {
+            run: queued_run(&room_id, &actor, &command, &[], created_at),
+            actor: actor.clone(),
+            replay_key: command.client_run_id.clone(),
+            fingerprint: Sha256::digest(serde_json::to_vec(&command).unwrap()).into(),
+            sources: Vec::new(),
+        };
+        let elapsed = command.deadline_ms as i64;
+        assert!(matches!(
+            app.repository.accept(draft(now_millis() - elapsed)).await,
+            Err(RunError::Timeout)
+        ));
+
+        let Admission::New(mut accepted) =
+            app.repository.accept(draft(now_millis())).await.unwrap()
+        else {
+            panic!("the expired draft did not reserve the key");
+        };
+        let id = accepted.id.clone();
+        let trace_id = accepted.trace_id.clone();
+        // Simulate a worker scheduled only after the accepted deadline.
+        accepted.created_at = now_millis() - elapsed;
+        app.execute(
+            accepted,
+            actor.clone(),
+            provider.clone(),
+            ProviderRequest {
+                prompt: command.prompt,
+                sources: Vec::new(),
+                max_output_tokens: command.max_output_tokens,
+                trace_id,
+            },
+        )
+        .await;
+        let timed_out = app.get(&room_id, &id, &actor).await.unwrap();
+        assert_eq!(timed_out.error_code.as_deref(), Some("AGENT_TIMEOUT"));
+        assert!(timed_out.events.iter().all(|event| event.kind != "running"));
+        assert!(provider.calls.lock().await.is_empty());
+    }
+
+    #[test]
+    fn event_budget_reserves_the_final_cursor() {
+        let now = now_millis();
+        let mut run = queued_run("room", &actor("owner"), &command(), &[], now);
+        assert!(RunMutation::Start.apply(&mut run, now).unwrap());
+        while run.events.len() < domain::MAX_EVENTS - 1 {
+            assert!(RunMutation::Delta(String::new())
+                .apply(&mut run, now)
+                .unwrap());
+        }
+        assert_eq!(
+            RunMutation::Delta("extra".to_string()).apply(&mut run, now),
+            Err(RunError::Budget)
+        );
+        assert!(RunMutation::Fail(RunError::Budget)
+            .apply(&mut run, now)
+            .unwrap());
+        assert_eq!(run.events.len(), domain::MAX_EVENTS);
+        assert_eq!(
+            run.events.last().unwrap().sequence,
+            domain::MAX_EVENTS as u64
+        );
+        assert!(!RunMutation::Cancel.apply(&mut run, now).unwrap());
+        assert_eq!(run.error_code.as_deref(), Some("AGENT_BUDGET_EXCEEDED"));
+    }
+
+    #[tokio::test]
     async fn revoked_invoker_terminates_waiting_stream_and_loses_read_access() {
         let (app, rooms, id, provider) = setup(Mode::Waiting).await;
         rooms
@@ -736,6 +939,18 @@ mod tests {
         ));
         let cancelled = app.cancel(&id, &run.id, &actor("owner")).await.unwrap();
         assert_eq!(cancelled.status, RunStatus::Cancelled);
+        let late = app
+            .update(
+                &id,
+                &run.id,
+                &actor("owner"),
+                RunMutation::Delta("late".to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(!late.changed);
+        assert_eq!(late.run.answer, cancelled.answer);
+        assert_eq!(late.run.events.len(), cancelled.events.len());
         tokio::time::timeout(Duration::from_secs(2), async {
             while provider.dropped.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;

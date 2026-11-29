@@ -22,8 +22,13 @@ use super::application::{
 };
 
 /// State required by the room HTTP interface.
+#[async_trait::async_trait]
 pub trait RoomInterfaceState: Clone + Send + Sync + 'static {
     fn rooms(&self) -> &RoomApplication;
+
+    async fn delete_room_data(&self, id: &str) -> Result<(), RoomCommandError> {
+        self.rooms().delete_room(id).await
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -502,7 +507,7 @@ where
         return room_command_error_response("delete_room", error, started);
     }
     let operation = "delete_room";
-    if let Err(error) = state.rooms().delete_room(&id).await {
+    if let Err(error) = state.delete_room_data(&id).await {
         return room_command_error_response(operation, error, started);
     }
 

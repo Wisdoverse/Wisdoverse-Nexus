@@ -263,6 +263,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  durable-agent-smoke:
+    name: M3 Durable Agent Recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: durable-agent-smoke
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install smoke dependencies
+        run: python -m pip install -r tests/smoke/requirements.txt
+      - name: Check durable agent crash recovery and PostgreSQL restore
+        run: bash scripts/m3_agent_smoke.sh
+      - name: Retain sanitized agent recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: m3-durable-agent-recovery
+          path: artifacts/m3-agent/report.json
+          if-no-files-found: error
+          retention-days: 30
+
   web-browser:
     name: Web Token Login Browser Paths
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 # Governed room assistant evaluation
 
-M2 implementation supports explicit human invocation, source references, ordered progress/answer events, reported usage, retries and cancellation in the default single-tenant, single-process gateway. It is an engineering preview. The automated local report has **158 passing cases/groups**, including 50 synthetic cases × three repetitions and external MCP/SDK/frontend consumers. Real-model answer quality and human pilot acceptance remain unqualified.
+The default in-memory gateway and the optional single-tenant PostgreSQL profile support explicit human invocation. Clients can inspect sources, progress, answers and usage. They can retry an invocation or cancel a run. The automated local report has **158 passing cases/groups**, including 50 synthetic cases × three repetitions and external MCP/SDK/frontend consumers. Real-model answer quality and human pilot acceptance remain unqualified.
 
 ## Configuration and privacy
 
@@ -13,7 +13,7 @@ OPENAI_DEFAULT_MODEL=<your-configured-model>
 # Inject OPENAI_API_KEY through the deployment secret mechanism.
 ```
 
-The loopback URL illustrates a local OpenAI-compatible server, not a tested model. Hosted endpoints require HTTPS. The supported provider must stream `/chat/completions`, include final `prompt_tokens`/`completion_tokens`, and end with `[DONE]`. Redirects, automatic model retries and model-selected tool calls are disabled. Set `NEXIS_AGENT_ENABLED=false` and restart to disable new runs; in-flight process-local runs are interrupted by restart.
+The loopback URL illustrates a local OpenAI-compatible server, not a tested model. Hosted endpoints require HTTPS. The supported provider must stream `/chat/completions`, include final `prompt_tokens`/`completion_tokens`, and end with `[DONE]`. Redirects, automatic model retries and model-selected tool calls are disabled. Set `NEXIS_AGENT_ENABLED=false` and restart to disable new runs. In PostgreSQL, authorized clients can still read and replay previously accepted invocations.
 
 The provider receives the explicit question and selected room messages, including their identifiers and authors. Web/mobile show this disclosure before invocation. Use synthetic data until the model host, retention policy and cost profile are approved for an opt-in workspace. Private content and credentials must not enter public reports.
 
@@ -36,7 +36,13 @@ Example request:
 {"clientRunId":"synthetic-request-1","prompt":"Summarize these messages","sourceMessageIds":[],"tool":"room_history","maxOutputTokens":1024,"deadlineMs":60000}
 ```
 
-Empty source IDs select the latest 20 messages. Explicit IDs must belong to this room without duplicates. An unsupported tool or foreign source is rejected before model dispatch. Same payload/key replays the same run for the process's one-hour retry window; changing the payload returns 409. Keep the key after a lost acknowledgement. Neither answers nor tool calls write room messages, documents, tasks or external resources.
+Empty source IDs select the latest 20 messages. Explicit IDs must belong to this room without duplicates. The gateway rejects an unsupported tool or foreign source before model dispatch.
+
+Keep the key after a lost acknowledgement. Reusing it with the same actor, room and payload returns the accepted run. Changing the payload returns 409. Terminal runs and their retry keys expire one hour after the terminal transition. The in-memory profile loses them on restart.
+
+With PostgreSQL, the gateway commits the run before returning 202. After a crash, read the original run ID or retry the same invocation. The response includes the last committed answer, usage and events. An interrupted run ends as `failed` with `errorCode: "AGENT_INTERRUPTED"`. Its terminal event follows the last committed cursor. To request another answer, explicitly submit a new invocation. The Web and mobile clients keep partial output visible.
+
+A storage outage can produce 503 on invocation or observation. Once readiness returns, retry with the same key or cursor. The room assistant has read-only access to room sources.
 
 See the served `/openapi.json`, canonical JSON in `crates/nexis-gateway/src/router/openapi.json`, and [ADR-009](../architecture/adr/009-governed-room-agent.md) for budgets, failure behavior and privacy limitations. TypeScript uses `invokeAgent`/`observeAgentRun`; Python uses `invoke_agent`/`observe_agent_run`. A terminal event gives the state; read the run for the complete result. The gateway continues a run after client polling stops.
 All clients poll once per second by default.
@@ -58,7 +64,7 @@ The isolated run creates synthetic identities and ephemeral credentials, starts 
 
 `tests/evaluation/room-agent-v1.json` pins the synthetic rubric and categories. The fixture's fixed response and usage verify delivery and enforcement, not natural-language quality. Additional checks cover provider EOF/missing usage, forbidden tool requests, lost acknowledgement, revocation during pending headers, cancellation, cursor ordering and an independent `mcp==1.12.4` HTTP consumer. MCP support is the documented subset, not a claim of full conformance.
 
-For real-provider smoke, configure the actual gateway model at runtime, obtain a scoped evaluation JWT, and explicitly opt in to `tests/smoke/real_provider.py` using its documented runtime variables. No real provider or paid request is part of CI. Do not mark M2 complete until real-provider configuration, scoped answer evaluation and reviewer/pilot decisions have linked evidence. M3 storage/recovery and M4 approved writes remain separate work packages.
+For real-provider smoke, configure the actual gateway model at runtime, obtain a scoped evaluation JWT, and explicitly opt in to `tests/smoke/real_provider.py` using its documented runtime variables. No real provider or paid request is part of CI. Do not mark M2 complete until real-provider configuration, scoped answer evaluation and reviewer/pilot decisions have linked evidence. The PostgreSQL evaluation adds a separate recovery drill for retained agent state. Human-approved writes belong to M4. [Deployment and recovery](durable-rooms.md)
 
 ### Local real-model observation on 2026-11-29
 

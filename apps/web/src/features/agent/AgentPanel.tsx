@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  canRetryAgent,
   createAgentRunController,
   initialAgentView,
   terminalRun,
@@ -69,12 +70,14 @@ export function AgentPanel({ roomId }: { roomId: string }) {
       {view.error && (
         <div role="alert">
           <p>{view.error}</p>
-          <button
-            type="button"
-            onClick={() => void controller.current?.retry()}
-          >
-            Retry
-          </button>
+          {canRetryAgent(view) && (
+            <button
+              type="button"
+              onClick={() => void controller.current?.retry()}
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
       {view.run && (
