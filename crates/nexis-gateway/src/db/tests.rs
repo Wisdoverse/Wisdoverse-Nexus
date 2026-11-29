@@ -191,8 +191,8 @@ async fn commits_retries_once_across_connections_and_reuses_keys_after_expiry() 
         second_events.try_recv().is_ok()
     );
     assert_eq!(
-        rooms.get_room(&room.id).await.unwrap().messages,
-        [first.clone()]
+        rooms.get_room(&room.id).await.unwrap().messages.as_slice(),
+        std::slice::from_ref(&first)
     );
     drop(separate);
     separate_pool.close().await;
