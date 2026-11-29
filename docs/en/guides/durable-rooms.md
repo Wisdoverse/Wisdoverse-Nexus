@@ -110,3 +110,19 @@ It kills the gateway after HTTP and WebSocket acknowledgements, restarts it, and
 It backs up ten rooms containing 10,000 messages and verifies client histories after restoration into empty storage.
 Read `artifacts/m3/report.json` for the tested source, image identities, row counts, fault observations and restore duration.
 The workload measures recovery. QP-1 load, the 24-hour soak, scheduled backup intervals and release verification have separate gates.
+
+If Docker has exhausted its default address pools, set `NEXIS_M3_EDGE_SUBNET` and `NEXIS_M3_STORAGE_SUBNET` to two unused, nonoverlapping CIDRs for the drill.
+
+### Local result on 2026-11-29
+
+Commit `707eb33800c7468a4c3604316fbc2a2b4954e770` passed one complete drill on Docker 29.10.0, Compose 5.8.0 and PostgreSQL 16.16 with schema version 5. The profile used one gateway, one tenant, synthetic plaintext messages and a disabled assistant.
+
+| Observation | Measured result |
+| --- | --- |
+| Kill the gateway after acknowledgements | Exit 137, WebSocket disconnect 1006 and readiness restored in 2.910 s. All 3 acknowledged message effects were present in order, with zero duplicates. |
+| Stop PostgreSQL | Readiness, room list, export and message write returned 503. Liveness returned 200. The gateway became ready 1.818 s after starting PostgreSQL. |
+| Take a quiescent backup | 10 rooms and 10,000 client-acknowledged messages. The custom archive was 362,494 bytes and took 1.033 s to write. |
+| Remove source storage and recover | A separate empty database restored 10 rooms, 10,000 messages, 10 owner relationships, 1 invitation and all 3 expected retry keys. Verifying client histories, permissions and replays took the total recovery time to **16.027 s**. |
+
+The gateway image ID was `sha256:1f067a99ab80aa3c6789797f7e15d4ae091472c70cf050e50e18ba387ec69d68`.
+The seed phase used a fixture-only limit of 20,000 HTTP requests per minute. Scheduled backup RPO was `NOT_RUN`. Production storage, availability, agent state and horizontal delivery require separate qualification.
