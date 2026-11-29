@@ -38,7 +38,9 @@ Example request:
 
 Empty source IDs select the latest 20 messages. Explicit IDs must belong to this room without duplicates. An unsupported tool or foreign source is rejected before model dispatch. Same payload/key replays the same run for the process's one-hour retry window; changing the payload returns 409. Keep the key after a lost acknowledgement. Neither answers nor tool calls write room messages, documents, tasks or external resources.
 
-See the served `/openapi.json`, canonical JSON in `crates/nexis-gateway/src/router/openapi.json`, and [ADR-009](../architecture/adr/009-governed-room-agent.md) for budgets, failure behavior and privacy limitations. TypeScript uses `invokeAgent`/`observeAgentRun`; Python uses `invoke_agent`/`observe_agent_run`. A terminal event gives the state; read the run for the complete result. SDK observation budgets stop observation, not backend execution.
+See the served `/openapi.json`, canonical JSON in `crates/nexis-gateway/src/router/openapi.json`, and [ADR-009](../architecture/adr/009-governed-room-agent.md) for budgets, failure behavior and privacy limitations. TypeScript uses `invokeAgent`/`observeAgentRun`; Python uses `invoke_agent`/`observe_agent_run`. A terminal event gives the state; read the run for the complete result. The gateway continues a run after client polling stops.
+All clients poll once per second by default.
+Rate-limited observation requests honor `Retry-After` within the client observation budget.
 
 ## Reproduction and evidence
 

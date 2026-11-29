@@ -104,6 +104,57 @@ describe("room assistant observation and recovery", () => {
     controller.dispose();
   });
 
+  it("paces snapshots and keeps the accepted run during rate limiting", async () => {
+    vi.useFakeTimers();
+    const api = port();
+    const running = { ...completed, status: "running" };
+    api.invoke.mockResolvedValue(running);
+    api.read.mockResolvedValueOnce(running).mockRejectedValueOnce({
+      response: { status: 429, data: { error: { retry_after: 3 } } },
+    });
+    const emit = vi.fn();
+    const controller = createAgentRunController("room-1", emit, api);
+    try {
+      const pending = controller.invoke("Summarize");
+      await vi.advanceTimersByTimeAsync(999);
+      expect(api.read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(api.read).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(api.read).toHaveBeenCalledTimes(2);
+      expect(emit.mock.lastCall?.[0]).toMatchObject({ run: running, error: null });
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(api.read).toHaveBeenCalledTimes(3);
+      expect(api.invoke).toHaveBeenCalledTimes(1);
+      expect(emit.mock.lastCall?.[0]).toMatchObject({ run: completed, busy: false });
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops rate-limited observation at its deadline", async () => {
+    vi.useFakeTimers();
+    const api = port();
+    api.read.mockRejectedValue({
+      response: { status: 429, headers: { "retry-after": "120" } },
+    });
+    const emit = vi.fn();
+    const controller = createAgentRunController("room-1", emit, api);
+    try {
+      const pending = controller.invoke("Summarize");
+      await vi.advanceTimersByTimeAsync(65000);
+      await pending;
+      expect(api.read).toHaveBeenCalledTimes(1);
+      expect(api.read.mock.calls[0][2].aborted).toBe(true);
+      expect(emit.mock.lastCall?.[0]).toMatchObject({ busy: false });
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores late results from a disposed room and releases the observation signal", async () => {
     const api = port();
     let resolve!: (run: AgentRun) => void;

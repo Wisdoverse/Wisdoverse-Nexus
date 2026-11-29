@@ -111,6 +111,11 @@ versions. Breaking changes must be called out in release notes.
   and `parseProtocol` is stricter about malformed schemes. Review your
   request size limits and proxy assumptions if you set them explicitly.
 
+### Fixed
+
+- Poll room assistant runs once per second by default. The Web, mobile, and SDK
+  observers honor gateway rate limits within their local observation budget.
+
 ### Security
 
 - Updated vulnerable Rust dependencies and replaced yanked locked versions.

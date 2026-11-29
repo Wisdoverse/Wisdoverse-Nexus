@@ -32,7 +32,28 @@ const messages: Record<string, string> = {
   AGENT_RETRY_CONFLICT: "This retry differs from the original request.",
   AGENT_TOOL_DENIED: "This tool is not permitted.",
 };
-function sleep(signal: AbortSignal): Promise<void> {
+const pollMs = 1000;
+const observationTimeoutMs = 65000;
+type AgentError = {
+  response?: {
+    status?: number;
+    headers?: Record<string, unknown>;
+    data?: { code?: string; error?: { retry_after?: number } };
+  };
+};
+
+function retryDelay(error: AgentError["response"]): number {
+  // Cross-origin browser clients can read the gateway's JSON fallback.
+  const value = String(
+    error?.headers?.["retry-after"] ?? error?.data?.error?.retry_after ?? "",
+  ).trim();
+  const retryMs = /^\d+$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  return Math.min(observationTimeoutMs, Math.max(pollMs, retryMs || 0));
+}
+
+function sleep(signal: AbortSignal, delayMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const abort = () => {
       clearTimeout(timer);
@@ -42,7 +63,7 @@ function sleep(signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", abort);
       resolve();
-    }, 200);
+    }, delayMs);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
   });
@@ -71,11 +92,7 @@ export function createAgentRunController(
   const current = (stamp: number) => !disposed && revision === stamp;
   function fail(error: unknown, stamp: number) {
     if (!current(stamp)) return;
-    const response = (
-      error as {
-        response?: { status?: number; data?: { code?: string } };
-      } | null
-    )?.response;
+    const response = (error as AgentError | null)?.response;
     const denied = response?.status === 401 || response?.status === 403;
     if (denied) lastRequest = null;
     publish({
@@ -89,19 +106,39 @@ export function createAgentRunController(
     });
   }
   async function watch(runId: string, stamp: number, signal: AbortSignal) {
-    while (current(stamp)) {
-      const run = await api.read(roomId, runId, signal);
-      if (!current(stamp)) return;
-      publish({
-        run,
-        busy: !terminalRun(run),
-        error: run.errorCode
-          ? (messages[run.errorCode] ??
-            "The assistant could not complete this request.")
-          : null,
-      });
-      if (terminalRun(run)) return;
-      await sleep(signal);
+    const observer = new AbortController();
+    const stop = () => observer.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    const timeout = setTimeout(stop, observationTimeoutMs);
+    try {
+      while (current(stamp) && !observer.signal.aborted) {
+        let run: AgentRun;
+        try {
+          run = await api.read(roomId, runId, observer.signal);
+        } catch (error) {
+          const response = (error as AgentError | null)?.response;
+          if (response?.status !== 429) throw error;
+          await sleep(observer.signal, retryDelay(response));
+          continue;
+        }
+        if (!current(stamp)) return;
+        if (observer.signal.aborted) break;
+        publish({
+          run,
+          busy: !terminalRun(run),
+          error: run.errorCode
+            ? (messages[run.errorCode] ??
+              "The assistant could not complete this request.")
+            : null,
+        });
+        if (terminalRun(run)) return;
+        await sleep(observer.signal, pollMs);
+      }
+      if (current(stamp)) throw new Error("Observation stopped");
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", stop);
     }
   }
   async function start(request: InvokeAgentOptions) {
