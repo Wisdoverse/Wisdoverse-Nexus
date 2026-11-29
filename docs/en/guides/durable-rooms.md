@@ -16,7 +16,7 @@ docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 up --build --
 curl --fail http://127.0.0.1:8080/ready
 ```
 
-The gateway binds to loopback on port 8080. Set `NEXIS_M3_PORT` to select another port.
+Compose publishes the gateway on host loopback port 8080. Set `NEXIS_M3_PORT` to select another port.
 PostgreSQL uses a private network and a project-owned volume.
 Use an externally signed JWT for the [room workflow](core-collaboration.md).
 Stop the deployment with `docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 down`.
@@ -39,7 +39,8 @@ The 60-minute retry window survives gateway restarts.
 Repeating the same sender, room, key, text and reply returns the original message ID.
 Changing the request content returns a conflict. The ledger admits up to 10,000 active keys.
 
-The profile accepts single-tenant credentials. It rejects tenant-scoped credentials and incompatible storage or encryption settings.
+The profile accepts single-tenant credentials. It rejects tenant-scoped credentials.
+Leave `NEXIS_ENCRYPTION_KEY` unset and `NEXIS_ENCRYPTION_ENABLED` disabled.
 The gateway stores new message content as UTF-8 bytes. Protect the database volume and backup archives as plaintext application data.
 Compose disables the room assistant. Agent runs, WebSocket subscriptions and presence remain process-local.
 Search, external indexes, application-layer message encryption and multi-replica delivery are outside this profile.

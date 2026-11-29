@@ -51,11 +51,11 @@ has passed its acceptance checks.
 
 | Area | Current state | Remaining validation |
 | --- | --- | --- |
-| Gateway | Implemented room/message HTTP routes, WebSocket authentication, metrics, and OpenAPI endpoint | Contract consistency and a complete client-to-gateway workflow |
-| Architecture | Implemented DDD boundaries in gateway domains and FSD layers in the Web app | Preserve domain boundaries and frontend dependency rules as features evolve |
+| Gateway | M1 covers authenticated rooms, messages, retries and reconnect through HTTP and WebSocket | Requalify those contracts under storage failure and restart |
+| Architecture | Web and mobile have FSD layers. Gateway application services implement room and agent use cases | Preserve data ownership and verify delivery across each new service boundary |
 | AI and collaboration domains | Human/AI/agent member types, provider/MCP/context surfaces, and document/task domain modules exist | Verify shared permissions and a complete room-to-agent-to-artifact workflow; A2A primitives remain experimental |
-| Clients and SDKs | Web, Expo mobile, TypeScript SDK, and Python SDK implementations exist | Align supported routes, payloads, authentication, and WebSocket behavior |
-| CI | Configured Rust checks, mobile compatibility/type/tests, Web/SDK/docs builds, and security checks | Add client/SDK checks against a running gateway and retain reproducible results |
+| Clients and SDKs | Four client paths exercise the M1 room contract against a running gateway | Verify adjacent features such as member management and search, plus native-device journeys |
+| CI | Runs M1 and synthetic M2 gateway suites alongside Rust, client, build and security checks | Collect fixed-revision evidence for durable operation, real providers and release artifacts |
 | Release and deployment | Configured container/TypeScript SDK release workflow and Compose/Helm assets | Verify published artifacts, persistence, upgrade, and recovery behavior |
 
 See [Architecture](architecture.md), [Testing](guides/testing.md), and
