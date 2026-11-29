@@ -30,11 +30,28 @@ MESSAGES_PER_ROOM = 1_000
 FIXTURE_RATE_LIMIT = 20_000
 NO_EVENT_SECONDS = 0.5
 COUNTS_SQL = """
-SELECT (SELECT count(*) FROM rooms),
-       (SELECT count(*) FROM messages),
-       (SELECT count(*) FROM room_members),
-       (SELECT count(*) FROM room_message_retries),
-       (SELECT max(version) FROM _sqlx_migrations WHERE success)
+WITH memberships AS (
+    SELECT id AS room_id, creator_id AS member_id FROM rooms WHERE creator_id IS NOT NULL
+    UNION
+    SELECT room_id, member_id FROM room_members
+)
+SELECT json_build_object(
+    'rooms', (SELECT count(*) FROM rooms),
+    'messages', (SELECT count(*) FROM messages),
+    'owners', (SELECT count(creator_id) FROM rooms),
+    'invitations', (SELECT count(*) FROM room_members),
+    'effective_memberships', (SELECT count(*) FROM memberships),
+    'retry_keys', (SELECT count(*) FROM room_message_retries),
+    'named_retry_keys', (
+        SELECT count(DISTINCT (sender_id, client_message_id)) FROM room_message_retries
+        WHERE (sender_id, client_message_id) IN (
+            ('m3-peer', convert_to('http-key', 'UTF8')),
+            ('m3-owner', convert_to('ws-key', 'UTF8')),
+            ('m3-owner', convert_to('outage-key', 'UTF8'))
+        )
+    ),
+    'schema_version', (SELECT COALESCE(max(version), 0) FROM _sqlx_migrations WHERE success)
+)
 """
 
 
@@ -129,8 +146,8 @@ class Compose:
             "-d", "nexis", "-c", sql,
         ).decode().splitlines()
 
-    def database_counts(self) -> list[int]:
-        return list(map(int, self.psql(COUNTS_SQL)[0].split("|")))
+    def database_counts(self) -> dict[str, int]:
+        return json.loads(self.psql(COUNTS_SQL)[0])
 
     def down(self) -> None:
         self.run("down", "--volumes", "--timeout", "5")
@@ -436,9 +453,18 @@ async def exercise(report, temporary):
         await fixture.seed(source, report)
 
         stage = "capture PostgreSQL snapshot"
-        counts = source.database_counts()
-        assert counts[:4] == [ROOMS, ROOMS * MESSAGES_PER_ROOM, ROOMS + 1, 3], "Source row counts differ"
-        assert counts[4] >= 5, "Durable schema migration missing"
+        counts = report["source_counts"] = source.database_counts()
+        expected_counts = {
+            "rooms": ROOMS,
+            "messages": ROOMS * MESSAGES_PER_ROOM,
+            "owners": ROOMS,
+            "invitations": 1,
+            "effective_memberships": ROOMS + 1,
+            "retry_keys": 3,
+            "named_retry_keys": 3,
+        }
+        assert {field: counts[field] for field in expected_counts} == expected_counts, "Source row counts differ"
+        assert counts["schema_version"] >= 5, "Durable schema migration missing"
         start = time.monotonic()
         begins_at = now()
         dump = source.run("exec", "-T", "postgres", "pg_dump", "--format=custom", "--no-owner",
@@ -463,6 +489,11 @@ async def exercise(report, temporary):
         restore.run("exec", "-T", "postgres", "pg_restore", "--no-owner", "--no-privileges",
                     "--single-transaction", "--exit-on-error", "--username=nexis", "--dbname=nexis",
                     data=dump)
+        restored_counts = restore.database_counts()
+        report["restore"] = {
+            **restored_counts, "target_started_empty": True, "source_removal_seconds": removal_seconds,
+        }
+        assert restored_counts == counts, "Restored schema or row counts differ"
         restore.run("up", "-d", "--no-build", "--pull", "never", GATEWAY)
         image_id = restore.docker("inspect", "--format", "{{.Image}}", restore.container(GATEWAY))
         assert image_id.decode().strip() == report["gateway_image_id"]
@@ -472,14 +503,8 @@ async def exercise(report, temporary):
             await fixture.verify_history(http)
             await fixture.verify_access(http, address)
             await fixture.verify_retries(http, address)
-        assert restore.database_counts() == counts, "Restored schema or row counts differ"
         rto = elapsed(start)
-        report["restore"] = {
-            "rooms": counts[0], "messages": counts[1], "memberships": counts[2],
-            "retry_keys": counts[3], "schema_version": counts[4],
-            "target_started_empty": True, "source_removal_seconds": removal_seconds,
-            "storage_loss_to_verified_client_seconds": rto,
-        }
+        report["restore"]["storage_loss_to_verified_client_seconds"] = rto
         assert rto <= 1_800, "Restore exceeded the 30-minute QG-06 target"
         mark(report, "QG-06 restored a snapshot to empty storage and verified all client histories")
         stage = "verify source identity"
