@@ -27,6 +27,7 @@ use crate::connection::{
     create_auth_timeout_message, parse_client_message, serialize_server_message, ClientMessage,
     ServerMessage, WebSocketAuthenticator, AUTH_TIMEOUT,
 };
+use crate::rooms::{application::RoomMessageEvent, RoomCommandError};
 
 /// Maximum messages per second allowed per connection
 const MAX_MESSAGES_PER_SECOND: u32 = 10;
@@ -368,19 +369,11 @@ async fn handle_connection(
                 event = events.recv() => {
                     match event {
                         Ok(event) if joined_rooms.contains(&event.room_id) => {
-                            if state.rooms.authorize(&event.room_id, &member_id, false).await.is_err() { continue; }
-                            let response = ServerMessage::NewMessage {
-                                room_id: event.room_id, message_id: event.message.id,
-                                sender_id: event.message.sender, content: event.message.text,
-                                reply_to: event.message.reply_to, timestamp: event.timestamp,
-                            };
-                            if !send_response(&tx, &response).await { break; }
+                            let authorization = state.rooms.authorize(&event.room_id, &member_id, false).await;
+                            if !forward_room_event(&tx, event, authorization).await { break; }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            send_response(&tx, &ServerMessage::Error {
-                                message: "Reload room history after reconnect".to_string(),
-                                code: Some("SYNC_REQUIRED".to_string()),
-                            }).await;
+                            send_response(&tx, &sync_required()).await;
                             break;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -419,7 +412,7 @@ async fn handle_connection(
                                     } else {
                                         let accepted_room = room_id.clone();
                                         let accepted_key = client_message_id.clone();
-                                        match state.rooms.send_message_idempotent(crate::rooms::SendMessageCommand {
+                                        match state.rooms.send_authorized_message(crate::rooms::SendMessageCommand {
                                             room_id, sender: member_id.clone(), text: content, reply_to,
                                         }, client_message_id).await {
                                             Ok(message) => ServerMessage::MessageAccepted { room_id: accepted_room, message_id: message.id, client_message_id: accepted_key },
@@ -468,8 +461,42 @@ async fn send_response(tx: &mpsc::Sender<Message>, response: &ServerMessage) -> 
     tx.try_send(Message::Text(json.into())).is_ok()
 }
 
-fn room_error(error: crate::rooms::RoomCommandError) -> ServerMessage {
-    use crate::rooms::RoomCommandError;
+async fn forward_room_event(
+    tx: &mpsc::Sender<Message>,
+    event: RoomMessageEvent,
+    authorization: Result<(), RoomCommandError>,
+) -> bool {
+    match authorization {
+        Ok(()) => {
+            send_response(
+                tx,
+                &ServerMessage::NewMessage {
+                    room_id: event.room_id,
+                    message_id: event.message.id,
+                    sender_id: event.message.sender,
+                    content: event.message.text,
+                    reply_to: event.message.reply_to,
+                    timestamp: event.timestamp,
+                },
+            )
+            .await
+        }
+        Err(RoomCommandError::ServiceUnavailable) => {
+            send_response(tx, &sync_required()).await;
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+fn sync_required() -> ServerMessage {
+    ServerMessage::Error {
+        message: "Reload room history after reconnect".to_string(),
+        code: Some("SYNC_REQUIRED".to_string()),
+    }
+}
+
+fn room_error(error: RoomCommandError) -> ServerMessage {
     let (message, code) = match error {
         RoomCommandError::Forbidden => ("Room access denied".to_string(), "FORBIDDEN"),
         RoomCommandError::Conflict => ("Retry key content mismatch".to_string(), "CONFLICT"),
@@ -504,6 +531,37 @@ pub fn websocket_routes() -> axum::Router<WebSocketState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn subscription_storage_failure_requires_sync_and_disconnect() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let event = RoomMessageEvent {
+            room_id: "room_synthetic".to_string(),
+            message: crate::rooms::StoredMessage {
+                id: "msg_synthetic".to_string(),
+                sender: "synthetic-sender".to_string(),
+                text: "synthetic-content".to_string(),
+                reply_to: None,
+            },
+            timestamp: 1,
+        };
+        for denial in [RoomCommandError::Forbidden, RoomCommandError::RoomNotFound] {
+            assert!(forward_room_event(&tx, event.clone(), Err(denial)).await);
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(!forward_room_event(&tx, event, Err(RoomCommandError::ServiceUnavailable)).await);
+        let Message::Text(message) = rx.try_recv().unwrap() else {
+            panic!("expected resynchronization error");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&message).unwrap(),
+            serde_json::json!({
+                "type": "error",
+                "code": "SYNC_REQUIRED",
+                "message": "Reload room history after reconnect"
+            })
+        );
+    }
 
     #[tokio::test]
     async fn websocket_state_tracks_connections() {

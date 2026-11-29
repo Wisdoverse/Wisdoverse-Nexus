@@ -45,6 +45,10 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 
 ## Dashboards and Alerts
 
+The HTTP metrics use route templates for the path label, such as `/v1/rooms/{id}`.
+The gateway groups unmatched paths under `<unmatched>`.
+Update dashboards that select individual resource paths to use the route template.
+
 Use the operations guide for Prometheus, Grafana, and alert rule setup:
 
 - [Monitoring](../operations/monitoring.md)

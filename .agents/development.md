@@ -53,6 +53,7 @@ Configure `NEXIS_DEFAULT_PROVIDER` and `RUST_LOG` for the selected profile.
 The default provider is `mock`.
 The gateway does not currently read `NEXIS_DATABASE_PATH`.
 Do not use that variable as evidence of durable room or message storage.
+For PostgreSQL, use the [single-tenant room recovery profile](../docs/en/guides/durable-rooms.md).
 
 Use the [public privacy checklist](../CONTRIBUTING.md#public-material-and-privacy) before publication.
 Read [.pre-commit-config.yaml](../.pre-commit-config.yaml) for configured hooks.

@@ -4,7 +4,7 @@ pub mod ws_router;
 
 use axum::{
     extract::ws::WebSocketUpgrade,
-    extract::{Query, State},
+    extract::{MatchedPath, Query, State},
     http::{HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -33,17 +33,18 @@ pub(crate) struct AppState {
     privacy: PrivacyApplication,
     search_application: Option<SearchApplication>,
     ws_state: WebSocketState,
+    #[cfg(feature = "persistence-sqlx")]
+    database: Option<crate::db::DatabasePool>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
-        Self::try_new().expect("invalid agent provider configuration")
+        Self::try_new(RoomApplication::default()).expect("invalid agent provider configuration")
     }
 }
 
 impl AppState {
-    fn try_new() -> Result<Self, crate::agent_runs::domain::RunError> {
-        let rooms = RoomApplication::default();
+    fn try_new(rooms: RoomApplication) -> Result<Self, crate::agent_runs::domain::RunError> {
         Ok(Self {
             agents: crate::agent_runs::AgentApplication::new(
                 rooms.clone(),
@@ -53,6 +54,8 @@ impl AppState {
             ws_state: WebSocketState::default().with_rooms(rooms.clone()),
             rooms,
             search_application: None,
+            #[cfg(feature = "persistence-sqlx")]
+            database: None,
         })
     }
 }
@@ -105,36 +108,92 @@ fn v1_routes() -> Router<AppState> {
         .merge(crate::collaboration::routes())
 }
 
-/// Build the main router for the gateway
+/// Build an in-memory router for embedded use and tests.
 pub fn build_routes() -> Router {
     try_build_routes().expect("invalid gateway configuration")
 }
 
+/// Build an in-memory router without reading room storage configuration.
 pub fn try_build_routes() -> Result<Router, crate::agent_runs::domain::RunError> {
-    let state = AppState::try_new()?;
-    let rate_limiter = Arc::new(crate::rate_limit::RateLimiter::from_env());
-
-    Ok(Router::new()
-        .route("/health", get(health_check))
-        .route("/metrics", get(metrics_handler))
-        .route("/openapi.json", get(openapi_json))
-        .route("/docs", get(swagger_ui))
-        .route("/ws", get(websocket_handler))
-        .merge(v1_routes().layer(middleware::from_fn_with_state(
-            rate_limiter,
-            crate::rate_limit::rate_limit_middleware,
-        )))
-        .layer(middleware::from_fn(correlation_id_middleware))
-        .with_state(state))
+    AppState::try_new(RoomApplication::default()).map(routes_with_state)
 }
 
-/// Build router with search service
+/// Build the configured gateway. Open PostgreSQL and apply migrations before serving.
+pub async fn try_build_runtime_routes() -> anyhow::Result<Router> {
+    match std::env::var("NEXIS_ROOM_STORAGE") {
+        Err(std::env::VarError::NotPresent) => Ok(try_build_routes()?),
+        Ok(mode) if mode == "memory" => Ok(try_build_routes()?),
+        Ok(mode) if mode == "postgres" => postgres_routes().await,
+        _ => anyhow::bail!("NEXIS_ROOM_STORAGE must be memory or postgres"),
+    }
+}
+
+#[cfg(not(feature = "persistence-sqlx"))]
+async fn postgres_routes() -> anyhow::Result<Router> {
+    anyhow::bail!("NEXIS_ROOM_STORAGE=postgres requires the persistence-sqlx feature")
+}
+
+#[cfg(feature = "persistence-sqlx")]
+async fn postgres_routes() -> anyhow::Result<Router> {
+    anyhow::ensure!(
+        !cfg!(feature = "multi-tenant"),
+        "PostgreSQL room storage requires the single-tenant gateway"
+    );
+    let url = std::env::var("NEXIS_DATABASE_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("NEXIS_DATABASE_URL is required for PostgreSQL room storage")
+        })?;
+    anyhow::ensure!(
+        url.starts_with("postgres://") || url.starts_with("postgresql://"),
+        "NEXIS_DATABASE_URL must use the postgres or postgresql scheme"
+    );
+    anyhow::ensure!(
+        std::env::var("JWT_SECRET").is_ok_and(|value| !value.trim().is_empty()),
+        "JWT_SECRET is required for PostgreSQL room storage"
+    );
+    anyhow::ensure!(
+        std::env::var_os("NEXIS_ENCRYPTION_KEY").is_none(),
+        "NEXIS_ENCRYPTION_KEY is unsupported with PostgreSQL room storage"
+    );
+    anyhow::ensure!(
+        match std::env::var("NEXIS_ENCRYPTION_ENABLED") {
+            Err(std::env::VarError::NotPresent) => true,
+            Ok(value) => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            ),
+            Err(std::env::VarError::NotUnicode(_)) => false,
+        },
+        "NEXIS_ENCRYPTION_ENABLED must be disabled with PostgreSQL room storage"
+    );
+
+    let pool = crate::db::init_pool(&url)
+        .await
+        .map_err(|_| anyhow::anyhow!("could not connect to PostgreSQL room storage"))?;
+    crate::db::initialize_schema(&pool)
+        .await
+        .map_err(|_| anyhow::anyhow!("could not migrate PostgreSQL room storage"))?;
+    let rooms = RoomApplication::new(Arc::new(crate::rooms::SqlxRoomRepository::new(
+        pool.clone(),
+    )));
+    let mut state = AppState::try_new(rooms)?;
+    state.database = Some(pool);
+    Ok(routes_with_state(state))
+}
+
+/// Build an in-memory router with an explicitly supplied search service.
 pub fn build_routes_with_search(search_service: Arc<dyn SearchService>) -> Router {
-    let state = AppState::default().with_search_service(search_service);
+    routes_with_state(AppState::default().with_search_service(search_service))
+}
+
+fn routes_with_state(state: AppState) -> Router {
     let rate_limiter = Arc::new(crate::rate_limit::RateLimiter::from_env());
 
     Router::new()
         .route("/health", get(health_check))
+        .route("/ready", get(readiness_check))
         .route("/metrics", get(metrics_handler))
         .route("/openapi.json", get(openapi_json))
         .route("/docs", get(swagger_ui))
@@ -150,6 +209,22 @@ pub fn build_routes_with_search(search_service: Arc<dyn SearchService>) -> Route
 /// Health check endpoint
 async fn health_check() -> &'static str {
     "OK"
+}
+
+async fn readiness_check(
+    #[cfg(feature = "persistence-sqlx")] State(state): State<SharedState>,
+) -> StatusCode {
+    #[cfg(feature = "persistence-sqlx")]
+    if let Some(pool) = state.database {
+        let ping = sqlx::query("SELECT 1").execute(&pool);
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ping).await,
+            Ok(Ok(_))
+        ) {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    }
+    StatusCode::OK
 }
 
 async fn metrics_handler() -> impl IntoResponse {
@@ -197,8 +272,14 @@ async fn swagger_ui() -> impl IntoResponse {
 
 async fn correlation_id_middleware(request: Request<axum::body::Body>, next: Next) -> Response {
     let started = Instant::now();
-    let method = request.method().to_string();
-    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+    let method = match method.as_str() {
+        standard @ ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+        | "CONNECT" | "TRACE") => standard,
+        _ => "OTHER",
+    };
+    let matched = request.extensions().get::<MatchedPath>().cloned();
+    let path = matched.as_ref().map_or("<unmatched>", MatchedPath::as_str);
 
     let correlation_id = request
         .headers()
@@ -220,14 +301,12 @@ async fn correlation_id_middleware(request: Request<axum::body::Body>, next: Nex
     );
 
     let status = response.status().as_u16().to_string();
-    HTTP_REQUESTS_TOTAL
-        .with_label_values(&[&method, &path])
-        .inc();
+    HTTP_REQUESTS_TOTAL.with_label_values(&[method, path]).inc();
     HTTP_RESPONSES
-        .with_label_values(&[&method, &path, &status])
+        .with_label_values(&[method, path, &status])
         .inc();
     HTTP_LATENCY
-        .with_label_values(&[&method, &path])
+        .with_label_values(&[method, path])
         .observe(started.elapsed().as_secs_f64());
 
     if response.status().is_server_error() {
@@ -302,6 +381,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_metrics_use_route_templates_and_a_fixed_fallback() {
+        let app = build_routes();
+        for (method, path) in [
+            ("GET", "/v1/rooms/metric-room-first?key=metric-query-value"),
+            ("GET", "/v1/rooms/metric-room-second"),
+            ("GET", "/metric-unknown-first"),
+            ("METRIC-UNKNOWN", "/metric-unknown-second"),
+        ] {
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let metrics = std::str::from_utf8(&body).unwrap();
+        for family in [
+            "nexis_http_requests_total{",
+            "nexis_http_responses_total{",
+            "nexis_http_latency_seconds_count{",
+        ] {
+            for path in ["/v1/rooms/{id}", "<unmatched>"] {
+                assert!(metrics.lines().any(|line| {
+                    line.starts_with(family) && line.contains(&format!("path=\"{path}\""))
+                }));
+            }
+            assert!(metrics
+                .lines()
+                .any(|line| { line.starts_with(family) && line.contains("method=\"OTHER\"") }));
+        }
+        for raw in [
+            "metric-room-",
+            "metric-unknown-",
+            "metric-query-value",
+            "METRIC-UNKNOWN",
+        ] {
+            assert!(!metrics.contains(raw));
+        }
+    }
+
+    #[tokio::test]
     async fn openapi_endpoint_returns_json() {
         let app = build_routes();
         let response = app
@@ -349,6 +485,7 @@ mod tests {
 
         let expected_paths = [
             "/health",
+            "/ready",
             "/metrics",
             "/openapi.json",
             "/docs",

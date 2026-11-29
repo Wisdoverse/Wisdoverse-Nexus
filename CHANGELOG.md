@@ -10,6 +10,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- Added a single-tenant PostgreSQL room storage profile for Compose. Room membership,
+  ordered history and message retry keys survive gateway restarts. The gateway
+  checks the database at startup and exposes dependency readiness at `/ready`.
+
 - Explicit room assistant runs with scoped context/read-only MCP tools, bounded
   OpenAI-compatible streaming, provider usage, idempotent invocation and cancellation.
   Web/mobile and both SDKs observe the shared run; synthetic live-gateway qualification
@@ -27,6 +31,10 @@ versions. Breaking changes must be called out in release notes.
   real-gateway acceptance evidence.
 
 ### Changed
+
+- HTTP metrics now group requests by route template. Update dashboards that select individual room paths.
+- Custom Rust room repositories must distinguish committed messages from replays and propagate storage errors.
+  See the [embedded caller migration](docs/en/guides/durable-rooms.md#migrate-an-embedded-rust-caller).
 
 - Redesigned the English and Chinese READMEs with badges, component icons, a client diagram, and linked development guides.
   The gateway image now includes curl for the documented Compose health check.

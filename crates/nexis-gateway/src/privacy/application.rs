@@ -20,8 +20,11 @@ impl PrivacyApplication {
         Self { rooms }
     }
 
-    pub async fn export_member_data(&self, member_id: &str) -> DataExport {
-        let export = self.rooms.export_member_data(member_id).await;
+    pub async fn export_member_data(
+        &self,
+        member_id: &str,
+    ) -> Result<DataExport, PrivacyApplicationError> {
+        let export = self.rooms.export_member_data(member_id).await?;
         let now = Utc::now();
         let messages = export
             .messages
@@ -43,7 +46,7 @@ impl PrivacyApplication {
             })
             .collect();
 
-        DataExport {
+        Ok(DataExport {
             member: MemberExport {
                 id: member_id.to_string(),
                 email: format!("{member_id}@nexis.local"),
@@ -53,7 +56,7 @@ impl PrivacyApplication {
             rooms,
             exported_at: now,
             format: EXPORT_FORMAT_JSON.to_string(),
-        }
+        })
     }
 
     pub async fn delete_member_data(
@@ -64,10 +67,7 @@ impl PrivacyApplication {
             return Err(PrivacyApplicationError::ConfirmationRequired);
         }
 
-        info!(
-            "Processing GDPR deletion for member: {}, reason: {:?}",
-            command.member_id, command.reason
-        );
+        info!("Processing GDPR deletion for member: {}", command.member_id);
 
         let deleted_at = Utc::now();
         let deletion = self
@@ -160,7 +160,7 @@ mod tests {
             .expect("message should be stored");
 
         let application = PrivacyApplication::new(rooms);
-        let export = application.export_member_data("alice").await;
+        let export = application.export_member_data("alice").await.unwrap();
 
         assert_eq!(export.member.id, "alice");
         assert_eq!(export.member.email, "alice@nexis.local");

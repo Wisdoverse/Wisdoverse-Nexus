@@ -124,7 +124,10 @@ fn is_https(request: &Request<axum::body::Body>) -> bool {
 async fn enforce_https_middleware(request: Request<axum::body::Body>, next: Next) -> Response {
     let config = security_config();
     // Local container/Kubernetes health probes do not traverse TLS ingress.
-    if request.uri().path() == "/health" || !config.https_redirect_enabled || is_https(&request) {
+    if matches!(request.uri().path(), "/health" | "/ready")
+        || !config.https_redirect_enabled
+        || is_https(&request)
+    {
         return next.run(request).await;
     }
 
@@ -196,7 +199,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Build router
     let app = Router::new()
-        .merge(router::try_build_routes()?)
+        .merge(router::try_build_runtime_routes().await?)
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(middleware::from_fn(enforce_https_middleware))
         .layer(build_cors_layer())

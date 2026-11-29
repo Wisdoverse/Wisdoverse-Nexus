@@ -58,7 +58,7 @@ chrono = { workspace = true }
 bytes = { workspace = true }
 
 # Database
-sqlx = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true, features = ["macros"] }
 
 # Security
 aes-gcm = "0.10"

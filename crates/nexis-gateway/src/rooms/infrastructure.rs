@@ -2,20 +2,17 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-#[cfg(feature = "persistence-sqlx")]
-use sqlx::Row;
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 
 use crate::crypto::DataEncryption;
-#[cfg(feature = "persistence-sqlx")]
-use crate::db::DatabasePool;
 
 use super::application::{
-    InviteMemberResult, ListRoomsResult, MemberDataExport, MemberDeletionResult,
-    MemberMessageRecord, MemberRoomRecord, RoomApplication, RoomCommandError, RoomDetails,
-    RoomRepository, RoomSummary,
+    validate_message_text, InviteMemberResult, ListRoomsResult, MemberDataExport,
+    MemberDeletionResult, MemberMessageRecord, MemberRoomRecord, MessageWrite, RoomApplication,
+    RoomCommandError, RoomDetails, RoomRepository, RoomSummary,
 };
 use super::domain::{Room, StoredMessage};
 
@@ -24,8 +21,16 @@ pub struct InMemoryRoomRepository {
     rooms: Arc<RwLock<HashMap<String, Room>>>,
     room_messages: Arc<RwLock<HashMap<String, Vec<StoredMessage>>>>,
     room_members: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    retries: Arc<Mutex<RetryLedger>>,
     write_gate: Arc<Semaphore>,
     encryption: Option<DataEncryption>,
+}
+
+type RetryLedger = HashMap<(String, String, String), AcceptedMessage>;
+
+struct AcceptedMessage {
+    message: StoredMessage,
+    accepted_at: Instant,
 }
 
 impl Default for InMemoryRoomRepository {
@@ -34,6 +39,7 @@ impl Default for InMemoryRoomRepository {
             rooms: Arc::new(RwLock::new(HashMap::new())),
             room_messages: Arc::new(RwLock::new(HashMap::new())),
             room_members: Arc::new(RwLock::new(HashMap::new())),
+            retries: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Semaphore::new(2_048)),
             encryption: DataEncryption::from_env(),
         }
@@ -47,6 +53,7 @@ impl InMemoryRoomRepository {
             rooms: Arc::new(RwLock::new(HashMap::new())),
             room_messages: Arc::new(RwLock::new(HashMap::new())),
             room_members: Arc::new(RwLock::new(HashMap::new())),
+            retries: Arc::new(Mutex::new(HashMap::new())),
             write_gate: Arc::new(Semaphore::new(2_048)),
             encryption: None,
         }
@@ -69,12 +76,13 @@ impl Default for RoomApplication {
 
 #[async_trait]
 impl RoomRepository for InMemoryRoomRepository {
-    async fn is_member(&self, room_id: &str, member_id: &str) -> bool {
-        self.room_members
+    async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError> {
+        Ok(self
+            .room_members
             .read()
             .await
             .get(room_id)
-            .is_some_and(|members| members.iter().any(|member| member == member_id))
+            .is_some_and(|members| members.iter().any(|member| member == member_id)))
     }
     async fn active_room_count(&self) -> usize {
         self.rooms.read().await.len()
@@ -91,36 +99,89 @@ impl RoomRepository for InMemoryRoomRepository {
 
     async fn append_message(
         &self,
-        room_id: String,
-        mut message: StoredMessage,
-    ) -> Result<StoredMessage, RoomCommandError> {
-        if !self.rooms.read().await.contains_key(&room_id) {
+        room_id: &str,
+        message: StoredMessage,
+        retry_key: Option<String>,
+        require_membership: bool,
+    ) -> Result<MessageWrite, RoomCommandError> {
+        let _permit = self.acquire_write().await?;
+        let mut retries = self.retries.lock().await;
+        if require_membership {
+            let room = self.get_room(room_id).await?;
+            if room.creator_id.as_deref() != Some(message.sender.as_str())
+                && !self.is_member(room_id, &message.sender).await?
+            {
+                return Err(RoomCommandError::Forbidden);
+            }
+        }
+        let identity = retry_key.map(|key| (message.sender.clone(), room_id.to_string(), key));
+        if let Some(identity) = &identity {
+            retries
+                .retain(|_, accepted| accepted.accepted_at.elapsed() < Duration::from_secs(3600));
+            if let Some(previous) = retries.get(identity) {
+                return MessageWrite::replay(previous.message.clone(), &message);
+            }
+            if retries.len() >= 10_000 {
+                return Err(RoomCommandError::ServiceUnavailable);
+            }
+            validate_message_text(&message.text)?;
+        }
+        if !self.rooms.read().await.contains_key(room_id) {
             return Err(RoomCommandError::RoomNotFound);
         }
 
+        let mut room_messages = self.room_messages.write().await;
+        let messages = room_messages.entry(room_id.to_string()).or_default();
+        if message
+            .reply_to
+            .as_ref()
+            .is_some_and(|reply_to| !messages.iter().any(|previous| &previous.id == reply_to))
+        {
+            return Err(RoomCommandError::invalid_reply());
+        }
+        let mut stored = message.clone();
         if let Some(ref enc) = self.encryption {
-            message.text = enc.encrypt_string(&message.text).unwrap_or_else(|error| {
+            stored.text = enc.encrypt_string(&stored.text).unwrap_or_else(|error| {
                 tracing::error!("encryption failed: {}\n", error);
-                message.text.clone()
+                stored.text.clone()
             });
         }
-
-        let _permit = self.acquire_write().await?;
-        self.room_messages
-            .write()
-            .await
-            .entry(room_id)
-            .or_default()
-            .push(message.clone());
-
-        Ok(message)
+        messages.push(stored);
+        if let Some(identity) = identity {
+            retries.insert(
+                identity,
+                AcceptedMessage {
+                    message: message.clone(),
+                    accepted_at: Instant::now(),
+                },
+            );
+        }
+        Ok(MessageWrite::Committed(message))
     }
 
-    async fn get_room(&self, id: &str) -> Result<RoomDetails, RoomCommandError> {
-        let Some(room) = self.rooms.read().await.get(id).cloned() else {
-            return Err(RoomCommandError::RoomNotFound);
-        };
+    async fn get_room(&self, id: &str) -> Result<Room, RoomCommandError> {
+        self.rooms
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or(RoomCommandError::RoomNotFound)
+    }
 
+    async fn get_room_details(
+        &self,
+        id: &str,
+        member_id: Option<&str>,
+    ) -> Result<RoomDetails, RoomCommandError> {
+        let snapshot = self.retries.lock().await;
+        let room = self.get_room(id).await?;
+        if let Some(member_id) = member_id {
+            if room.creator_id.as_deref() != Some(member_id)
+                && !self.is_member(id, member_id).await?
+            {
+                return Err(RoomCommandError::Forbidden);
+            }
+        }
         let raw_messages = self
             .room_messages
             .read()
@@ -128,6 +189,7 @@ impl RoomRepository for InMemoryRoomRepository {
             .get(id)
             .cloned()
             .unwrap_or_default();
+        drop(snapshot);
 
         let messages = if let Some(ref enc) = self.encryption {
             raw_messages
@@ -166,12 +228,25 @@ impl RoomRepository for InMemoryRoomRepository {
         Ok(InviteMemberResult { room_id, member_id })
     }
 
-    async fn list_rooms(&self, limit: usize, offset: usize) -> ListRoomsResult {
+    async fn list_rooms(
+        &self,
+        member_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<ListRoomsResult, RoomCommandError> {
         let rooms = self.rooms.read().await;
         let members = self.room_members.read().await;
 
-        let items = rooms
-            .values()
+        let visible_rooms = rooms.values().filter(|room| {
+            member_id.is_none_or(|member_id| {
+                room.creator_id.as_deref() == Some(member_id)
+                    || members
+                        .get(&room.id)
+                        .is_some_and(|members| members.iter().any(|member| member == member_id))
+            })
+        });
+        let total = visible_rooms.clone().count();
+        let items = visible_rooms
             .skip(offset)
             .take(limit)
             .map(|room| RoomSummary {
@@ -182,14 +257,15 @@ impl RoomRepository for InMemoryRoomRepository {
             })
             .collect();
 
-        ListRoomsResult {
+        Ok(ListRoomsResult {
             rooms: items,
-            total: rooms.len(),
-        }
+            total,
+        })
     }
 
     async fn delete_room(&self, id: &str) -> Result<(), RoomCommandError> {
         let _permit = self.acquire_write().await?;
+        let mut retries = self.retries.lock().await;
 
         if self.rooms.write().await.remove(id).is_none() {
             return Err(RoomCommandError::RoomNotFound);
@@ -197,11 +273,15 @@ impl RoomRepository for InMemoryRoomRepository {
 
         self.room_messages.write().await.remove(id);
         self.room_members.write().await.remove(id);
+        retries.retain(|(_, room, _), _| room != id);
 
         Ok(())
     }
 
-    async fn export_member_data(&self, member_id: &str) -> MemberDataExport {
+    async fn export_member_data(
+        &self,
+        member_id: &str,
+    ) -> Result<MemberDataExport, RoomCommandError> {
         let messages = {
             let room_messages = self.room_messages.read().await;
             room_messages
@@ -230,7 +310,7 @@ impl RoomRepository for InMemoryRoomRepository {
                 .collect()
         };
 
-        MemberDataExport { messages, rooms }
+        Ok(MemberDataExport { messages, rooms })
     }
 
     async fn delete_member_data(
@@ -239,6 +319,7 @@ impl RoomRepository for InMemoryRoomRepository {
     ) -> Result<MemberDeletionResult, RoomCommandError> {
         let _permit = self.acquire_write().await?;
 
+        let mut retries = self.retries.lock().await;
         let mut message_count = 0i64;
         {
             let mut messages = self.room_messages.write().await;
@@ -288,6 +369,7 @@ impl RoomRepository for InMemoryRoomRepository {
             }
         }
 
+        retries.retain(|(sender, room, _), _| sender != member_id && !room_ids.contains(room));
         Ok(MemberDeletionResult {
             messages: message_count,
             rooms_created,
@@ -295,422 +377,56 @@ impl RoomRepository for InMemoryRoomRepository {
     }
 }
 
-#[cfg(feature = "persistence-sqlx")]
-#[derive(Clone)]
-pub struct SqlxRoomRepository {
-    pool: DatabasePool,
-    encryption: Option<DataEncryption>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rooms::{CreateRoomCommand, SendMessageCommand};
 
-#[cfg(feature = "persistence-sqlx")]
-impl SqlxRoomRepository {
-    pub fn new(pool: DatabasePool) -> Self {
-        Self {
-            pool,
-            encryption: DataEncryption::from_env(),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn without_encryption(pool: DatabasePool) -> Self {
-        Self {
-            pool,
-            encryption: None,
-        }
-    }
-
-    async fn load_room(&self, id: &str) -> Result<Room, RoomCommandError> {
-        let row =
-            sqlx::query("SELECT id, name, creator_id, topic, tenant_id FROM rooms WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| {
-                    tracing::error!("failed to load room {id}: {error}");
-                    RoomCommandError::ServiceUnavailable
-                })?
-                .ok_or(RoomCommandError::RoomNotFound)?;
-
-        Ok(Room {
-            id: row.get("id"),
-            name: row.get("name"),
-            creator_id: row.try_get("creator_id").ok(),
-            topic: row.try_get("topic").ok(),
-            #[cfg(feature = "multi-tenant")]
-            tenant_id: row.try_get("tenant_id").ok(),
-        })
-    }
-
-    fn decrypt_message_text(&self, message_id: &str, text: String) -> String {
-        let Some(encryption) = &self.encryption else {
-            return text;
-        };
-
-        encryption.decrypt_string(&text).unwrap_or_else(|error| {
-            tracing::warn!("failed to decrypt message {message_id}: {error}");
-            text
-        })
-    }
-
-    fn encrypt_message_text(&self, text: &str) -> String {
-        let Some(encryption) = &self.encryption else {
-            return text.to_string();
-        };
-
-        encryption.encrypt_string(text).unwrap_or_else(|error| {
-            tracing::error!("encryption failed: {error}");
-            text.to_string()
-        })
-    }
-}
-
-#[cfg(feature = "persistence-sqlx")]
-#[async_trait]
-impl RoomRepository for SqlxRoomRepository {
-    async fn is_member(&self, room_id: &str, member_id: &str) -> bool {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM room_members WHERE room_id = $1 AND member_id = $2)",
-        )
-        .bind(room_id)
-        .bind(member_id)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(false)
-    }
-    async fn active_room_count(&self) -> usize {
-        match sqlx::query("SELECT COUNT(*) AS count FROM rooms")
-            .fetch_one(&self.pool)
-            .await
-        {
-            Ok(row) => {
-                let count: i64 = row.get("count");
-                usize::try_from(count).unwrap_or(0)
-            }
-            Err(error) => {
-                tracing::error!("failed to count active rooms: {error}");
-                0
-            }
-        }
-    }
-
-    async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError> {
-        #[cfg(feature = "multi-tenant")]
-        let query_result = sqlx::query(
-            "INSERT INTO rooms (id, name, creator_id, topic, tenant_id) VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(&room.id)
-        .bind(&room.name)
-        .bind(&room.creator_id)
-        .bind(&room.topic)
-        .bind(&room.tenant_id)
-        .execute(&self.pool)
-        .await;
-
-        #[cfg(not(feature = "multi-tenant"))]
-        let query_result =
-            sqlx::query("INSERT INTO rooms (id, name, creator_id, topic) VALUES ($1, $2, $3, $4)")
-                .bind(&room.id)
-                .bind(&room.name)
-                .bind(&room.creator_id)
-                .bind(&room.topic)
-                .execute(&self.pool)
-                .await;
-
-        query_result.map_err(|error| {
-            tracing::error!("failed to create room {}: {error}", room.id);
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        Ok(room)
-    }
-
-    async fn append_message(
-        &self,
-        room_id: String,
-        message: StoredMessage,
-    ) -> Result<StoredMessage, RoomCommandError> {
-        #[cfg(feature = "multi-tenant")]
-        let tenant_id = self.load_room(&room_id).await?.tenant_id;
-        #[cfg(not(feature = "multi-tenant"))]
-        self.load_room(&room_id).await?;
-        let stored_text = self.encrypt_message_text(&message.text);
-
-        #[cfg(feature = "multi-tenant")]
-        let query_result = sqlx::query(
-            "INSERT INTO messages (id, room_id, sender_id, content, reply_to, tenant_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(&message.id)
-        .bind(&room_id)
-        .bind(&message.sender)
-        .bind(&stored_text)
-        .bind(&message.reply_to)
-        .bind(&tenant_id)
-        .execute(&self.pool)
-        .await;
-
-        #[cfg(not(feature = "multi-tenant"))]
-        let query_result = sqlx::query(
-            "INSERT INTO messages (id, room_id, sender_id, content, reply_to) \
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(&message.id)
-        .bind(&room_id)
-        .bind(&message.sender)
-        .bind(&stored_text)
-        .bind(&message.reply_to)
-        .execute(&self.pool)
-        .await;
-
-        query_result.map_err(|error| {
-            tracing::error!("failed to append message {}: {error}", message.id);
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        Ok(message)
-    }
-
-    async fn get_room(&self, id: &str) -> Result<RoomDetails, RoomCommandError> {
-        let room = self.load_room(id).await?;
-        let rows = sqlx::query(
-            "SELECT id, sender_id, content, reply_to FROM messages \
-             WHERE room_id = $1 ORDER BY created_at ASC",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| {
-            tracing::error!("failed to load messages for room {id}: {error}");
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        let messages = rows
-            .into_iter()
-            .map(|row| {
-                let id: String = row.get("id");
-                let text: String = row.get("content");
-                StoredMessage {
-                    id: id.clone(),
-                    sender: row.get("sender_id"),
-                    text: self.decrypt_message_text(&id, text),
-                    reply_to: row.try_get("reply_to").ok(),
-                }
+    #[tokio::test]
+    async fn retries_recover_expired_capacity() {
+        let repository = InMemoryRoomRepository::without_encryption();
+        let application = RoomApplication::new(Arc::new(repository.clone()));
+        let room = application
+            .create_room(CreateRoomCommand {
+                name: "synthetic-room".to_string(),
+                creator_id: Some("member".to_string()),
+                topic: None,
+                #[cfg(feature = "multi-tenant")]
+                tenant_id: None,
             })
-            .collect();
-
-        Ok(RoomDetails { room, messages })
-    }
-
-    async fn invite_member(
-        &self,
-        room_id: String,
-        member_id: String,
-    ) -> Result<InviteMemberResult, RoomCommandError> {
-        self.load_room(&room_id).await?;
-        sqlx::query(
-            "INSERT INTO room_members (room_id, member_id) VALUES ($1, $2) \
-             ON CONFLICT (room_id, member_id) DO NOTHING",
-        )
-        .bind(&room_id)
-        .bind(&member_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|error| {
-            tracing::error!("failed to invite member {member_id} to room {room_id}: {error}");
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        Ok(InviteMemberResult { room_id, member_id })
-    }
-
-    async fn list_rooms(&self, limit: usize, offset: usize) -> ListRoomsResult {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
-
-        let total = match sqlx::query("SELECT COUNT(*) AS count FROM rooms")
-            .fetch_one(&self.pool)
             .await
-        {
-            Ok(row) => {
-                let count: i64 = row.get("count");
-                usize::try_from(count).unwrap_or(0)
-            }
-            Err(error) => {
-                tracing::error!("failed to count rooms: {error}");
-                0
-            }
+            .unwrap();
+        let command = SendMessageCommand {
+            room_id: room.id.clone(),
+            sender: "member".to_string(),
+            text: "message".to_string(),
+            reply_to: None,
         };
-
-        let rows = match sqlx::query(
-            "SELECT r.id, r.name, r.topic, COUNT(rm.member_id) AS member_count \
-             FROM rooms r \
-             LEFT JOIN room_members rm ON rm.room_id = r.id \
-             GROUP BY r.id, r.name, r.topic, r.created_at \
-             ORDER BY r.created_at ASC \
-             LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await
+        let message = application.send_message(command.clone()).await.unwrap();
         {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!("failed to list rooms: {error}");
-                Vec::new()
-            }
-        };
-
-        let rooms = rows
-            .into_iter()
-            .map(|row| {
-                let member_count: i64 = row.get("member_count");
-                RoomSummary {
-                    id: row.get("id"),
-                    name: row.get("name"),
-                    topic: row.try_get("topic").ok(),
-                    member_count: usize::try_from(member_count).ok(),
-                }
-            })
-            .collect();
-
-        ListRoomsResult { rooms, total }
-    }
-
-    async fn delete_room(&self, id: &str) -> Result<(), RoomCommandError> {
-        let result = sqlx::query("DELETE FROM rooms WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(|error| {
-                tracing::error!("failed to delete room {id}: {error}");
-                RoomCommandError::ServiceUnavailable
-            })?;
-
-        if result.rows_affected() == 0 {
-            return Err(RoomCommandError::RoomNotFound);
-        }
-
-        Ok(())
-    }
-
-    async fn export_member_data(&self, member_id: &str) -> MemberDataExport {
-        let message_rows = match sqlx::query(
-            "SELECT room_id, id, sender_id, content, reply_to FROM messages \
-             WHERE sender_id = $1 ORDER BY created_at ASC",
-        )
-        .bind(member_id)
-        .fetch_all(&self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!("failed to export messages for member {member_id}: {error}");
-                Vec::new()
-            }
-        };
-
-        let messages = message_rows
-            .into_iter()
-            .map(|row| {
-                let id: String = row.get("id");
-                let text: String = row.get("content");
-                MemberMessageRecord {
-                    room_id: row.get("room_id"),
-                    message: StoredMessage {
-                        id: id.clone(),
-                        sender: row.get("sender_id"),
-                        text: self.decrypt_message_text(&id, text),
-                        reply_to: row.try_get("reply_to").ok(),
+            let mut ledger = repository.retries.lock().await;
+            for index in 0..10_000 {
+                ledger.insert(
+                    ("member".to_string(), room.id.clone(), index.to_string()),
+                    AcceptedMessage {
+                        message: message.clone(),
+                        accepted_at: Instant::now(),
                     },
-                }
-            })
-            .collect();
-
-        let room_rows = match sqlx::query("SELECT id, name, topic FROM rooms WHERE creator_id = $1")
-            .bind(member_id)
-            .fetch_all(&self.pool)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!("failed to export rooms for member {member_id}: {error}");
-                Vec::new()
-            }
-        };
-
-        let rooms = room_rows
-            .into_iter()
-            .map(|row| MemberRoomRecord {
-                id: row.get("id"),
-                name: row.get("name"),
-                topic: row.try_get("topic").ok(),
-            })
-            .collect();
-
-        MemberDataExport { messages, rooms }
-    }
-
-    async fn delete_member_data(
-        &self,
-        member_id: &str,
-    ) -> Result<MemberDeletionResult, RoomCommandError> {
-        let mut tx = self.pool.begin().await.map_err(|error| {
-            tracing::error!("failed to begin privacy deletion transaction: {error}");
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        let message_result = sqlx::query(
-            "UPDATE messages \
-             SET content = '[Content removed per GDPR request]', sender_id = '[deleted]' \
-             WHERE sender_id = $1",
-        )
-        .bind(member_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            tracing::error!("failed to anonymize messages for member {member_id}: {error}");
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        sqlx::query("DELETE FROM room_members WHERE member_id = $1")
-            .bind(member_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| {
-                tracing::error!(
-                    "failed to remove room memberships for member {member_id}: {error}"
                 );
-                RoomCommandError::ServiceUnavailable
-            })?;
-
-        let room_rows = sqlx::query("SELECT id FROM rooms WHERE creator_id = $1")
-            .bind(member_id)
-            .fetch_all(&mut *tx)
+            }
+        }
+        assert_eq!(
+            application
+                .send_message_idempotent(command.clone(), Some("new-key".to_string()))
+                .await,
+            Err(RoomCommandError::ServiceUnavailable),
+        );
+        for accepted in repository.retries.lock().await.values_mut() {
+            accepted.accepted_at = Instant::now() - Duration::from_secs(3601);
+        }
+        assert!(application
+            .send_message_idempotent(command, Some("new-key".to_string()))
             .await
-            .map_err(|error| {
-                tracing::error!("failed to select rooms for member {member_id}: {error}");
-                RoomCommandError::ServiceUnavailable
-            })?;
-        let rooms_created = i64::try_from(room_rows.len()).unwrap_or(i64::MAX);
-
-        sqlx::query("DELETE FROM rooms WHERE creator_id = $1")
-            .bind(member_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| {
-                tracing::error!("failed to delete rooms for member {member_id}: {error}");
-                RoomCommandError::ServiceUnavailable
-            })?;
-
-        tx.commit().await.map_err(|error| {
-            tracing::error!("failed to commit privacy deletion transaction: {error}");
-            RoomCommandError::ServiceUnavailable
-        })?;
-
-        Ok(MemberDeletionResult {
-            messages: i64::try_from(message_result.rows_affected()).unwrap_or(i64::MAX),
-            rooms_created,
-        })
+            .is_ok());
     }
 }

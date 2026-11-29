@@ -1,8 +1,6 @@
 //! Application service for room and message use cases.
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::sync::{broadcast, Mutex};
@@ -97,23 +95,38 @@ pub enum RoomCommandError {
 
 #[async_trait]
 pub trait RoomRepository: Send + Sync {
-    async fn is_member(&self, room_id: &str, member_id: &str) -> bool;
+    async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError>;
     async fn active_room_count(&self) -> usize;
     async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError>;
     async fn append_message(
         &self,
-        room_id: String,
+        room_id: &str,
         message: StoredMessage,
-    ) -> Result<StoredMessage, RoomCommandError>;
-    async fn get_room(&self, id: &str) -> Result<RoomDetails, RoomCommandError>;
+        retry_key: Option<String>,
+        require_membership: bool,
+    ) -> Result<MessageWrite, RoomCommandError>;
+    async fn get_room(&self, id: &str) -> Result<Room, RoomCommandError>;
+    async fn get_room_details(
+        &self,
+        id: &str,
+        member_id: Option<&str>,
+    ) -> Result<RoomDetails, RoomCommandError>;
     async fn invite_member(
         &self,
         room_id: String,
         member_id: String,
     ) -> Result<InviteMemberResult, RoomCommandError>;
-    async fn list_rooms(&self, limit: usize, offset: usize) -> ListRoomsResult;
+    async fn list_rooms(
+        &self,
+        member_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<ListRoomsResult, RoomCommandError>;
     async fn delete_room(&self, id: &str) -> Result<(), RoomCommandError>;
-    async fn export_member_data(&self, member_id: &str) -> MemberDataExport;
+    async fn export_member_data(
+        &self,
+        member_id: &str,
+    ) -> Result<MemberDataExport, RoomCommandError>;
     async fn delete_member_data(
         &self,
         member_id: &str,
@@ -124,15 +137,47 @@ pub trait RoomRepository: Send + Sync {
 pub struct RoomApplication {
     repository: Arc<dyn RoomRepository>,
     events: broadcast::Sender<RoomMessageEvent>,
-    retries: Arc<Mutex<RetryLedger>>,
     message_order: Arc<Mutex<()>>,
 }
 
-type RetryLedger = HashMap<(String, String, String), AcceptedMessage>;
+/// Result of a message write. A retry returns the previously committed message.
+pub enum MessageWrite {
+    Committed(StoredMessage),
+    Replayed(StoredMessage),
+}
 
-struct AcceptedMessage {
-    message: StoredMessage,
-    accepted_at: Instant,
+impl MessageWrite {
+    pub(super) fn replay(
+        previous: StoredMessage,
+        candidate: &StoredMessage,
+    ) -> Result<Self, RoomCommandError> {
+        if previous.text != candidate.text || previous.reply_to != candidate.reply_to {
+            return Err(RoomCommandError::Conflict);
+        }
+        Ok(Self::Replayed(previous))
+    }
+}
+
+impl RoomCommandError {
+    fn missing_message_fields() -> Self {
+        Self::Validation("roomId, sender, and text are required".to_string())
+    }
+
+    pub(super) fn invalid_reply() -> Self {
+        Self::Validation("replyTo must reference a message in this room".to_string())
+    }
+}
+
+pub(super) fn validate_message_text(text: &str) -> Result<(), RoomCommandError> {
+    if text.trim().is_empty() {
+        return Err(RoomCommandError::missing_message_fields());
+    }
+    if text.len() > MAX_MESSAGE_TEXT_LEN {
+        return Err(RoomCommandError::Validation(
+            "text exceeds maximum length of 32768 characters".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// A committed message, shared by HTTP and realtime consumers.
@@ -149,7 +194,6 @@ impl RoomApplication {
         Self {
             repository,
             events,
-            retries: Arc::new(Mutex::new(HashMap::new())),
             message_order: Arc::new(Mutex::new(())),
         }
     }
@@ -166,53 +210,14 @@ impl RoomApplication {
         member_id: &str,
         owner_only: bool,
     ) -> Result<(), RoomCommandError> {
-        let details = self.repository.get_room(room_id).await?;
-        if details.room.creator_id.as_deref() == Some(member_id)
-            || (!owner_only && self.repository.is_member(room_id, member_id).await)
+        let room = self.repository.get_room(room_id).await?;
+        if room.creator_id.as_deref() == Some(member_id)
+            || (!owner_only && self.repository.is_member(room_id, member_id).await?)
         {
             Ok(())
         } else {
             Err(RoomCommandError::Forbidden)
         }
-    }
-
-    /// Keep retry keys for one hour in this process; reject overflow rather than evict accepted keys.
-    pub async fn send_message_idempotent(
-        &self,
-        command: SendMessageCommand,
-        key: Option<String>,
-    ) -> Result<StoredMessage, RoomCommandError> {
-        let Some(key) = key else {
-            return self.send_message(command).await;
-        };
-        if key.trim().is_empty() || key.len() > 128 {
-            return Err(RoomCommandError::Validation(
-                "clientMessageId must contain 1–128 bytes".to_string(),
-            ));
-        }
-        let mut retries = self.retries.lock().await;
-        retries.retain(|_, accepted| accepted.accepted_at.elapsed() < Duration::from_secs(3600));
-        let identity = (command.sender.clone(), command.room_id.clone(), key);
-        if let Some(accepted) = retries.get(&identity) {
-            if accepted.message.text != command.text
-                || accepted.message.reply_to != command.reply_to
-            {
-                return Err(RoomCommandError::Conflict);
-            }
-            return Ok(accepted.message.clone());
-        }
-        if retries.len() >= 10_000 {
-            return Err(RoomCommandError::ServiceUnavailable);
-        }
-        let message = self.send_message(command).await?;
-        retries.insert(
-            identity,
-            AcceptedMessage {
-                message: message.clone(),
-                accepted_at: Instant::now(),
-            },
-        );
-        Ok(message)
     }
 
     pub async fn active_room_count(&self) -> usize {
@@ -242,32 +247,46 @@ impl RoomApplication {
         &self,
         command: SendMessageCommand,
     ) -> Result<StoredMessage, RoomCommandError> {
-        if command.room_id.trim().is_empty()
-            || command.sender.trim().is_empty()
-            || command.text.trim().is_empty()
+        self.send_message_idempotent(command, None).await
+    }
+
+    pub async fn send_message_idempotent(
+        &self,
+        command: SendMessageCommand,
+        key: Option<String>,
+    ) -> Result<StoredMessage, RoomCommandError> {
+        self.write_message(command, key, false).await
+    }
+
+    /// Write a network-originated message after checking membership in storage.
+    pub async fn send_authorized_message(
+        &self,
+        command: SendMessageCommand,
+        key: Option<String>,
+    ) -> Result<StoredMessage, RoomCommandError> {
+        self.write_message(command, key, true).await
+    }
+
+    async fn write_message(
+        &self,
+        command: SendMessageCommand,
+        key: Option<String>,
+        require_membership: bool,
+    ) -> Result<StoredMessage, RoomCommandError> {
+        if key
+            .as_ref()
+            .is_some_and(|key| key.trim().is_empty() || key.len() > 128)
         {
             return Err(RoomCommandError::Validation(
-                "roomId, sender, and text are required".to_string(),
+                "clientMessageId must contain 1–128 bytes".to_string(),
             ));
         }
 
-        if command.text.len() > MAX_MESSAGE_TEXT_LEN {
-            return Err(RoomCommandError::Validation(
-                "text exceeds maximum length of 32768 characters".to_string(),
-            ));
+        if command.room_id.trim().is_empty() || command.sender.trim().is_empty() {
+            return Err(RoomCommandError::missing_message_fields());
         }
-
-        if let Some(reply_to) = &command.reply_to {
-            let details = self.repository.get_room(&command.room_id).await?;
-            if !details
-                .messages
-                .iter()
-                .any(|message| &message.id == reply_to)
-            {
-                return Err(RoomCommandError::Validation(
-                    "replyTo must reference a message in this room".to_string(),
-                ));
-            }
+        if key.is_none() {
+            validate_message_text(&command.text)?;
         }
 
         let _order = self.message_order.lock().await;
@@ -278,20 +297,34 @@ impl RoomApplication {
             reply_to: command.reply_to,
         };
 
-        self.repository
-            .append_message(command.room_id.clone(), message.clone())
-            .await?;
-        // Publish plaintext only after storage succeeds. Storage adapters may encrypt their copy.
-        let _ = self.events.send(RoomMessageEvent {
-            room_id: command.room_id,
-            message: message.clone(),
-            timestamp: chrono::Utc::now().timestamp_millis(),
-        });
-        Ok(message)
+        match self
+            .repository
+            .append_message(&command.room_id, message, key, require_membership)
+            .await?
+        {
+            MessageWrite::Replayed(message) => Ok(message),
+            MessageWrite::Committed(message) => {
+                let _ = self.events.send(RoomMessageEvent {
+                    room_id: command.room_id,
+                    message: message.clone(),
+                    timestamp: chrono::Utc::now().timestamp_millis(),
+                });
+                Ok(message)
+            }
+        }
     }
 
     pub async fn get_room(&self, id: &str) -> Result<RoomDetails, RoomCommandError> {
-        self.repository.get_room(id).await
+        self.repository.get_room_details(id, None).await
+    }
+
+    /// Read room history from the same snapshot that establishes room access.
+    pub async fn get_room_for(
+        &self,
+        id: &str,
+        member_id: &str,
+    ) -> Result<RoomDetails, RoomCommandError> {
+        self.repository.get_room_details(id, Some(member_id)).await
     }
 
     pub async fn invite_member(
@@ -309,8 +342,12 @@ impl RoomApplication {
             .await
     }
 
-    pub async fn list_rooms(&self, limit: usize, offset: usize) -> ListRoomsResult {
-        self.repository.list_rooms(limit, offset).await
+    pub async fn list_rooms(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<ListRoomsResult, RoomCommandError> {
+        self.repository.list_rooms(None, limit, offset).await
     }
 
     pub async fn list_rooms_for(
@@ -318,26 +355,20 @@ impl RoomApplication {
         member_id: &str,
         limit: usize,
         offset: usize,
-    ) -> ListRoomsResult {
-        let all = self.repository.list_rooms(usize::MAX, 0).await;
-        let mut accessible = Vec::new();
-        for room in all.rooms {
-            if self.authorize(&room.id, member_id, false).await.is_ok() {
-                accessible.push(room);
-            }
-        }
-        let total = accessible.len();
-        ListRoomsResult {
-            rooms: accessible.into_iter().skip(offset).take(limit).collect(),
-            total,
-        }
+    ) -> Result<ListRoomsResult, RoomCommandError> {
+        self.repository
+            .list_rooms(Some(member_id), limit, offset)
+            .await
     }
 
     pub async fn delete_room(&self, id: &str) -> Result<(), RoomCommandError> {
         self.repository.delete_room(id).await
     }
 
-    pub async fn export_member_data(&self, member_id: &str) -> MemberDataExport {
+    pub async fn export_member_data(
+        &self,
+        member_id: &str,
+    ) -> Result<MemberDataExport, RoomCommandError> {
         self.repository.export_member_data(member_id).await
     }
 
@@ -464,7 +495,7 @@ mod tests {
             .delete_member_data("member-1")
             .await
             .expect("member data should be deleted");
-        let export = application.export_member_data("member-1").await;
+        let export = application.export_member_data("member-1").await.unwrap();
         let details = application
             .get_room(&room.id)
             .await
@@ -535,7 +566,14 @@ mod tests {
             application.authorize(&room.id, "bob", false).await,
             Err(RoomCommandError::Forbidden)
         );
-        assert_eq!(application.list_rooms_for("bob", 10, 0).await.total, 0);
+        assert_eq!(
+            application
+                .list_rooms_for("bob", 10, 0)
+                .await
+                .unwrap()
+                .total,
+            0
+        );
         application
             .invite_member(InviteMemberCommand {
                 room_id: room.id.clone(),
@@ -548,7 +586,14 @@ mod tests {
             application.authorize(&room.id, "bob", true).await,
             Err(RoomCommandError::Forbidden)
         );
-        assert_eq!(application.list_rooms_for("bob", 10, 0).await.total, 1);
+        assert_eq!(
+            application
+                .list_rooms_for("bob", 10, 0)
+                .await
+                .unwrap()
+                .total,
+            1
+        );
         application.delete_room(&room.id).await.unwrap();
         assert_eq!(
             application.authorize(&room.id, "bob", false).await,
@@ -576,7 +621,7 @@ mod tests {
         assert_eq!(
             application
                 .send_message_idempotent(
-                    message_command(&room.id, "different"),
+                    message_command(&room.id, " "),
                     Some("retry-1".to_string())
                 )
                 .await,
@@ -585,7 +630,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_invalid_retry_keys_and_recovers_expired_capacity() {
+    async fn rejects_invalid_retry_keys() {
         let application = application_without_encryption();
         let room = owned_room(&application).await;
         for key in [" ".to_string(), "x".repeat(129)] {
@@ -596,41 +641,6 @@ mod tests {
                 Err(RoomCommandError::Validation(_))
             ));
         }
-        let message = application
-            .send_message(message_command(&room.id, "seed"))
-            .await
-            .unwrap();
-        {
-            let mut ledger = application.retries.lock().await;
-            for index in 0..10_000 {
-                ledger.insert(
-                    ("alice".to_string(), room.id.clone(), index.to_string()),
-                    AcceptedMessage {
-                        message: message.clone(),
-                        accepted_at: Instant::now(),
-                    },
-                );
-            }
-        }
-        assert_eq!(
-            application
-                .send_message_idempotent(
-                    message_command(&room.id, "overflow"),
-                    Some("new-key".to_string())
-                )
-                .await,
-            Err(RoomCommandError::ServiceUnavailable)
-        );
-        for accepted in application.retries.lock().await.values_mut() {
-            accepted.accepted_at = Instant::now() - Duration::from_secs(3601);
-        }
-        assert!(application
-            .send_message_idempotent(
-                message_command(&room.id, "recovered"),
-                Some("new-key".to_string())
-            )
-            .await
-            .is_ok());
     }
 
     #[tokio::test]
@@ -648,10 +658,12 @@ mod tests {
                 .await,
             Err(RoomCommandError::RoomNotFound)
         );
-        assert!(application.retries.lock().await.is_empty());
         assert!(events.try_recv().is_err());
         let original = application
-            .send_message(message_command(&room.id, "source"))
+            .send_message_idempotent(
+                message_command(&room.id, "source"),
+                Some("retry".to_string()),
+            )
             .await
             .unwrap();
         let mut reply = message_command(&other_room.id, "reply");

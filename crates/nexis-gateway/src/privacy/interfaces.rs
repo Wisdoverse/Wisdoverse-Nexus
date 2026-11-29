@@ -130,7 +130,25 @@ where
     let started = std::time::Instant::now();
     let member_id = user.member_id.clone();
 
-    let export = state.privacy().export_member_data(&member_id).await;
+    let export = match state.privacy().export_member_data(&member_id).await {
+        Ok(export) => export,
+        Err(PrivacyApplicationError::ServiceUnavailable) => {
+            record_err("gdpr_export", "unavailable", started);
+            return err_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "service unavailable",
+            );
+        }
+        Err(_) => {
+            record_err("gdpr_export", "unexpected", started);
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "An internal error occurred. Please try again later.",
+            );
+        }
+    };
     let messages = export
         .messages
         .into_iter()

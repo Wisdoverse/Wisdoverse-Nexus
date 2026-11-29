@@ -99,6 +99,9 @@ docker compose up -d
 curl http://localhost:8080/health
 ```
 
+For single-instance room persistence, use the [PostgreSQL room profile](guides/durable-rooms.md).
+The gateway owns migrations, room write transactions, and dependency readiness.
+
 The development compose file under `deploy/docker-compose.yml` adds PostgreSQL,
 Redis, Prometheus, and Grafana for local integration work:
 

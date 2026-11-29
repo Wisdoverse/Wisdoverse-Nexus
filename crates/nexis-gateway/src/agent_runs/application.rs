@@ -80,7 +80,11 @@ impl AgentApplication {
         if ids.len() > domain::MAX_CONTEXT_MESSAGES {
             return Err(RunError::InvalidRequest);
         }
-        let details = self.rooms.get_room(room_id).await.map_err(room_error)?;
+        let details = self
+            .rooms
+            .get_room_for(room_id, &actor.member_id)
+            .await
+            .map_err(room_error)?;
         let mut selected = Vec::new();
         if ids.is_empty() {
             for message in details

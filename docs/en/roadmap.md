@@ -64,7 +64,7 @@ surfaces and verification commands.
 
 ## Prioritized Milestones
 
-M1 implementation is **merged** in PR #110; M2 is **implemented with local synthetic validation**, with real-provider/reviewer acceptance pending. M3–M5 remain **planned**. See the [room agent guide](guides/room-agent.md). Mark a milestone complete only when its
+M1 implementation is **merged** in PR #110; M2 is **implemented with local synthetic validation**, with real-provider/reviewer acceptance pending. M3 room persistence is **in progress** in the [single-tenant PostgreSQL profile](guides/durable-rooms.md). M4 and M5 remain **planned**. See the [room agent guide](guides/room-agent.md). Mark a milestone complete only when its
 acceptance checks have passed and the evidence is linked from its public issue
 or pull request. Priority indicates order, not a release date. M1 precedes M2;
 M3 must pass before expanding deployment scope, and M4 requires M2 and M3.
@@ -73,8 +73,8 @@ M5 follows a validated M4 workflow.
 ## Execution and Quality Gates
 
 The [execution standard](guides/roadmap-execution.md) decomposes M1–M5 into
-20 work packages (RD-001–RD-020): RD-001–RD-004 are merged; RD-005–RD-008 have implementation and local synthetic evidence with external acceptance pending; RD-009–RD-020 remain planned, with dependencies, proposed
-responsibility roles, readiness/completion rules, and required evidence.
+20 work packages (RD-001–RD-020): RD-001–RD-004 are merged; RD-005–RD-008 have implementation and local synthetic evidence with external acceptance pending; RD-009 has a room recovery implementation. RD-010 and RD-011 include partial room-store checks.
+The remaining packages await their dependencies and exit evidence.
 Assign actual owners before Ready; publish dates only with reviewed estimates.
 
 Proposed qualification targets include a fixed single-node load profile,

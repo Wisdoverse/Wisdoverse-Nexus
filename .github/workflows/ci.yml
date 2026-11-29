@@ -205,6 +205,64 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  durable-storage-tests:
+    name: PostgreSQL Storage Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: nexis
+          POSTGRES_USER: nexis
+          POSTGRES_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U nexis -d nexis"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: durable-storage-tests
+      - name: Lint the PostgreSQL gateway feature
+        run: cargo clippy --locked -p nexis-gateway --features persistence-sqlx --all-targets -- -D warnings
+      - name: Run migrations and commit-failure tests
+        env:
+          NEXIS_TEST_DATABASE_URL: postgres://nexis:${{ github.run_id }}-${{ github.run_attempt }}@127.0.0.1:${{ job.services.postgres.ports[5432] }}/nexis
+        run: >-
+          cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored
+
+  durable-room-smoke:
+    name: M3 Durable Room Recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install smoke dependencies
+        run: python -m pip install -r tests/smoke/requirements.txt
+      - name: Check durable room recovery in Compose
+        run: bash scripts/m3_smoke.sh
+      - name: Retain sanitized recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: m3-durable-room-recovery
+          path: artifacts/m3/report.json
+          if-no-files-found: error
+          retention-days: 30
+
   web-browser:
     name: Web Token Login Browser Paths
     runs-on: ubuntu-latest

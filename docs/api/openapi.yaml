@@ -12,6 +12,14 @@ paths:
       responses:
         '200':
           description: Gateway is healthy
+  /ready:
+    get:
+      summary: Readiness check
+      responses:
+        '200':
+          description: Gateway is ready to handle requests
+        '503':
+          description: PostgreSQL room storage is unavailable
   /metrics:
     get:
       summary: Prometheus metrics
@@ -36,12 +44,12 @@ paths:
       responses:
         '101':
           description: WebSocket connection established
-      description: 'First message: auth {token}; then join_room {room_id}. JWT scope
-        and room membership are checked. send_message accepts room_id, content, reply_to
-        and client_message_id. message_accepted acknowledges every accepted retry;
-        new_message is emitted once on commit. Heartbeat timestamps and event timestamps
-        are milliseconds. Reload HTTP history after reconnect. Default single-tenant
-        features only.'
+      description: Authenticate with auth {token} before sending join_room {room_id}.
+        The gateway checks JWT scope and room membership. send_message accepts room_id,
+        content, reply_to and client_message_id. message_accepted acknowledges every
+        accepted retry. new_message is emitted once after commit. Timestamps use
+        milliseconds. Reload HTTP history after reconnect. This endpoint requires
+        a single-tenant build.
   /v1/rooms:
     get:
       summary: List rooms
@@ -237,18 +245,24 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/members/me:
     delete:
       summary: Delete authenticated member data
       security:
       - bearerAuth: []
       responses:
-        '202':
-          description: Deletion accepted
+        '200':
+          description: Deletion completed
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/collaboration/meetings/rooms:
     post:
       summary: Create meeting room

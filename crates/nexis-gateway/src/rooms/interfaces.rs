@@ -310,7 +310,7 @@ where
 
     let message = match state
         .rooms()
-        .send_message_idempotent(command, payload.client_message_id)
+        .send_authorized_message(command, payload.client_message_id)
         .await
     {
         Ok(message) => message,
@@ -345,10 +345,7 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
-    if let Err(error) = state.rooms().authorize(&id, &user.member_id, false).await {
-        return room_command_error_response("get_room", error, started);
-    }
-    let details = match state.rooms().get_room(&id).await {
+    let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
         Err(error) => return room_command_error_response("get_room", error, started),
     };
@@ -386,10 +383,7 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
-    if let Err(error) = state.rooms().authorize(&id, &user.member_id, false).await {
-        return room_command_error_response("list_messages", error, started);
-    }
-    let details = match state.rooms().get_room(&id).await {
+    let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
         Err(error) => return room_command_error_response("list_messages", error, started),
     };
@@ -461,10 +455,15 @@ where
 {
     let limit = query.limit.unwrap_or(100).min(1000);
     let offset = query.offset.unwrap_or(0);
-    let result = state
+    let started = Instant::now();
+    let result = match state
         .rooms()
         .list_rooms_for(&user.member_id, limit, offset)
-        .await;
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return room_command_error_response("list_rooms", error, started),
+    };
 
     let rooms = result
         .rooms
