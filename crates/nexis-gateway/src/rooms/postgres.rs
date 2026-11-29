@@ -116,13 +116,14 @@ async fn lock_room(
 
 async fn lock_room_writes(connection: &mut PgConnection) -> Result<(), RoomCommandError> {
     // Order message acceptance, retry capacity checks and member data deletion.
-    sqlx::raw_sql(
-        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-         SELECT pg_advisory_xact_lock(1313167433, 5);",
-    )
-    .execute(connection)
-    .await
-    .map_err(database_error)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *connection)
+        .await
+        .map_err(database_error)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(1313167433, 5)")
+        .execute(connection)
+        .await
+        .map_err(database_error)?;
     Ok(())
 }
 
