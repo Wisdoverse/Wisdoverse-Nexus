@@ -10,6 +10,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- Added an atomic PostgreSQL backup command for the single-writer Compose profile.
+  The recovery drill verifies the saved prefix of acknowledged writes after simulated storage loss.
+  See [back up and restore](docs/en/guides/durable-rooms.md#back-up-and-restore).
+
 - The optional PostgreSQL room assistant preserves acknowledged runs, answers,
   usage and event cursors across restarts. An interrupted run ends with
   `AGENT_INTERRUPTED` and its original retry key. Member export and erasure now

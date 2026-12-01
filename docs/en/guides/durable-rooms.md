@@ -71,14 +71,34 @@ Inspect incompatible references and migration checksums on the backup copy if st
 
 ## Back up and restore
 
-Restrict access to the archive. Wait for a successful dump before using it for restore.
-For a running evaluation instance, create a PostgreSQL custom-format archive.
+On the Linux Compose host, create a private backup directory on a separate volume.
+Use Bash, `flock`, and the GNU coreutils on the Compose host.
+Pass the running Compose project name and the archive path to the backup command.
+Provide the source profile's environment to the scheduler.
 
 ```bash
-umask 077
-docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 exec -T postgres \
-  pg_dump -U nexis -d nexis -Fc --no-owner --no-privileges > rooms.dump
+bash scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
 ```
+
+Use this entry in the operator's crontab to run a backup every six hours.
+Replace the paths with the absolute paths for the source deployment.
+
+```text
+0 */6 * * * COMPOSE_ENV_FILES=/etc/nexis/m3.env /opt/nexis/scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
+```
+
+The command stages a private archive in the destination directory.
+It synchronizes the staged file, publishes it with an atomic rename, and synchronizes the directory.
+A successful exit confirms both synchronization requests.
+A failure before publication preserves the previous archive.
+
+If directory synchronization fails, the command returns a nonzero status. The new archive can already be visible.
+Inspect the destination after this failure. Retry the backup after you resolve the storage error.
+Power-loss durability depends on the destination filesystem and device.
+
+The directory lock permits one backup command at a time in each destination directory.
+Use the command's exit status and archive age to monitor scheduled attempts.
+Select an interval that allows retries within the recovery point target.
 
 Restore into a **new, empty Compose project**. Choose an unused project name and port.
 Start only PostgreSQL before loading the archive. Use the same gateway revision for the first verification.
@@ -87,15 +107,18 @@ Start only PostgreSQL before loading the archive. Use the same gateway revision 
 export NEXIS_M3_PORT=8081
 docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 up --wait -d postgres
 docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 exec -T postgres \
-  pg_restore -U nexis -d nexis --single-transaction --exit-on-error --no-owner --no-privileges < rooms.dump
+  pg_restore -U nexis -d nexis --single-transaction --exit-on-error --no-owner --no-privileges < /var/backups/nexis/rooms.dump
 docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 up --build --wait -d
 ```
 
 Verify room access, message IDs, ordering, replies and retry acknowledgements with the client before resuming writes.
 Use a matching pre-upgrade backup and gateway revision for rollback.
 An older binary can lose compatibility with a newer schema.
-An archive represents its snapshot time. It can contain data deleted after that snapshot.
-The evaluation profile leaves backup scheduling, expiry, encryption and post-restore deletion reconciliation to the operator.
+The archive represents a consistent snapshot of the `nexis` database during `pg_dump`.
+The storage engine can accept writes during the dump. Table writes committed after snapshot acquisition are outside the archive.
+The archive can contain data deleted after that snapshot. [PostgreSQL 16 SQL dump](https://www.postgresql.org/docs/16/backup-dump.html)
+
+Configure the schedule, retention, archive encryption and post-restore erasure reconciliation for the deployment.
 
 ## Migrate an embedded Rust caller
 
@@ -120,9 +143,15 @@ NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_smoke.sh
 The drill creates isolated projects with ephemeral credentials.
 It kills the gateway after HTTP and WebSocket acknowledgements, restarts it, and exercises a separate database outage.
 After restart, it retries both writes and checks the returned identities and absence of duplicate broadcasts.
-It backs up ten rooms containing 10,000 messages and verifies client histories after restoration into empty storage.
-Read `artifacts/m3/report.json` for the tested source, image identities, row counts, fault observations and restore duration.
-The workload measures recovery. QP-1 load, the 24-hour soak, scheduled backup intervals and release verification have separate gates.
+It seeds ten rooms with 10,000 messages. It sends one probe message before the backup and another after publication.
+It verifies that a backup failure preserves the archive, then removes the source project.
+It restores into an empty database and checks the exact client histories, including the recovered prefix of the probe messages.
+
+Read `artifacts/m3/report.json` for the tested source, image identities, row counts, and recovery measurements.
+The recovery point objective (RPO) and recovery time objective (RTO) are deployment targets.
+The drill measures the time from the last restored probe acknowledgement to simulated storage loss.
+It also measures the time from simulated storage loss to successful client verification.
+The drill uses a short synthetic interval. Measure the deployed backup schedule and retention separately.
 
 If Docker has exhausted its default address pools, set `NEXIS_M3_EDGE_SUBNET` and `NEXIS_M3_STORAGE_SUBNET` to two unused, nonoverlapping CIDRs for the drill.
 
