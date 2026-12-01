@@ -25,9 +25,17 @@ const MAX_STATE_BYTES: usize = 262_144;
 const LOCK_TIMEOUT_MS: i64 = 4_000;
 const STATEMENT_TIMEOUT_MS: i64 = 5_000;
 const OWNER_WAIT: Duration = Duration::from_secs(5);
-const LIVE_RUN: &str =
-    "(finished_at IS NULL OR finished_at > statement_timestamp() - INTERVAL '1 hour')";
-const OWNER_KEY: &str = "hashtextextended(current_schema()::TEXT, 13131674330006)";
+const OWNER_LOCK_NAMESPACE: i64 = 13131674330006;
+
+macro_rules! retained_run_query {
+    ($prefix:literal $(, $suffix:literal)?) => {
+        concat!(
+            $prefix,
+            "(finished_at IS NULL OR finished_at > statement_timestamp() - INTERVAL '1 hour')"
+            $(, $suffix)?
+        )
+    };
+}
 
 struct Owner {
     connection: PoolConnection<Postgres>,
@@ -87,11 +95,13 @@ impl SqlxAgentRunRepository {
         if slot.is_none() {
             let mut connection = self.pool.acquire().await.map_err(storage_error)?;
             connection.close_on_drop();
-            let claimed =
-                sqlx::query_scalar::<_, bool>(&format!("SELECT pg_try_advisory_lock({OWNER_KEY})"))
-                    .fetch_one(&mut *connection)
-                    .await
-                    .map_err(storage_error)?;
+            let claimed = sqlx::query_scalar::<_, bool>(
+                "SELECT pg_try_advisory_lock(hashtextextended(current_schema()::TEXT, $1))",
+            )
+            .bind(OWNER_LOCK_NAMESPACE)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(storage_error)?;
             if !claimed {
                 return Err(RunError::StorageUnavailable);
             }
@@ -245,15 +255,22 @@ async fn authorize(
     if room_id.contains('\0') {
         return Err(RunError::NotFound);
     }
-    let mut query = String::from(
-        "SELECT creator_id = $2 AS is_owner, EXISTS (
-             SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.member_id = $2
-         ) AS is_member FROM rooms r WHERE r.id = $1",
-    );
-    if lock_room {
-        query.push_str(" FOR KEY SHARE OF r");
+    macro_rules! room_scope {
+        ($suffix:literal) => {
+            concat!(
+                "SELECT creator_id = $2 AS is_owner, EXISTS (
+                     SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.member_id = $2
+                 ) AS is_member FROM rooms r WHERE r.id = $1",
+                $suffix
+            )
+        };
     }
-    let (owner, member): (Option<bool>, bool) = sqlx::query_as(&query)
+    let query = if lock_room {
+        room_scope!(" FOR KEY SHARE OF r")
+    } else {
+        room_scope!("")
+    };
+    let (owner, member): (Option<bool>, bool) = sqlx::query_as(query)
         .bind(room_id)
         .bind(&actor.member_id)
         .fetch_optional(connection)
@@ -275,9 +292,9 @@ async fn replay_run(
     fingerprint: &[u8; 32],
 ) -> Result<Option<AgentRun>, RunError> {
     let key = digest(key.as_bytes());
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(retained_run_query!(
         "SELECT fingerprint, state FROM agent_runs WHERE room_id = $1 AND actor_id = $2
-         AND replay_digest = $3 AND {LIVE_RUN}"
+         AND replay_digest = $3 AND "
     ))
     .bind(room_id)
     .bind(&actor.member_id)
@@ -556,8 +573,8 @@ impl RunRepository for SqlxAgentRunRepository {
         if id.contains('\0') {
             return Err(RunError::NotFound);
         }
-        let row = sqlx::query(&format!(
-            "SELECT state FROM agent_runs WHERE room_id = $1 AND id = $2 AND {LIVE_RUN}"
+        let row = sqlx::query(retained_run_query!(
+            "SELECT state FROM agent_runs WHERE room_id = $1 AND id = $2 AND "
         ))
         .bind(room_id)
         .bind(id)
@@ -626,9 +643,10 @@ impl RunRepository for SqlxAgentRunRepository {
         let mut transaction = owner.connection.begin().await.map_err(storage_error)?;
         set_read_committed(&mut transaction).await?;
         // Erasure and source invalidation wait on this row before changing room data.
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(retained_run_query!(
             "SELECT state, owner_generation, revision FROM agent_runs
-             WHERE room_id = $1 AND id = $2 AND {LIVE_RUN} FOR UPDATE"
+             WHERE room_id = $1 AND id = $2 AND ",
+            " FOR UPDATE"
         ))
         .bind(room_id)
         .bind(id)
@@ -682,9 +700,10 @@ impl RunRepository for SqlxAgentRunRepository {
         } else {
             let mut transaction = self.pool.begin().await.map_err(storage_error)?;
             lock_room_writes(&mut transaction).await?;
-            let orphaned = sqlx::query_scalar::<_, bool>(&format!(
-                "SELECT pg_try_advisory_xact_lock({OWNER_KEY})"
-            ))
+            let orphaned = sqlx::query_scalar::<_, bool>(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema()::TEXT, $1))",
+            )
+            .bind(OWNER_LOCK_NAMESPACE)
             .fetch_one(&mut *transaction)
             .await
             .map_err(storage_error)?;
@@ -707,10 +726,10 @@ impl RunRepository for SqlxAgentRunRepository {
             return Err(RunError::Forbidden);
         }
         let mut transaction = self.snapshot().await?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(retained_run_query!(
             "SELECT state FROM agent_runs a JOIN rooms r ON r.id = a.room_id
-             WHERE a.actor_id = $1 AND {LIVE_RUN}
-             AND (r.creator_id = $1 OR EXISTS (
+             WHERE a.actor_id = $1 AND ",
+            " AND (r.creator_id = $1 OR EXISTS (
                  SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.member_id = $1
              ))
              ORDER BY a.created_at, a.id"

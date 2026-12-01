@@ -22,10 +22,7 @@ impl Fixture {
         let url = std::env::var("NEXIS_TEST_DATABASE_URL").expect("set NEXIS_TEST_DATABASE_URL");
         let admin = init_pool(&url).await.expect("connect to the test database");
         let schema = format!("rooms_test_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .unwrap();
+        Self::change_schema(&admin, &schema, true).await;
         let options = url
             .parse::<PgConnectOptions>()
             .unwrap()
@@ -44,8 +41,33 @@ impl Fixture {
 
     async fn clean(self) {
         self.pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
-            .execute(&self.admin)
+        Self::change_schema(&self.admin, &self.schema, false).await;
+    }
+
+    async fn change_schema(admin: &PgPool, schema: &str, create: bool) {
+        let mut connection = admin.acquire().await.unwrap();
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION pg_temp.nexis_test_schema(schema_name TEXT, create_it BOOL)
+             RETURNS void LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF schema_name !~ '^rooms_test_[0-9a-f]{32}$' THEN
+                     RAISE EXCEPTION 'invalid test schema name';
+                 END IF;
+                 IF create_it THEN
+                     EXECUTE format('CREATE SCHEMA %I', schema_name);
+                 ELSE
+                     EXECUTE format('DROP SCHEMA %I CASCADE', schema_name);
+                 END IF;
+             END
+             $$",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query("SELECT pg_temp.nexis_test_schema($1, $2)")
+            .bind(schema)
+            .bind(create)
+            .execute(&mut *connection)
             .await
             .unwrap();
     }
@@ -72,8 +94,13 @@ async fn owned_room(rooms: &RoomApplication) -> Room {
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
     let fixture = Fixture::new().await;
-    for migration in GATEWAY_MIGRATIONS.iter().take(4) {
-        sqlx::raw_sql(&migration.sql)
+    for migration in [
+        include_str!("../../migrations/0001_initial.sql"),
+        include_str!("../../migrations/0002_add_tenant_id.sql"),
+        include_str!("../../migrations/0003_multi_tenant_schema.sql"),
+        include_str!("../../migrations/0004_room_domain_contract.sql"),
+    ] {
+        sqlx::raw_sql(migration)
             .execute(&fixture.pool)
             .await
             .unwrap();
