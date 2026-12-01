@@ -37,15 +37,13 @@ impl AgentId {
     /// Returns the team component from this identifier.
     #[must_use]
     pub fn team(&self) -> Option<&str> {
-        let parts: Vec<&str> = self.0.strip_prefix("agent://")?.split('/').collect();
-        parts.get(1).copied()
+        self.0.strip_prefix("agent://")?.split('/').nth(1)
     }
 
     /// Returns the agent name component from this identifier.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
-        let parts: Vec<&str> = self.0.strip_prefix("agent://")?.split('/').collect();
-        parts.get(2).copied()
+        self.0.strip_prefix("agent://")?.split('/').nth(2)
     }
 }
 
@@ -299,6 +297,21 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn agent_id_preserves_legacy_component_positions(
+            prefix in prop::sample::select(vec!["agent://", "Agent://", ""]),
+            path in "[a-zA-Z0-9é中🦀/_ -]{0,40}",
+        ) {
+            let uri = format!("{prefix}{path}");
+            let id = AgentId::new(&uri);
+            let segments: Vec<_> = uri
+                .strip_prefix("agent://")
+                .map_or_else(Vec::new, |path| path.split('/').collect());
+            prop_assert_eq!(id.org(), segments.first().copied());
+            prop_assert_eq!(id.team(), segments.get(1).copied());
+            prop_assert_eq!(id.name(), segments.get(2).copied());
+        }
+
         #[test]
         fn agent_id_roundtrips_parse_display_and_serde(
             org in "[a-zA-Z0-9][a-zA-Z0-9_-]{0,15}",

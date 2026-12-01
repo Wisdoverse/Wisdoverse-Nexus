@@ -52,6 +52,7 @@ Domain crates
 | Gateway | `crates/nexis-gateway` | HTTP routing, WebSocket upgrade, metrics, middleware, API docs |
 | Protocol | `crates/nexis-protocol` | Shared identity, message, permission, and tenant primitives |
 | AI integration | `crates/nexis-ai`, `crates/nexis-mcp` | Provider and MCP integration surfaces |
+| Agent-to-agent (A2A) | `crates/nexis-a2a` | Shared agent, message and task types, plus in-memory discovery. `nexis_ai::a2a` re-exports this crate. |
 | Context and memory | `crates/nexis-context`, `crates/nexis-memory`, `crates/nexis-vector` | Context windows, memory structures, vector integration boundaries |
 | Collaboration domains | `crates/nexis-meeting`, `crates/nexis-doc`, `crates/nexis-task`, `crates/nexis-calendar` | Meeting, document, task, and calendar domain modules |
 | Plugin and skills | `crates/nexis-plugin`, `crates/nexis-skills` | Extensibility and skill execution model |

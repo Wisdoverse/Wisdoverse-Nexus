@@ -13,6 +13,7 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | 上下文摘要 | `crates/nexis-context/benches/context_summarization.rs` |
 | Meeting SFU 域 | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
 | Document CRDT 域 | `crates/nexis-doc/benches/crdt_benchmark.rs` |
+| 内存 A2A 发现查询 | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
 
 ## 运行 Benchmark
 
@@ -59,6 +60,24 @@ Z3 4.13.3 验证了上述蕴含式，也验证了原位续期的反例。设有�
 主机运行 Debian 13 和 Linux 6.12.118，配备 AMD EPYC 7763 和 62.8 GiB 内存。两版使用 Rust 1.99.0、仓库 release 配置和默认网关功能，关闭加密。仓库测试绑定 CPU 11，HTTP 客户端和网关共用 CPU 10、11。复现时将候选版的 Rust 基准文件复制到基线的相同位置，再在两个检出目录运行同一组命令。[完整命令](../../en/performance/benchmark-report.md#reproduce-the-comparison)
 
 所有房间合计最多保留 10,000 个有效键。若每秒提交 50 个不同的键，200 秒便会用满。多客户端 QP-1 负载与 PostgreSQL 性能仍待单独测量。[路线图验收配置](../guides/roadmap-execution.md)
+
+## 内存 A2A 发现查询
+
+Rust 注册表按注册顺序返回代理记录的独立副本。无过滤条件时只复制请求的页。有过滤条件时扫描一次取得匹配总数，只复制页内记录。
+
+| 注册表与查询 | 修改前 (µs/次) | 修改后 (µs/次) | 配对加速比中位数 | 配对范围 |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 条，无过滤，返回 20 条 | 9,104.446 | 9.147 | 817.47× | 698.79–1,284.89× |
+| 10,000 条，状态匹配 50%，返回 20 条 | 5,368.030 | 46.472 | 118.29× | 20.52–135.83× |
+| 10,000 条，能力匹配 25%，返回 20 条 | 2,301.563 | 138.877 | 14.96× | 6.70–18.25× |
+| 10,000 条，返回全部记录 | 35,050.470 | 19,454.759 | 1.78× | 1.52–2.17× |
+| 64 条，无过滤，返回 20 条 | 50.452 | 8.966 | 5.05× | 3.11–7.31× |
+
+两列耗时是七轮实测的中位数。每轮在同一 CPU 核心运行两个版本，各轮交替先运行的版本。最后两列是逐轮计算的加速比及其范围。共享主机各轮的负载有波动。CSV 另含调度器的 CPU 计时，较短批次的读数可能为零。[原始样本](/benchmarks/a2a-discovery-2026-12-01.csv) · [基线](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/fe52f11beef2dbbe6127b68052f3ba635166d6bc) · [实测版本](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/566f4dade69c0f28316df393934fb1f5a4523215)
+
+一个 Rust 调用程序通过 `nexis_ai::a2a` 查询预填的注册表。每个代理都有一个端点和一项能力。计时前核对匹配总数和每个返回的 ID，计时包含释放结果所用的时间。查询全部在进程内执行。10,000 条记录的分页从匹配结果的中点开始，64 条记录的分页从偏移量 22 开始。
+
+主机运行 Debian 13 和 Linux 6.12.118，配备 AMD EPYC 7763 和 62.8 GiB 内存。两版都绑定 CPU 5，采用 Rust 1.99.0、默认功能和工作区 release 配置。独立 Rust 测试包用相同的基准代码调用各版的公开库。复现时，在基线检出目录创建 `crates/nexis-ai/tests`，从实测版本复制同名基准文件，然后在两个检出目录运行测试。[复现命令](../../en/performance/benchmark-report.md#in-memory-a2a-discovery)
 
 ## 报告结果要求
 

@@ -125,6 +125,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- A2A discovery now applies the requested team to both the page and its total count.
+  The `nexis-a2a` crate builds independently in the workspace. Existing `nexis_ai::a2a` imports use the same Rust types.
 - Rust protocol messages now reject malformed member IDs during JSON decoding. For example, `nexis:human` lacks an identifier.
   Valid IDs retain the full identifier, including embedded colons. See the [migration guidance](docs/en/getting-started/development-guide.md#rust-protocol-member-ids).
 - SQLite billing commits each request log and its daily usage update together.

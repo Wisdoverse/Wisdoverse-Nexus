@@ -7,7 +7,7 @@
 //! - Agent-to-Agent (A2A) protocol for AI collaboration
 //! - Model Context Protocol (MCP) integration
 
-pub mod a2a;
+pub use nexis_a2a as a2a;
 pub mod agent;
 pub mod embedding;
 pub mod mcp;
@@ -439,6 +439,20 @@ mod tests {
     use httpmock::MockServer;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn legacy_a2a_paths_share_the_canonical_types() {
+        use super::a2a::{agent, collaboration, communication, discovery, error, prelude};
+
+        let id: nexis_a2a::AgentId = agent::AgentId::parse("org", "team", "name");
+        let id: prelude::AgentId = id;
+        let _: super::a2a::AgentId = id;
+        let _: nexis_a2a::CollaborationMode = collaboration::CollaborationMode::default();
+        let _: Option<nexis_a2a::Envelope> = None::<communication::Envelope>;
+        let _: Option<nexis_a2a::DiscoveryResult> = None::<discovery::DiscoveryResult>;
+        let _: error::A2AResult<()> = Ok::<(), nexis_a2a::A2AError>(());
+        assert_eq!(super::a2a::PROTOCOL_VERSION, nexis_a2a::PROTOCOL_VERSION);
+    }
 
     fn network_tests_enabled() -> bool {
         matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")

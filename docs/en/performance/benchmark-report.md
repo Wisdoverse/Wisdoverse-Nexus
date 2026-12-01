@@ -15,6 +15,7 @@ not as a guarantee.
 | Context summarization | `crates/nexis-context/benches/context_summarization.rs` |
 | Meeting SFU domain | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
 | Document CRDT domain | `crates/nexis-doc/benches/crdt_benchmark.rs` |
+| In-memory A2A discovery | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
 
 ## Run Benchmarks
 
@@ -71,6 +72,30 @@ taskset -c 10,11 python3 "$after/tests/smoke/room_retry_benchmark.py" "$PWD/targ
 ```
 
 The ledger holds up to 10,000 live keys across all rooms. At 50 distinct keyed commits per second, it fills in 200 seconds. The multi-client QP-1 workload and PostgreSQL performance require separate measurements. [Roadmap acceptance profile](../guides/roadmap-execution.md)
+
+## In-memory A2A discovery
+
+The Rust registry returns owned agent profiles in registration order. Unfiltered queries now copy only the requested page. Filtered queries scan the registry once to count all matches and copy only profiles on that page.
+
+| Registry and query | Before (µs/query) | After (µs/query) | Median paired speedup | Paired range |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000, no filter, return 20 | 9,104.446 | 9.147 | 817.47× | 698.79–1,284.89× |
+| 10,000, status matches half, return 20 | 5,368.030 | 46.472 | 118.29× | 20.52–135.83× |
+| 10,000, capability matches one quarter, return 20 | 2,301.563 | 138.877 | 14.96× | 6.70–18.25× |
+| 10,000, return all profiles | 35,050.470 | 19,454.759 | 1.78× | 1.52–2.17× |
+| 64, no filter, return 20 | 50.452 | 8.966 | 5.05× | 3.11–7.31× |
+
+The two time columns show median elapsed time per query over seven pairs. Each pair ran both revisions on the same core. The first revision alternated between pairs. The last two columns summarize the seven individual before/after ratios. Host load varied between samples. The CSV also contains scheduler CPU readings, which can be zero for short batches. [Raw samples](/benchmarks/a2a-discovery-2026-12-01.csv) · [Baseline](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/fe52f11beef2dbbe6127b68052f3ba635166d6bc) · [Measured revision](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/566f4dade69c0f28316df393934fb1f5a4523215)
+
+A single caller queried a prefilled registry through `nexis_ai::a2a`. Each profile had an endpoint and one capability. The harness checked total matches and all returned IDs before timing. Each timed query included dropping its result. The tests used in-process calls without network traffic. The 10,000-profile pages started halfway through the matches. The 64-profile page started at offset 22.
+
+The host ran Debian 13 and Linux 6.12.118 on an AMD EPYC 7763 with 62.8 GiB RAM. Both binaries used CPU 5, Rust 1.99.0, default features and the workspace release profile. A separate Rust test package compiled the same harness against each revision's public library.
+
+To repeat the comparison, check out both revisions in separate directories. Create `crates/nexis-ai/tests` in the baseline checkout. Copy `a2a_discovery_benchmark.rs` from the measured revision into that directory. Run this command in each checkout.
+
+```bash
+cargo test --locked --release -p nexis-ai --test a2a_discovery_benchmark -- --ignored --nocapture
+```
 
 ## Reporting Results
 
