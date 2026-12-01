@@ -2425,6 +2425,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "nexis-protocol",
+ "proptest",
  "qdrant-client",
  "serde",
  "serde_json",

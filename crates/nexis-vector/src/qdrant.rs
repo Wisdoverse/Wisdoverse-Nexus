@@ -3,9 +3,10 @@
 use async_trait::async_trait;
 use nexis_protocol::timestamp::{format_rfc3339, parse_rfc3339, UtcTimestamp};
 use qdrant_client::qdrant::{
-    point_id::PointIdOptions, vectors_output::VectorsOptions, Condition, CreateCollectionBuilder,
-    DeletePointsBuilder, Distance, GetPointsBuilder, PointId, PointStruct, QueryPointsBuilder,
-    RetrievedPoint, UpsertPointsBuilder, VectorParamsBuilder,
+    point_id::PointIdOptions, vector_output::Vector as OutputVector,
+    vectors_output::VectorsOptions, Condition, CreateCollectionBuilder, DeletePointsBuilder,
+    Distance, GetPointsBuilder, PointId, PointStruct, QueryPointsBuilder, RetrievedPoint,
+    UpsertPointsBuilder, VectorParamsBuilder,
 };
 use qdrant_client::{Payload, Qdrant};
 use std::collections::HashMap;
@@ -232,15 +233,19 @@ impl QdrantVectorStore {
     /// Extract vector data from VectorsOutput
     #[allow(deprecated)]
     fn extract_vector(vectors: &Option<qdrant_client::qdrant::VectorsOutput>) -> Option<Vec<f32>> {
-        vectors.as_ref().and_then(|v| match &v.vectors_options {
-            Some(VectorsOptions::Vector(vo)) => Some(vo.data.clone()),
-            Some(VectorsOptions::Vectors(named_vectors)) => named_vectors
-                .vectors
-                .values()
-                .next()
-                .map(|vo| vo.data.clone()),
-            None => None,
-        })
+        let output = match vectors.as_ref()?.vectors_options.as_ref()? {
+            VectorsOptions::Vector(vector) => vector,
+            VectorsOptions::Vectors(named_vectors) if named_vectors.vectors.len() == 1 => {
+                named_vectors.vectors.values().next()?
+            }
+            VectorsOptions::Vectors(_) => return None,
+        };
+        let data = match &output.vector {
+            Some(OutputVector::Dense(vector)) => &vector.data,
+            None if output.indices.is_none() && output.vectors_count.is_none() => &output.data,
+            _ => return None,
+        };
+        (!data.is_empty()).then(|| data.clone())
     }
 
     /// Convert Qdrant point to document
@@ -255,8 +260,16 @@ impl QdrantVectorStore {
         let id = Uuid::parse_str(&id_str)
             .map_err(|e| VectorError::backend("qdrant", format!("Invalid UUID: {}", e)))?;
 
-        let vector = Self::extract_vector(&point.vectors)
-            .ok_or_else(|| VectorError::backend("qdrant", "Point without vector"))?;
+        let vector = Self::extract_vector(&point.vectors).ok_or_else(|| {
+            VectorError::storage("Qdrant point must have exactly one nonempty dense vector")
+        })?;
+        if vector.len() != self.config.dimension {
+            return Err(VectorError::storage(format!(
+                "Qdrant point has {} vector dimensions, expected {}",
+                vector.len(),
+                self.config.dimension
+            )));
+        }
 
         let content = Self::get_string_value(payload, "content").unwrap_or_default();
 
@@ -591,6 +604,80 @@ impl QdrantVectorStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use qdrant_client::qdrant::{
+        DenseVector, NamedVectorsOutput, SparseVector, VectorOutput, VectorsOutput,
+    };
+
+    fn decode_vector(options: VectorsOptions) -> Option<Vec<f32>> {
+        QdrantVectorStore::extract_vector(&Some(VectorsOutput {
+            vectors_options: Some(options),
+        }))
+    }
+
+    proptest! {
+        #[test]
+        #[allow(deprecated)]
+        fn legacy_and_current_dense_vectors_preserve_finite_components(
+            data in prop::collection::vec(any::<f32>().prop_filter("finite value", |v| v.is_finite()), 1..64)
+        ) {
+            let legacy = VectorOutput {
+                data: data.clone(),
+                ..VectorOutput::default()
+            };
+            let current = VectorOutput {
+                vector: Some(OutputVector::Dense(DenseVector { data: data.clone() })),
+                ..VectorOutput::default()
+            };
+            let bits = |components: Vec<f32>| components.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            let expected = bits(data);
+            for vector in [legacy, current] {
+                let unnamed = decode_vector(VectorsOptions::Vector(vector.clone()));
+                let named = decode_vector(VectorsOptions::Vectors(NamedVectorsOutput {
+                    vectors: HashMap::from([("example".to_owned(), vector)]),
+                }));
+                prop_assert_eq!(unnamed.map(bits), Some(expected.clone()));
+                prop_assert_eq!(named.map(bits), Some(expected.clone()));
+            }
+        }
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn vector_output_rejects_missing_empty_sparse_and_multiple_vectors() {
+        let sparse = VectorOutput {
+            vector: Some(OutputVector::Sparse(SparseVector {
+                values: vec![1.0],
+                indices: vec![0],
+            })),
+            ..VectorOutput::default()
+        };
+        let legacy_multi = VectorOutput {
+            data: vec![1.0, 0.0, 0.0],
+            vectors_count: Some(1),
+            ..VectorOutput::default()
+        };
+        let empty = VectorOutput {
+            vector: Some(OutputVector::Dense(DenseVector { data: vec![] })),
+            ..VectorOutput::default()
+        };
+        for vector in [sparse, legacy_multi, empty, VectorOutput::default()] {
+            assert_eq!(decode_vector(VectorsOptions::Vector(vector)), None);
+        }
+        assert_eq!(QdrantVectorStore::extract_vector(&None), None);
+
+        let dense = VectorOutput {
+            vector: Some(OutputVector::Dense(DenseVector { data: vec![1.0] })),
+            ..VectorOutput::default()
+        };
+        let multiple = VectorsOptions::Vectors(NamedVectorsOutput {
+            vectors: HashMap::from([
+                ("first".to_owned(), dense.clone()),
+                ("second".to_owned(), dense),
+            ]),
+        });
+        assert_eq!(decode_vector(multiple), None);
+    }
 
     #[test]
     fn payload_timestamps_keep_legacy_leap_seconds_and_reject_invalid_values() {
@@ -660,6 +747,7 @@ mod tests {
         let check = |document: &Document| {
             assert_eq!(document.id, original_id);
             assert_eq!(document.content, "legacy content");
+            assert_eq!(document.vector.data, [1.0, 0.0, 0.0]);
             assert_eq!(format_rfc3339(document.created_at), leap);
             assert_eq!(format_rfc3339(document.updated_at), updated);
         };

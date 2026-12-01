@@ -123,6 +123,7 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Qdrant reads preserve dense vector values from both legacy and current server responses. Existing documents can be read and written back at their original dimension.
 - Poll room assistant runs once per second by default. The Web, mobile, and SDK
   observers honor gateway rate limits within their local observation budget.
 

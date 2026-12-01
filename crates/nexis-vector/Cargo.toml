@@ -26,5 +26,6 @@ default = []
 qdrant = ["qdrant-client"]
 
 [dev-dependencies]
+proptest = { workspace = true }
 time = { workspace = true }
 tokio-test = { workspace = true }
