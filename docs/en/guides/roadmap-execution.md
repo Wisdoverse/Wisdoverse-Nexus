@@ -165,6 +165,8 @@ CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p nexis-gateway
 .cache/qp1-venv/bin/python tests/smoke/qp1_room_load.py --smoke --gateway-revision "$(git rev-parse HEAD)"
 ```
 
+The M3 Durable Room Recovery CI job runs the accounting self-check.
+
 Omit `--smoke` for one 5-minute warm-up and 30-minute measurement.
 Repeat the full measurement three times on the dedicated allocation above.
 Preserve `artifacts/qp1/report.json` after each run. Include the build command, resource limits, host and network details.
