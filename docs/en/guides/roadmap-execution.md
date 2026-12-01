@@ -117,16 +117,24 @@ Before Validated, record:
 The public history through `5ffd1ca` contains 30 commits. Five subjects and 25 entries in squash commit messages use the Conventional Commit `fix` type.
 These counts include repeated descriptions. For example, the title of PR #150 mentions recovery, and its body lists nine fixes.
 
-| Change | Behavior | Executable evidence |
+| Change | Behavior or scope | Executable evidence |
 | --- | --- | --- |
 | #49, #155 | Member identifiers preserve every segment. JSON and text parsing accept the same grammar. | Protocol properties `identifiers_preserve_all_segments` and `json_and_text_recognize_the_member_id_grammar` |
+| #55 | Gateway JWT and routing compatibility, Gemini HTTPS and parsed URLs, and CLI lint. | Gateway test suite, CodeQL workflow, and strict Clippy |
+| `d41773f`, #63, #108, #111, #119, #150 | Dependency, compiler, lockfile, Expo, and gateway image maintenance. | Locked builds, Expo compatibility checks, and dependency or image audits for affected artifacts |
+| #150 | SDK observation preserves event order and cursors. It paces requests and honors `Retry-After` within the observation budget. | Python generated traces and TypeScript fixed timing and cancellation tests in `scripts/m2_smoke.sh` |
+| #150 | Gateway event and tool limits, scoped rate limits, and terminal-failure evidence from the provider. | Fixed budget and rate-policy tests. Provider evidence requires a live-provider run. |
+| #150 | PostgreSQL write locks, recovery SQL, and effective room membership in smoke evidence. | Fixed PostgreSQL storage tests and live M3 room and assistant recovery drills |
 | #150 | Qdrant replay preserves finite vector components from legacy and current records. | Vector property `legacy_and_current_dense_vectors_preserve_finite_components` |
 | #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
 | #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
 | #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
+| #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Fixed adapter contract tests |
 
-Other fixes have different evidence. SDK observation uses timed fixtures. PostgreSQL recovery uses live database drills.
-Compiler, dependency, and image updates use build and audit gates. Unlabelled fixes still require individual review.
+The Python traces use a controlled clock and an independent source event log.
+The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.
+The #55 commit subject also reports a gateway suite repair. Review unlabelled repairs individually.
+Run the applicable build, compatibility, and audit gates for configuration and dependency changes.
 The [testing guide](testing.md) gives the commands for the property tests and models.
 
 ## Qualification Profile QP-1
