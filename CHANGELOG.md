@@ -144,6 +144,7 @@ versions. Breaking changes must be called out in release notes.
 
 - Updated locked `ws` copies to the patched 7.5.14 and 8.23.0 floors.
   The TypeScript SDK now requires `ws` ^8.23.0. [Upstream advisory](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr)
+- Updated locked Terser copies to 5.51.3. [Upstream advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44)
 - Updated vulnerable Rust dependencies and replaced yanked locked versions.
 - Documented a scoped maintenance-only exception for the transitive `smallstr`
   advisory `RUSTSEC-2026-0215`: `yrs` still requires it and no patched version

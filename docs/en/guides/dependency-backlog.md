@@ -43,6 +43,13 @@ The mobile npm lockfile resolves its 7.x copy to 7.5.14. It retains the Expo CLI
 The TypeScript SDK declares `ws` ^8.23.0. The documentation and browser test npm lockfiles contain no `ws` entries.
 [Upstream advisory](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr)
 
+## Terser security update
+
+The pnpm and mobile npm lockfiles resolve Terser to 5.51.3.
+Metro declares the dependency. The pnpm workspace also resolves the Vite optional peer to that version.
+The documentation and browser test npm lockfiles have no resolved Terser copy.
+[Upstream advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44)
+
 ## Reproduce the verification
 
 ```bash
