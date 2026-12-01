@@ -119,18 +119,6 @@ impl TestClient {
             .and_then(|text| serde_json::from_str(text).ok())
     }
 
-    /// Wait for connection to close
-    async fn wait_close(&mut self) -> bool {
-        loop {
-            match timeout(Duration::from_secs(2), self.ws.next()).await {
-                Ok(Some(Ok(WsMessage::Close(_)))) => return true,
-                Ok(None) => return true,
-                Ok(Some(Ok(_))) => continue,
-                _ => return false,
-            }
-        }
-    }
-
     /// Close the connection
     async fn close(mut self) {
         let _ = self.ws.close(None).await;
@@ -271,20 +259,6 @@ async fn ws_message_before_auth_returns_auth_required() {
     }
 
     client.close().await;
-}
-
-#[tokio::test]
-#[ignore] // This test takes ~10 seconds due to AUTH_TIMEOUT
-async fn ws_auth_timeout_disconnects_client() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
-
-    // Don't send auth, wait for timeout
-    // AUTH_TIMEOUT is 10 seconds
-    let closed = client.wait_close().await;
-
-    // Connection should be closed due to auth timeout
-    assert!(closed, "Connection should be closed after auth timeout");
 }
 
 // =============================================================================

@@ -104,7 +104,8 @@ async def protocol_checks(base: str, ws_url: str, tokens: dict[str, str], secret
         async with websockets.connect(ws_url) as ws:
             event = json.loads(await asyncio.wait_for(ws.recv(), 12))
             assert event["type"] == "auth_error" and event["code"] == "AUTH_TIMEOUT"
-        passed("unauthenticated WebSocket times out with a delivered error")
+            await asyncio.wait_for(ws.wait_closed(), 3)
+        passed("unauthenticated WebSocket delivers the timeout error and closes")
         async with websockets.connect(ws_url) as observer, websockets.connect(ws_url) as outsider:
             for ws, credential in [(observer, tokens["owner"]), (outsider, token(secret, "m1-outsider"))]:
                 await ws.send(json.dumps({"type": "auth", "token": credential}))
