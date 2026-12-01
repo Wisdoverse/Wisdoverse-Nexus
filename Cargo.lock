@@ -2125,6 +2125,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexis-a2a"
+version = "0.2.0"
+dependencies = [
+ "nexis-protocol",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "nexis-ai"
 version = "0.2.0"
 dependencies = [
@@ -2134,12 +2146,11 @@ dependencies = [
  "futures",
  "httpmock",
  "mockall",
+ "nexis-a2a",
  "nexis-calendar",
  "nexis-doc",
  "nexis-meeting",
- "nexis-protocol",
  "nexis-task",
- "proptest",
  "reqwest",
  "reqwest-eventsource",
  "serde",
@@ -2149,7 +2160,6 @@ dependencies = [
  "tokio-stream",
  "tokio-test",
  "tracing",
- "uuid",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/nexis-a2a",
   "crates/nexis-protocol",
   "crates/nexis-ai",
   "crates/nexis-mcp",
@@ -104,7 +105,8 @@ mockall = "0.14"
 httpmock = "0.8"
 
 # Internal crates
-nexis-protocol = { path = "crates/nexis-protocol" }
+nexis-a2a = { version = "0.2.0", path = "crates/nexis-a2a" }
+nexis-protocol = { version = "0.2.0", path = "crates/nexis-protocol" }
 nexis-ai = { path = "crates/nexis-ai" }
 nexis-vector = { path = "crates/nexis-vector" }
 nexis-context = { path = "crates/nexis-context" }

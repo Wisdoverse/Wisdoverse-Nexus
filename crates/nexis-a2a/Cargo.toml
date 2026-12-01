@@ -16,17 +16,11 @@ readme = "README.md"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
-async-trait = { workspace = true }
-futures = { workspace = true }
 thiserror = { workspace = true }
-anyhow = { workspace = true }
 uuid = { workspace = true }
 nexis-protocol = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
-tokio-test = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

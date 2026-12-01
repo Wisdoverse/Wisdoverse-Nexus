@@ -35,6 +35,14 @@ Web、Expo 移动客户端和两个 SDK 使用同一套网关契约。外部签�
 
 Cargo 元数据列出 16 个工作区包、2 个二进制目标（网关和 CLI）和 6 个命名集成测试目标。实际网关直接依赖 8 个内部库。根目录 `tests/` 下的 Rust 源文件没有注册成这些测试目标。五个示例插件也需要逐包构建。CI 另外显式执行 Python 冒烟测试，所以工作区测试数、客户端场景数和外部互操作证据应分别统计。[工作区清单](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/00b30dc7be6daf5b12b878a6eec9b278c568bfbd/Cargo.toml#L1) · [M1 验收报告](../../en/guides/m1-acceptance.md)
 
+## A2A 发现与包边界
+
+2026-12-01，独立的 `nexis-a2a` 加入工作区。锁定的 Cargo 元数据列出 17 个工作区包。Rust 调用方可以直接使用 `nexis_a2a`，也可以沿用 `nexis_ai::a2a`。两条路径使用同一份类型定义。
+
+发现查询按注册顺序返回记录。组织取自 `profile.identity.org`，团队取自代理 URI 的第二段，能力按 ID 或名称精确匹配。指定团队后，结果和分页前的总数都只包含匹配记录。无过滤条件时直接复制所请求的页，有过滤条件时扫描一次并只复制页内记录。
+
+跨实现的发现、鉴权、任务交接和取消仍需 M5 验收。[本地 Rust 契约](../../en/design/a2a-protocol-design.md)
+
 ## 验证记录
 
 | 检查 | 2026-11-29 观察结果 |
