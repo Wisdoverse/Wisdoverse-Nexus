@@ -20,6 +20,6 @@ An offset beyond the last match returns an empty page with the full match count.
 
 For an unfiltered query, the registry reads the total from its vector length and copies the requested slice.
 For a filtered query, it counts each match once and copies only profiles on the page.
-For the same matches, the arithmetic model proves both paths select the same rows for every representable offset and limit. [Arithmetic model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/a2a_discovery_page.smt2)
+For the same matches, the arithmetic model proves both paths select the same rows for every representable offset and limit. [Arithmetic model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/a2a_discovery_page.smt2) · [Discovery benchmark](../performance/benchmark-report.md#in-memory-a2a-discovery)
 
 M5 acceptance requires a pinned external A2A specification and a handoff verified against an independent implementation. [Roadmap](../roadmap.md)
