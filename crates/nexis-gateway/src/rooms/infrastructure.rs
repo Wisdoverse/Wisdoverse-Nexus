@@ -659,8 +659,9 @@ mod tests {
 
     #[tokio::test]
     async fn source_reads_preserve_validation_and_access_order() {
+        let key: [u8; 32] = rand::random();
         let repository = Arc::new(InMemoryRoomRepository::with_encryption(Some(
-            DataEncryption::new(&[7; 32]),
+            DataEncryption::new(&key),
         )));
         let room_id = "room-0";
         create_room_for_history_test(&repository, room_id.into()).await;
