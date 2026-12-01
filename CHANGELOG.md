@@ -10,6 +10,15 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- The optional PostgreSQL room assistant preserves acknowledged runs, answers,
+  usage and event cursors across restarts. An interrupted run ends with
+  `AGENT_INTERRUPTED` and its original retry key. Member export and erasure now
+  include retained assistant results.
+
+- Added a single-tenant PostgreSQL room storage profile for Compose. Room membership,
+  ordered history and message retry keys survive gateway restarts. The gateway
+  checks the database at startup and exposes dependency readiness at `/ready`.
+
 - Explicit room assistant runs with scoped context/read-only MCP tools, bounded
   OpenAI-compatible streaming, provider usage, idempotent invocation and cancellation.
   Web/mobile and both SDKs observe the shared run; synthetic live-gateway qualification
@@ -27,6 +36,15 @@ versions. Breaking changes must be called out in release notes.
   real-gateway acceptance evidence.
 
 ### Changed
+
+- The Rust workspace moves to 0.2.0. Public UTC timestamps use `nexis_protocol::UtcTimestamp`.
+  Calendar clock values use `ClockTime`. Both preserve leap seconds in existing JSON records.
+  See the [Rust timestamp migration guide](docs/en/getting-started/development-guide.md#rust-timestamp-migration).
+- HTTP metrics now group requests by route template. Update dashboards that select individual room paths.
+- Custom Rust room repositories must distinguish committed messages from replays and propagate storage errors.
+  See the [embedded caller migration](docs/en/guides/durable-rooms.md#migrate-an-embedded-rust-caller).
+- Updated Expo 55, Web tooling and Rust dependencies. Both gateway images require the Bookworm security fix for zlib.
+- Rust applications that name the gateway's PostgreSQL pool or billing's SQLite types must align their SQLx and rusqlite versions. See the [development guide](docs/en/getting-started/development-guide.md#rust-workspace).
 
 - Redesigned the English and Chinese READMEs with badges, component icons, a client diagram, and linked development guides.
   The gateway image now includes curl for the documented Compose health check.
@@ -102,6 +120,13 @@ versions. Breaking changes must be called out in release notes.
   URL-encoded credentials in basic-auth are decoded before being sent,
   and `parseProtocol` is stricter about malformed schemes. Review your
   request size limits and proxy assumptions if you set them explicitly.
+
+### Fixed
+
+- SQLite billing commits each request log and its daily usage update together.
+- Qdrant reads preserve dense vector values from both legacy and current server responses. Existing documents can be read and written back at their original dimension.
+- Poll room assistant runs once per second by default. The Web, mobile, and SDK
+  observers honor gateway rate limits within their local observation budget.
 
 ### Security
 

@@ -1,6 +1,6 @@
 //! Communication primitives for agent-to-agent messaging.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -91,7 +91,7 @@ pub struct Message {
     /// Message body.
     pub payload: Payload,
     /// Message creation timestamp in UTC.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
     /// Optional correlation id linking related messages.
     pub correlation_id: Option<MessageId>,
 }
@@ -104,7 +104,7 @@ impl Message {
             message_id: MessageId::new(),
             message_type,
             payload,
-            timestamp: Utc::now(),
+            timestamp: UtcTimestamp::now_utc(),
             correlation_id: None,
         }
     }

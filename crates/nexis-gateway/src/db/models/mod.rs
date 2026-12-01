@@ -17,3 +17,14 @@ pub use workspace::{CreateWorkspace, UpdateWorkspace, Workspace};
 pub use member::repository::{SqlxWorkspaceMemberRepository, WorkspaceMemberRepository};
 #[cfg(feature = "persistence-sqlx")]
 pub use workspace::repository::{SqlxWorkspaceRepository, WorkspaceRepository};
+
+#[cfg(feature = "persistence-sqlx")]
+fn read_created_at(
+    row: &sqlx::postgres::PgRow,
+) -> Result<nexis_protocol::timestamp::UtcTimestamp, sqlx::Error> {
+    use nexis_protocol::timestamp::UtcTimestamp;
+    use sqlx::Row;
+
+    let timestamp = row.try_get::<time::OffsetDateTime, _>("created_at")?;
+    UtcTimestamp::try_from(timestamp).map_err(|error| sqlx::Error::Decode(error.into()))
+}

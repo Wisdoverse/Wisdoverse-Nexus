@@ -1,0 +1,74 @@
+name: nexis-m3
+
+services:
+  nexis-gateway:
+    profiles: [m3]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.gateway
+      args:
+        CARGO_FEATURES: persistence-sqlx
+    container_name: ${COMPOSE_PROJECT_NAME}-gateway
+    environment:
+      NEXIS_ENV: production
+      NEXIS_ROOM_STORAGE: postgres
+      NEXIS_DATABASE_URL: postgres://nexis@postgres:5432/nexis
+      PGPASSWORD: ${NEXIS_POSTGRES_PASSWORD:?Set NEXIS_POSTGRES_PASSWORD}
+      NEXIS_POSTGRES_LEGACY_PLAINTEXT:
+      NEXIS_ENCRYPTION_KEY:
+      NEXIS_ENCRYPTION_ENABLED:
+      NEXIS_AGENT_ENABLED: "false"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      JWT_ISSUER: ${JWT_ISSUER:-nexis}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-nexis}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:${NEXIS_M3_PORT:-8080}:8080"
+    networks: [edge, storage]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    cpus: 2.0
+    mem_limit: 4g
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    stop_grace_period: 30s
+
+  postgres:
+    profiles: [m3]
+    image: postgres:16-alpine
+    user: postgres
+    environment:
+      POSTGRES_DB: nexis
+      POSTGRES_USER: nexis
+      POSTGRES_PASSWORD: ${NEXIS_POSTGRES_PASSWORD:?Set NEXIS_POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [storage]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U nexis -d nexis -w -qAtc 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    cpus: 1.0
+    mem_limit: 1g
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+networks:
+  edge:
+  storage:
+    internal: true
+
+volumes:
+  postgres-data:

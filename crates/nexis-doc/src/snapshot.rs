@@ -1,6 +1,6 @@
 //! Snapshot models for document persistence.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ pub struct SnapshotMeta {
     pub id: Uuid,
     pub doc_id: Uuid,
     pub version: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     pub created_by: Uuid,
 }
 

@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import {
+  canRetryAgent,
   createAgentRunController,
   initialAgentView,
   terminalRun,
@@ -83,12 +84,14 @@ export function AgentPanel({ roomId }: { roomId: string }) {
           {view.error && (
             <View>
               <Text accessibilityRole="alert">{view.error}</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void controller.current?.retry()}
-              >
-                <Text>Retry</Text>
-              </Pressable>
+              {canRetryAgent(view) && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void controller.current?.retry()}
+                >
+                  <Text>Retry</Text>
+                </Pressable>
+              )}
             </View>
           )}
           {view.run && (

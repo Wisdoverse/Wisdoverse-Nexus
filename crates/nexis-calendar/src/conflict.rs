@@ -1,7 +1,7 @@
 //! Conflict detection models.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,13 +19,13 @@ pub enum ConflictSeverity {
 /// Generic time range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeRange {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: UtcTimestamp,
+    pub end: UtcTimestamp,
 }
 
 impl TimeRange {
     /// Build a new range without validating bounds.
-    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+    pub fn new(start: UtcTimestamp, end: UtcTimestamp) -> Self {
         Self { start, end }
     }
 }
@@ -39,7 +39,7 @@ pub struct Conflict {
     pub event_a_id: Uuid,
     pub event_b_id: Uuid,
     pub severity: ConflictSeverity,
-    pub detected_at: DateTime<Utc>,
+    pub detected_at: UtcTimestamp,
 }
 
 /// Detect conflicts for a member within a time range.
@@ -59,7 +59,7 @@ pub fn detect_overlap(a: TimeRange, b: TimeRange) -> Option<TimeRange> {
     let end = a.end.min(b.end);
 
     if start < end {
-        Some(TimeRange { start, end })
+        Some(TimeRange::new(start, end))
     } else {
         None
     }
@@ -67,14 +67,17 @@ pub fn detect_overlap(a: TimeRange, b: TimeRange) -> Option<TimeRange> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone, Utc};
+    use time::{macros::date, Duration};
 
-    use super::{detect_overlap, TimeRange};
+    use super::{detect_overlap, TimeRange, UtcTimestamp};
 
-    fn at(hour: u32, minute: u32) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 15, hour, minute, 0)
-            .single()
+    fn at(hour: u8, minute: u8) -> UtcTimestamp {
+        date!(2026 - 01 - 15)
+            .with_hms(hour, minute, 0)
             .expect("fixed timestamp should be valid")
+            .assume_utc()
+            .try_into()
+            .expect("fixed UTC timestamp should be representable")
     }
 
     #[test]

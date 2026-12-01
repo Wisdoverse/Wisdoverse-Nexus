@@ -2,7 +2,7 @@
 //!
 //! A workspace belongs to a tenant and contains members and rooms.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ pub struct Workspace {
     /// URL-friendly identifier (unique within tenant).
     pub slug: String,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl Workspace {
@@ -29,7 +29,7 @@ impl Workspace {
             tenant_id,
             name: name.into(),
             slug: slug.into(),
-            created_at: Utc::now(),
+            created_at: UtcTimestamp::now_utc(),
         }
     }
 }
@@ -63,7 +63,19 @@ pub mod repository {
     use super::*;
     use crate::db::{DatabasePool, RepositoryError};
     use async_trait::async_trait;
-    use sqlx::Row;
+    use sqlx::{postgres::PgRow, Row};
+
+    use super::super::read_created_at;
+
+    fn model_from_row(row: &PgRow) -> Result<Workspace, RepositoryError> {
+        Ok(Workspace {
+            id: row.get("id"),
+            tenant_id: row.get("tenant_id"),
+            name: row.get("name"),
+            slug: row.get("slug"),
+            created_at: read_created_at(row)?,
+        })
+    }
 
     /// Persistence operations for workspaces.
     #[async_trait]
@@ -131,13 +143,7 @@ pub mod repository {
             .fetch_one(&self.pool)
             .await?;
 
-            Ok(Workspace {
-                id: row.get("id"),
-                tenant_id: row.get("tenant_id"),
-                name: row.get("name"),
-                slug: row.get("slug"),
-                created_at: row.get("created_at"),
-            })
+            model_from_row(&row)
         }
 
         async fn get(
@@ -157,13 +163,7 @@ pub mod repository {
             .fetch_optional(&self.pool)
             .await?;
 
-            Ok(row.map(|row| Workspace {
-                id: row.get("id"),
-                tenant_id: row.get("tenant_id"),
-                name: row.get("name"),
-                slug: row.get("slug"),
-                created_at: row.get("created_at"),
-            }))
+            row.as_ref().map(model_from_row).transpose()
         }
 
         async fn get_by_slug(
@@ -183,13 +183,7 @@ pub mod repository {
             .fetch_optional(&self.pool)
             .await?;
 
-            Ok(row.map(|row| Workspace {
-                id: row.get("id"),
-                tenant_id: row.get("tenant_id"),
-                name: row.get("name"),
-                slug: row.get("slug"),
-                created_at: row.get("created_at"),
-            }))
+            row.as_ref().map(model_from_row).transpose()
         }
 
         async fn list(&self, tenant_id: Uuid) -> Result<Vec<Workspace>, RepositoryError> {
@@ -205,16 +199,7 @@ pub mod repository {
             .fetch_all(&self.pool)
             .await?;
 
-            Ok(rows
-                .into_iter()
-                .map(|row| Workspace {
-                    id: row.get("id"),
-                    tenant_id: row.get("tenant_id"),
-                    name: row.get("name"),
-                    slug: row.get("slug"),
-                    created_at: row.get("created_at"),
-                })
-                .collect())
+            rows.iter().map(model_from_row).collect()
         }
 
         async fn delete(&self, tenant_id: Uuid, id: Uuid) -> Result<bool, RepositoryError> {

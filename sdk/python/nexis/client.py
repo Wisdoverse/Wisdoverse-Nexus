@@ -1,12 +1,25 @@
 """Async HTTP client for the supported gateway contract."""
 from __future__ import annotations
 import asyncio
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import math
 import time
 from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 from uuid import uuid4
 from .models import AuthResult, CreateRoomData, Message, Room
+
+
+def _retry_after_seconds(value: str) -> float:
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp() - time.time()
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 class NexisClient:
@@ -84,7 +97,7 @@ class NexisClient:
     async def cancel_agent_run(self, room_id: str, run_id: str) -> dict:
         return (await self._request("POST", f"/v1/rooms/{quote(room_id, safe='')}/agent-runs/{quote(run_id, safe='')}/cancel")).json()
 
-    async def observe_agent_run(self, room_id: str, run_id: str, *, timeout: float = 65, poll_interval: float = 0.2):
+    async def observe_agent_run(self, room_id: str, run_id: str, *, timeout: float = 65, poll_interval: float = 1):
         if not math.isfinite(timeout) or not math.isfinite(poll_interval) or timeout <= 0 or poll_interval < 0.01:
             raise ValueError("Invalid observation budget")
         deadline = time.monotonic() + timeout
@@ -93,14 +106,21 @@ class NexisClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Agent observation timed out")
-            batch = await asyncio.wait_for(self.get_agent_events(room_id, run_id, after), remaining)
-            for event in batch["events"]:
-                if event["sequence"] > after:
-                    after = event["sequence"]
-                    yield event
-            if batch["status"] in {"completed", "failed", "cancelled"}:
-                return
-            await asyncio.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
+            delay = poll_interval
+            try:
+                batch = await asyncio.wait_for(self.get_agent_events(room_id, run_id, after), remaining)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 429:
+                    raise
+                delay = max(1, poll_interval, _retry_after_seconds(error.response.headers.get("Retry-After", "")))
+            else:
+                for event in batch["events"]:
+                    if event["sequence"] > after:
+                        after = event["sequence"]
+                        yield event
+                if batch["status"] in {"completed", "failed", "cancelled"}:
+                    return
+            await asyncio.sleep(min(delay, max(0, deadline - time.monotonic())))
 
     async def export_data(self) -> dict:
         return (await self._request("GET", "/v1/members/me/export")).json()

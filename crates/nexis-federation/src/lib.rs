@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 use thiserror::Error;
+use time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -41,7 +42,7 @@ pub enum FederationError {
 pub struct HandshakeRequest {
     pub from_domain: String,
     pub to_domain: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
     pub nonce: String,
     pub signature: String,
 }
@@ -52,7 +53,7 @@ impl HandshakeRequest {
         from_domain: impl Into<String>,
         to_domain: impl Into<String>,
         nonce: impl Into<String>,
-        timestamp: DateTime<Utc>,
+        timestamp: UtcTimestamp,
     ) -> Self {
         Self {
             from_domain: from_domain.into(),
@@ -77,7 +78,7 @@ impl HandshakeRequest {
             "{}|{}|{}|{}",
             self.from_domain,
             self.to_domain,
-            self.timestamp.timestamp_millis(),
+            unix_milliseconds(self.timestamp),
             self.nonce
         )
     }
@@ -88,7 +89,7 @@ impl HandshakeRequest {
 pub struct HandshakeSession {
     pub peer_domain: String,
     pub connected_to: String,
-    pub established_at: DateTime<Utc>,
+    pub established_at: UtcTimestamp,
 }
 
 /// Validates handshake requests against trust and key configuration.
@@ -153,7 +154,7 @@ impl HandshakeVerifier {
         Ok(HandshakeSession {
             peer_domain: request.from_domain.clone(),
             connected_to: request.to_domain.clone(),
-            established_at: Utc::now(),
+            established_at: UtcTimestamp::now_utc(),
         })
     }
 }
@@ -265,7 +266,7 @@ pub struct FederationEvent {
     pub kind: FederationEventKind,
     pub payload: Value,
     pub idempotency_key: String,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: UtcTimestamp,
 }
 
 impl FederationEvent {
@@ -279,13 +280,13 @@ impl FederationEvent {
         let event_id = event_id.into();
         let source_domain = source_domain.into();
         let target_domain = target_domain.into();
-        let occurred_at = Utc::now();
+        let occurred_at = UtcTimestamp::now_utc();
         let idempotency_key = build_idempotency_key(
             &event_id,
             &source_domain,
             &target_domain,
             &kind,
-            occurred_at.timestamp_millis(),
+            unix_milliseconds(occurred_at),
         );
         Self {
             event_id,
@@ -299,12 +300,16 @@ impl FederationEvent {
     }
 }
 
+fn unix_milliseconds(value: UtcTimestamp) -> i128 {
+    value.unix_timestamp_nanos().div_euclid(1_000_000)
+}
+
 fn build_idempotency_key(
     event_id: &str,
     source_domain: &str,
     target_domain: &str,
     kind: &FederationEventKind,
-    ts_ms: i64,
+    ts_ms: i128,
 ) -> String {
     let raw = format!("{event_id}:{source_domain}:{target_domain}:{kind:?}:{ts_ms}",);
     let mut hasher = Sha256::new();
@@ -316,14 +321,14 @@ fn build_idempotency_key(
 /// Sliding replay window for event deduplication.
 #[derive(Clone)]
 pub struct ReplayWindow {
-    window: ChronoDuration,
-    seen: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    window: Duration,
+    seen: Arc<Mutex<HashMap<String, UtcTimestamp>>>,
 }
 
 impl ReplayWindow {
     pub fn new(window_seconds: i64) -> Self {
         Self {
-            window: ChronoDuration::seconds(window_seconds.max(1)),
+            window: Duration::seconds(window_seconds.max(1)),
             seen: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -332,9 +337,9 @@ impl ReplayWindow {
         self.accept_key(&event.idempotency_key, event.occurred_at)
     }
 
-    fn accept_key(&self, key: &str, occurred_at: DateTime<Utc>) -> bool {
+    fn accept_key(&self, key: &str, occurred_at: UtcTimestamp) -> bool {
         let mut seen = self.seen.lock().expect("replay window mutex poisoned");
-        let cutoff = Utc::now() - self.window;
+        let cutoff = UtcTimestamp::now_utc() - self.window;
         seen.retain(|_, ts| *ts >= cutoff);
 
         if seen.contains_key(key) {
@@ -349,7 +354,7 @@ impl ReplayWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeadLetterEntry {
     pub event: FederationEvent,
-    pub failed_at: DateTime<Utc>,
+    pub failed_at: UtcTimestamp,
     pub attempts: u32,
     pub reason: String,
 }
@@ -531,21 +536,21 @@ impl TrustManager {
 #[derive(Clone)]
 pub struct RateLimiter {
     max_requests: usize,
-    window: ChronoDuration,
-    buckets: Arc<Mutex<HashMap<String, VecDeque<DateTime<Utc>>>>>,
+    window: Duration,
+    buckets: Arc<Mutex<HashMap<String, VecDeque<UtcTimestamp>>>>,
 }
 
 impl RateLimiter {
     pub fn new(max_requests: usize, window_secs: i64) -> Self {
         Self {
             max_requests: max_requests.max(1),
-            window: ChronoDuration::seconds(window_secs.max(1)),
+            window: Duration::seconds(window_secs.max(1)),
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn check(&self, key: &str) -> bool {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         let cutoff = now - self.window;
         let mut buckets = self.buckets.lock().expect("rate limiter mutex poisoned");
         let bucket = buckets.entry(key.to_string()).or_default();
@@ -563,14 +568,14 @@ impl RateLimiter {
 #[derive(Debug, Clone)]
 struct AbuseState {
     failures: u32,
-    blocked_until: Option<DateTime<Utc>>,
+    blocked_until: Option<UtcTimestamp>,
 }
 
 /// Detects repeated authentication failures and temporarily blocks abusive domains.
 #[derive(Clone)]
 pub struct AbuseDetector {
     threshold: u32,
-    block_for: ChronoDuration,
+    block_for: Duration,
     states: Arc<Mutex<HashMap<String, AbuseState>>>,
 }
 
@@ -578,13 +583,13 @@ impl AbuseDetector {
     pub fn new(threshold: u32, block_secs: i64) -> Self {
         Self {
             threshold: threshold.max(1),
-            block_for: ChronoDuration::seconds(block_secs.max(1)),
+            block_for: Duration::seconds(block_secs.max(1)),
             states: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn record_failure(&self, domain: &str) {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         let mut states = self.states.lock().expect("abuse detector mutex poisoned");
         let state = states.entry(domain.to_string()).or_insert(AbuseState {
             failures: 0,
@@ -610,7 +615,7 @@ impl AbuseDetector {
     }
 
     pub fn is_blocked(&self, domain: &str) -> bool {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         let mut states = self.states.lock().expect("abuse detector mutex poisoned");
         if let Some(state) = states.get_mut(domain) {
             if let Some(blocked_until) = state.blocked_until {
@@ -711,7 +716,7 @@ impl FederationEventProcessor {
                     let reason = error.to_string();
                     self.dead_letters.push(DeadLetterEntry {
                         event,
-                        failed_at: Utc::now(),
+                        failed_at: UtcTimestamp::now_utc(),
                         attempts,
                         reason: reason.clone(),
                     });
@@ -824,7 +829,7 @@ impl FederationClient for InMemoryFederationClient {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use nexis_protocol::timestamp::{parse_rfc3339, UtcTimestamp};
     use serde_json::json;
 
     use crate::{
@@ -833,10 +838,49 @@ mod tests {
         InMemoryFederationClient, RateLimiter, ReplayWindow, TrustManager,
     };
 
+    fn fresh_nonce() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    #[test]
+    fn handshake_keeps_utc_wire_precision_and_floors_epoch_milliseconds() {
+        let timestamp = parse_rfc3339("1970-01-01T05:29:59.999999999+05:30").unwrap();
+        let nonce = fresh_nonce();
+        let request = HandshakeRequest::new("alpha.example", "beta.example", &nonce, timestamp);
+        assert_eq!(
+            request.canonical_payload(),
+            format!("alpha.example|beta.example|-1|{nonce}")
+        );
+        assert_eq!(
+            serde_json::to_value(request).unwrap()["timestamp"],
+            "1969-12-31T23:59:59.999999999Z"
+        );
+    }
+
+    #[test]
+    fn handshake_keeps_the_legacy_leap_second_signature_and_wire_value() {
+        let timestamp = parse_rfc3339("2016-12-31T23:59:60.250Z").unwrap();
+        let nonce = fresh_nonce();
+        let request = HandshakeRequest::new("alpha.example", "beta.example", &nonce, timestamp);
+        assert_eq!(
+            request.canonical_payload(),
+            format!("alpha.example|beta.example|1483228800250|{nonce}")
+        );
+        assert_eq!(
+            serde_json::to_value(request).unwrap()["timestamp"],
+            "2016-12-31T23:59:60.250Z"
+        );
+    }
+
     #[tokio::test]
     async fn handshake_accepts_trusted_domain_with_valid_signature() {
         let verifier = HandshakeVerifier::new(["alpha.example"], [("alpha.example", "secret-key")]);
-        let mut req = HandshakeRequest::new("alpha.example", "beta.example", "nonce-1", Utc::now());
+        let mut req = HandshakeRequest::new(
+            "alpha.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         req.sign("secret-key");
 
         let session = verifier.verify(&req).expect("handshake should succeed");
@@ -846,7 +890,12 @@ mod tests {
     #[tokio::test]
     async fn handshake_rejects_untrusted_domain() {
         let verifier = HandshakeVerifier::new(["alpha.example"], [("alpha.example", "secret-key")]);
-        let mut req = HandshakeRequest::new("evil.example", "beta.example", "nonce-1", Utc::now());
+        let mut req = HandshakeRequest::new(
+            "evil.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         req.sign("secret-key");
 
         assert!(verifier.verify(&req).is_err());
@@ -855,7 +904,12 @@ mod tests {
     #[tokio::test]
     async fn handshake_rejects_bad_signature() {
         let verifier = HandshakeVerifier::new(["alpha.example"], [("alpha.example", "secret-key")]);
-        let mut req = HandshakeRequest::new("alpha.example", "beta.example", "nonce-1", Utc::now());
+        let mut req = HandshakeRequest::new(
+            "alpha.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         req.sign("wrong-key");
 
         assert!(verifier.verify(&req).is_err());
@@ -864,7 +918,12 @@ mod tests {
     #[tokio::test]
     async fn connection_manager_tracks_sessions() {
         let verifier = HandshakeVerifier::new(["alpha.example"], [("alpha.example", "secret-key")]);
-        let mut req = HandshakeRequest::new("alpha.example", "beta.example", "nonce-1", Utc::now());
+        let mut req = HandshakeRequest::new(
+            "alpha.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         req.sign("secret-key");
 
         let session = verifier.verify(&req).expect("handshake should succeed");
@@ -950,8 +1009,12 @@ mod tests {
     fn trust_manager_rotates_active_key() {
         let trust = TrustManager::new(["alpha.example"], [("alpha.example", "k1", "secret-v1")]);
         let verifier = HandshakeVerifier::from_trust_manager(&trust);
-        let mut old_req =
-            HandshakeRequest::new("alpha.example", "beta.example", "nonce-1", Utc::now());
+        let mut old_req = HandshakeRequest::new(
+            "alpha.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         old_req.sign("secret-v1");
         assert!(verifier.verify(&old_req).is_ok());
 
@@ -961,8 +1024,12 @@ mod tests {
         let verifier_after = HandshakeVerifier::from_trust_manager(&trust);
         assert!(verifier_after.verify(&old_req).is_err());
 
-        let mut new_req =
-            HandshakeRequest::new("alpha.example", "beta.example", "nonce-2", Utc::now());
+        let mut new_req = HandshakeRequest::new(
+            "alpha.example",
+            "beta.example",
+            fresh_nonce(),
+            UtcTimestamp::now_utc(),
+        );
         new_req.sign("secret-v2");
         assert!(verifier_after.verify(&new_req).is_ok());
     }

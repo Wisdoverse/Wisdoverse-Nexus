@@ -2,6 +2,7 @@
 
 use crate::db::DbPool;
 use crate::pricing::calculate_cost;
+use nexis_protocol::timestamp::{format_rfc3339, UtcTimestamp};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -110,8 +111,9 @@ impl RequestLogger {
 
 async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusqlite::Error> {
     let id = format!("log_{}", Uuid::now_v7());
-    let timestamp = chrono::Utc::now().to_rfc3339();
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let now = UtcTimestamp::now_utc();
+    let timestamp = format_rfc3339(now);
+    let date = now.date().to_string();
     let cost = entry.cost_usd();
     let status_str = entry.status.to_string();
     let prompt_snippet = entry.prompt_snippet.clone();
@@ -124,8 +126,8 @@ async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusql
     let error_message = entry.error_message.clone();
 
     db.spawn_blocking(move |conn| {
-        // INSERT request_logs
-        conn.execute(
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
             "INSERT INTO request_logs (id, timestamp, api_key_id, model, prompt_snippet, \
              prompt_tokens, completion_tokens, latency_ms, status, error_message, cost_usd, provider) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -145,8 +147,7 @@ async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusql
             ],
         )?;
 
-        // UPSERT daily_usage
-        conn.execute(
+        transaction.execute(
             "INSERT INTO daily_usage (date, api_key_id, model, prompt_tokens, completion_tokens, cost_usd, request_count) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1) \
              ON CONFLICT(date, api_key_id, model) DO UPDATE SET \
@@ -157,10 +158,9 @@ async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusql
             rusqlite::params![date, api_key_id, model, prompt_tokens, completion_tokens, cost],
         )?;
 
-        Ok(())
+        transaction.commit()
     })
-    .await?;
-    Ok(())
+    .await
 }
 
 #[cfg(test)]
@@ -182,20 +182,22 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn test_logger_persists_entry() {
-        let dir = tempdir().unwrap();
-        let db_path = dir.path().join("test.db");
-        let db = DbPool::open(&db_path).unwrap();
-        let logger = RequestLogger::new(db.clone());
-
-        // Need an api_key row for FK constraint
+    async fn insert_test_key(db: &DbPool) {
         db.spawn_blocking(|conn| {
             conn.execute(
                 "INSERT INTO api_keys (id, name, key_hash, created_at, updated_at) VALUES ('key_test', 'test', 'hash123', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
                 [],
             )
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_logger_persists_entry() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let db = DbPool::open(&db_path).unwrap();
+        let logger = RequestLogger::new(db.clone());
+        insert_test_key(&db).await;
 
         let entry = make_entry();
         assert!(logger.try_log(entry));
@@ -203,15 +205,63 @@ mod tests {
         let count = wait_for_request_log_count(&db, 1).await;
         assert_eq!(count, 1);
 
-        let cost: f64 = db
+        let (cost, timestamp, date): (f64, String, String) = db
             .spawn_blocking(|conn| {
-                conn.query_row("SELECT cost_usd FROM request_logs", [], |row| {
-                    row.get::<_, f64>(0)
-                })
+                conn.query_row(
+                    "SELECT request_logs.cost_usd, timestamp, date FROM request_logs CROSS JOIN daily_usage",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
             })
             .await
             .unwrap();
         assert!((cost - (100f64 * 2.5 / 1_000_000.0 + 50f64 * 10.0 / 1_000_000.0)).abs() < 0.0001);
+        assert!(timestamp.ends_with("+00:00"));
+        assert!(timestamp.starts_with(&format!("{date}T")));
+    }
+
+    #[tokio::test]
+    async fn request_log_and_daily_usage_commit_together() {
+        let dir = tempdir().unwrap();
+        let db = DbPool::open(&dir.path().join("test.db")).unwrap();
+        insert_test_key(&db).await;
+        db.spawn_blocking(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_test_usage BEFORE INSERT ON daily_usage
+                 WHEN NEW.prompt_tokens = 0 BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
+            )
+        })
+        .await
+        .unwrap();
+
+        let mut committed = 0_i64;
+        for should_commit in [false, true, false, true] {
+            let mut entry = make_entry();
+            if !should_commit {
+                entry.prompt_tokens = 0;
+            }
+            let result = persist_entry(&db, &entry).await;
+            if should_commit {
+                result.unwrap();
+                committed += 1;
+            } else {
+                assert!(
+                    matches!(result, Err(rusqlite::Error::SqliteFailure(_, Some(message))) if message == "test rejection")
+                );
+            }
+            let counts = db
+                .spawn_blocking(|conn| {
+                    conn.query_row(
+                        "SELECT (SELECT COUNT(*) FROM request_logs),
+                                (SELECT COALESCE(SUM(request_count), 0) FROM daily_usage)",
+                        [],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(counts, (committed, committed));
+        }
     }
 
     #[tokio::test]

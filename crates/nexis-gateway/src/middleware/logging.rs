@@ -16,8 +16,8 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use chrono::{DateTime, Utc};
 use serde::Serialize;
+use time::OffsetDateTime;
 use tracing::{info, warn, Instrument};
 use uuid::Uuid;
 
@@ -32,7 +32,8 @@ use super::request_id::X_REQUEST_ID;
 /// Structured representation of a completed HTTP request for logging.
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestLog {
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    pub timestamp: OffsetDateTime,
     pub method: String,
     pub path: String,
     pub status: u16,
@@ -123,7 +124,7 @@ pub async fn request_logging(mut req: Request, next: Next) -> Response {
 
         // --- Structured log -------------------------------------------------
         let log_entry = RequestLog {
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
             method: method.clone(),
             path: path.clone(),
             status,

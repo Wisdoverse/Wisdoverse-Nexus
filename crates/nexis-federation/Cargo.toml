@@ -11,7 +11,8 @@ authors.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
+nexis-protocol = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
@@ -22,3 +23,4 @@ hex = { workspace = true }
 
 [dev-dependencies]
 tokio-test = { workspace = true }
+uuid = { workspace = true }

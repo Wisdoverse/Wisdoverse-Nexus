@@ -1,17 +1,18 @@
 #[cfg(test)]
 mod collaboration_test {
-    use chrono::{Duration, Utc};
     use nexis_calendar::{detect_overlap, CalendarEvent, EventAttendee, ResponseStatus, TimeRange};
     use nexis_doc::{CRDTDocument, DocMetadata, DocVersion, Document};
     use nexis_meeting::{DefaultMediaRouter, MediaRouter, MediaTrack, SfuConfig, SfuRoom};
+    use nexis_protocol::timestamp::UtcTimestamp;
     use nexis_task::{
         DefaultTaskWorkflow, Task, TaskPriority, TaskSource, TaskStatus, TaskWorkflow,
     };
     use std::collections::HashSet;
+    use time::Duration;
     use uuid::Uuid;
 
     fn make_document(title: &str, content: &str) -> Document {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         let author_id = Uuid::new_v4();
 
         Document {
@@ -35,7 +36,7 @@ mod collaboration_test {
     }
 
     fn make_task() -> Task {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Task {
             id: Uuid::new_v4(),
             tenant_id: Uuid::new_v4(),
@@ -58,7 +59,7 @@ mod collaboration_test {
         start_offset_minutes: i64,
         duration_minutes: i64,
     ) -> CalendarEvent {
-        let base = Utc::now();
+        let base = UtcTimestamp::now_utc();
         CalendarEvent {
             id: Uuid::new_v4(),
             tenant_id: Uuid::new_v4(),
@@ -84,7 +85,7 @@ mod collaboration_test {
         start_offset_days: i64,
         duration_minutes: i64,
     ) -> Vec<CalendarEvent> {
-        let base = Utc::now();
+        let base = UtcTimestamp::now_utc();
         (0..occurrences)
             .map(|idx| {
                 let start = base + Duration::days(start_offset_days + (idx as i64 * 7));
@@ -180,7 +181,7 @@ mod collaboration_test {
         assert_eq!(document.content, "Initial draft");
 
         document.content.push_str(" + action items");
-        document.metadata.updated_at = Utc::now();
+        document.metadata.updated_at = UtcTimestamp::now_utc();
         document.current_version.version += 1;
 
         let crdt_update = document

@@ -1,6 +1,6 @@
 //! Document metadata and version models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ use crate::crdt::CRDTDocument;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocVersion {
     pub version: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     pub created_by: Uuid,
     pub checksum: Option<String>,
 }
@@ -22,8 +22,8 @@ pub struct DocMetadata {
     pub tenant_id: Uuid,
     pub title: String,
     pub created_by: Uuid,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 /// Collaboratively edited document.

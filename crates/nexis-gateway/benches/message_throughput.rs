@@ -6,7 +6,7 @@ use nexis_gateway::build_routes;
 use tower::ServiceExt;
 
 fn authorization_header() -> String {
-    let now = chrono::Utc::now().timestamp() as usize;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
     let claims = Claims {
         sub: "bench-user".to_string(),
         exp: now + 3600,

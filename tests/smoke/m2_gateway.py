@@ -34,6 +34,8 @@ class ProviderFixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     calls: list[dict] = []
     call_lock = threading.Lock()
+    erasure_started = threading.Event()
+    release_erasure = threading.Event()
 
     def log_message(self, *_):
         # Never print provider request/authorization data.
@@ -57,7 +59,12 @@ class ProviderFixture(BaseHTTPRequestHandler):
         if prompt.startswith("provider_error"):
             self.send_error(503)
             return
-        if prompt.startswith("timeout") or prompt.startswith("cancel"):
+        if prompt == "timeout revoked":
+            self.erasure_started.set()
+            if not self.release_erasure.wait(10):
+                self.send_error(504)
+                return
+        elif prompt.startswith("timeout") or prompt.startswith("cancel"):
             time.sleep(.3)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -183,13 +190,23 @@ async def evaluate(base, credentials):
         await asyncio.sleep(.35)
         assert (await http.get(f"{path}/{run['id']}", headers=peer)).json()['status'] == 'cancelled'
         check('cancellation remains terminal after late provider bytes')
-        revoked = (await http.post(path, headers=peer, json={'clientRunId': 'revoke-live', 'prompt': 'timeout revoked', 'deadlineMs': 2000})).json()
-        deletion = await http.request('DELETE', '/v1/members/me', headers=peer, json={'confirm': True})
-        assert deletion.status_code == 200
-        assert (await http.get(f"{path}/{revoked['id']}", headers=peer)).status_code == 403
-        run = await terminal(http, f"{path}/{revoked['id']}", owner)
-        assert run['status'] == 'failed' and run['errorCode'] == 'AGENT_ACCESS_DENIED'
-        check('revocation drops the running request and denies further reads')
+        revocation = await http.post(path, headers=peer, json={
+            'clientRunId': 'revoke-live', 'prompt': 'timeout revoked', 'deadlineMs': 10000,
+        })
+        assert revocation.status_code == 202
+        revoked = revocation.json()
+        assert await asyncio.to_thread(ProviderFixture.erasure_started.wait, 8)
+        run_path = f"{path}/{revoked['id']}"
+        try:
+            deletion = await http.request('DELETE', '/v1/members/me', headers=peer, json={'confirm': True})
+            assert deletion.status_code == 200 and deletion.json()['deleted_items']['agent_runs'] == 1
+            assert (await http.get(run_path, headers=peer)).status_code == 403
+            removed = await http.get(run_path, headers=owner)
+            assert removed.status_code == 404 and removed.json()['code'] == 'AGENT_RUN_NOT_FOUND'
+        finally:
+            ProviderFixture.release_erasure.set()
+        assert (await http.get(f"{run_path}/events?after=0", headers=owner)).status_code == 404
+        check('member erasure removes the running result and its events for all observers')
         metrics = (await http.get('/metrics')).text
         assert 'nexis_agent_runs_total' in metrics and 'synthetic-provider-key' not in metrics
         check('terminal run metrics omit content and credentials')

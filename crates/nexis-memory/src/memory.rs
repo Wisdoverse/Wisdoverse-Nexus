@@ -1,7 +1,7 @@
 //! Memory entities and storage abstraction.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -36,16 +36,16 @@ pub struct MemoryEntry {
     /// Optional embedding for vector search.
     pub embedding: Option<EmbeddingVector>,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     /// Last update timestamp.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
 }
 
 impl MemoryEntry {
     /// Build a new entry with generated identifiers and timestamps.
     #[must_use]
     pub fn new(agent_id: Uuid, memory_type: MemoryType, content: impl Into<String>) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             id: Uuid::new_v4(),
             agent_id,

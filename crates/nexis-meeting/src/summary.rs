@@ -1,6 +1,6 @@
 //! Meeting summary and action item models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ pub struct ActionItem {
     pub id: Uuid,
     pub text: String,
     pub assignee_id: Option<Uuid>,
-    pub due_at: Option<DateTime<Utc>>,
+    pub due_at: Option<UtcTimestamp>,
     pub completed: bool,
 }
 
@@ -21,5 +21,5 @@ pub struct MeetingSummary {
     pub room_id: Uuid,
     pub summary: String,
     pub action_items: Vec<ActionItem>,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: UtcTimestamp,
 }

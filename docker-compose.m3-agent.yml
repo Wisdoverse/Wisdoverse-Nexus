@@ -1,0 +1,7 @@
+services:
+  nexis-gateway:
+    environment:
+      NEXIS_AGENT_ENABLED: "true"
+      OPENAI_API_BASE: ${OPENAI_API_BASE:?Set OPENAI_API_BASE for the room assistant}
+      OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:?Set OPENAI_DEFAULT_MODEL for the room assistant}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY for the room assistant}

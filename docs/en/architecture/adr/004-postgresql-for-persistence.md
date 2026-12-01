@@ -44,3 +44,10 @@ Use PostgreSQL as the primary data store.
 - Use connection pooling (SQLx)
 - Design for future sharding if needed
 - Use SQLx migrations for schema management
+
+## Room storage implementation
+
+The single-tenant Compose profile selects the PostgreSQL adapter through the room application port.
+The gateway owns the schema and runs migrations before accepting traffic.
+PostgreSQL commits each acknowledged message and its retry identity in the same transaction.
+Use the [durable room guide](../../guides/durable-rooms.md) for deployment, migration and restore.

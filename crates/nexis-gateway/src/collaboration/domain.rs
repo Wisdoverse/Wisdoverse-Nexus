@@ -1,6 +1,6 @@
 //! Domain rules for collaboration gateway use cases.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 
 pub const MAX_NAME_LEN: usize = 128;
 pub const MAX_TITLE_LEN: usize = 200;
@@ -75,8 +75,8 @@ pub fn validate_identifier(
 }
 
 pub fn validate_time_window(
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    starts_at: UtcTimestamp,
+    ends_at: UtcTimestamp,
 ) -> Result<(), CollaborationValidationError> {
     if starts_at >= ends_at {
         return Err(CollaborationValidationError::new(

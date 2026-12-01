@@ -1,7 +1,8 @@
 //! Calendar event domain models.
 
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use nexis_protocol::timestamp::{ClockTime, UtcTimestamp};
 use serde::{Deserialize, Serialize};
+use time::Duration;
 use uuid::Uuid;
 
 /// Attendee response status.
@@ -39,9 +40,9 @@ pub struct CalendarEvent {
     /// Event title.
     pub title: String,
     /// Event start timestamp (UTC).
-    pub start_at: DateTime<Utc>,
+    pub start_at: UtcTimestamp,
     /// Event end timestamp (UTC).
-    pub end_at: DateTime<Utc>,
+    pub end_at: UtcTimestamp,
     /// Attendee list.
     pub attendees: Vec<EventAttendee>,
     /// Optional upstream source type (for example `meeting`).
@@ -63,12 +64,41 @@ impl CalendarEvent {
 
     /// True when event spans one or more full days and is aligned to midnight UTC.
     pub fn is_all_day(&self) -> bool {
-        let duration_secs = self.duration().num_seconds();
-        let midnight = NaiveTime::MIN;
-
-        self.start_at.time() == midnight
-            && self.end_at.time() == midnight
-            && duration_secs > 0
+        let duration_secs = self.duration().whole_seconds();
+        duration_secs > 0
             && duration_secs % 86_400 == 0
+            && self.start_at.time() == ClockTime::MIDNIGHT
+            && self.end_at.time() == ClockTime::MIDNIGHT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexis_protocol::timestamp::parse_rfc3339;
+
+    #[test]
+    fn all_day_is_aligned_to_utc_midnight() {
+        let start_at = parse_rfc3339("2026-01-15T05:30:00+05:30").unwrap();
+        let mut event = CalendarEvent {
+            id: Uuid::nil(),
+            tenant_id: Uuid::nil(),
+            owner_id: Uuid::nil(),
+            title: "Synthetic all-day event".to_string(),
+            start_at,
+            end_at: start_at + Duration::days(1),
+            attendees: Vec::new(),
+            source_type: None,
+            source_ref_id: None,
+        };
+        assert!(event.is_all_day());
+
+        event.start_at = parse_rfc3339("2026-01-15T00:00:00+05:30").unwrap();
+        event.end_at = event.start_at + Duration::days(1);
+        assert!(!event.is_all_day());
+
+        event.start_at = parse_rfc3339("2016-12-31T23:59:60Z").unwrap();
+        event.end_at = parse_rfc3339("2017-01-02T00:00:00Z").unwrap();
+        assert!(!event.is_all_day());
     }
 }

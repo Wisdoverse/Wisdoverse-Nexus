@@ -1,7 +1,8 @@
 //! Task reporting models.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
+use time::Date;
 use uuid::Uuid;
 
 /// Report period granularity.
@@ -18,8 +19,10 @@ pub struct TaskReport {
     pub id: Uuid,
     pub tenant_id: Uuid,
     pub period: ReportPeriod,
-    pub period_start: NaiveDate,
-    pub period_end: NaiveDate,
+    #[serde(with = "nexis_protocol::timestamp::date")]
+    pub period_start: Date,
+    #[serde(with = "nexis_protocol::timestamp::date")]
+    pub period_end: Date,
     pub content: serde_json::Value,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: UtcTimestamp,
 }

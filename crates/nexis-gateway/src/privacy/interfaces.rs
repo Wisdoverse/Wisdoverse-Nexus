@@ -11,8 +11,8 @@ use axum::{
     routing::{delete, get},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tracing::{info, instrument};
 
 use crate::auth::AuthenticatedUser;
@@ -30,7 +30,9 @@ struct DataExportResponse {
     member: MemberExportData,
     messages: Vec<MessageExportData>,
     rooms: Vec<RoomExportData>,
-    exported_at: DateTime<Utc>,
+    agent_runs: Vec<crate::agent_runs::domain::RunSubjectRecord>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    exported_at: OffsetDateTime,
     format: String,
 }
 
@@ -38,7 +40,8 @@ struct DataExportResponse {
 struct MemberExportData {
     id: String,
     email: String,
-    created_at: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Serialize, Debug)]
@@ -66,15 +69,18 @@ struct DeletionRequest {
 #[derive(Serialize, Debug)]
 struct DeletionResponse {
     status: String,
-    deleted_at: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    deleted_at: OffsetDateTime,
     deleted_items: DeletedItemsResponse,
-    retention_until: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    retention_until: OffsetDateTime,
 }
 
 #[derive(Serialize, Debug, Default)]
 struct DeletedItemsResponse {
     messages: i64,
     rooms_created: i64,
+    agent_runs: u64,
 }
 
 /// Build privacy routes.
@@ -130,7 +136,25 @@ where
     let started = std::time::Instant::now();
     let member_id = user.member_id.clone();
 
-    let export = state.privacy().export_member_data(&member_id).await;
+    let export = match state.privacy().export_member_data(&member_id).await {
+        Ok(export) => export,
+        Err(PrivacyApplicationError::ServiceUnavailable) => {
+            record_err("gdpr_export", "unavailable", started);
+            return err_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "service unavailable",
+            );
+        }
+        Err(_) => {
+            record_err("gdpr_export", "unexpected", started);
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "An internal error occurred. Please try again later.",
+            );
+        }
+    };
     let messages = export
         .messages
         .into_iter()
@@ -164,6 +188,7 @@ where
         member,
         messages,
         rooms,
+        agent_runs: export.agent_runs,
         exported_at: export.exported_at,
         format: export.format,
     })
@@ -229,6 +254,7 @@ where
         deleted_items: DeletedItemsResponse {
             messages: deletion.deleted_items.messages,
             rooms_created: deletion.deleted_items.rooms_created,
+            agent_runs: deletion.deleted_items.agent_runs,
         },
         retention_until: deletion.retention_until,
     })
@@ -306,6 +332,11 @@ mod tests {
 
         assert_eq!(payload["member"]["id"], "privacy-user");
         assert_eq!(payload["format"], "json");
+        assert!(payload["exported_at"].as_str().unwrap().ends_with('Z'));
+        assert!(payload["member"]["created_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'));
     }
 
     #[tokio::test]

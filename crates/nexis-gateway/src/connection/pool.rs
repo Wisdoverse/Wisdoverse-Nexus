@@ -30,7 +30,7 @@ pub struct Connection {
     pub id: ConnectionId,
     pub member_id: String,
     pub room_id: Option<String>,
-    pub connected_at: chrono::DateTime<chrono::Utc>,
+    pub connected_at: time::OffsetDateTime,
     pub last_activity: Instant,
     pub last_heartbeat: Instant,
 }
@@ -140,7 +140,7 @@ impl ShardedConnectionManager {
             id,
             member_id,
             room_id: None,
-            connected_at: chrono::Utc::now(),
+            connected_at: time::OffsetDateTime::now_utc(),
             last_activity: Instant::now(),
             last_heartbeat: Instant::now(),
         };
@@ -502,7 +502,7 @@ mod tests {
             id: Uuid::nil(),
             member_id: "test".to_string(),
             room_id: None,
-            connected_at: chrono::Utc::now(),
+            connected_at: time::OffsetDateTime::now_utc(),
             last_activity: Instant::now(),
             last_heartbeat: Instant::now(),
         };
@@ -517,7 +517,7 @@ mod tests {
             id: Uuid::nil(),
             member_id: "test".to_string(),
             room_id: None,
-            connected_at: chrono::Utc::now(),
+            connected_at: time::OffsetDateTime::now_utc(),
             last_activity: Instant::now(),
             last_heartbeat: Instant::now() - std::time::Duration::from_secs(120),
         };

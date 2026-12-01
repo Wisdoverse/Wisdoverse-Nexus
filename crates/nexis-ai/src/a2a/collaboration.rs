@@ -1,6 +1,6 @@
 //! Collaboration primitives for multi-agent workflows.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -56,7 +56,7 @@ pub struct Task {
     /// Current lifecycle state.
     pub state: TaskState,
     /// Task creation timestamp in UTC.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl Task {
@@ -68,7 +68,7 @@ impl Task {
             title: title.into(),
             description: None,
             state: TaskState::Pending,
-            created_at: Utc::now(),
+            created_at: UtcTimestamp::now_utc(),
         }
     }
 }

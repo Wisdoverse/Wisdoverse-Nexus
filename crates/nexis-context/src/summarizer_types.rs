@@ -1,14 +1,16 @@
 //! Core types for AI summarization
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 /// AI Provider trait for abstracting different LLM backends
 #[async_trait::async_trait]
 pub trait AiProvider: Send + Sync {
     /// Generate completion from the AI provider
-    async fn complete(&self, prompt: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
+    async fn complete(
+        &self,
+        prompt: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Get provider name
     fn provider_name(&self) -> &str;
@@ -21,7 +23,7 @@ pub struct Message {
     pub role: MessageRole,
     pub content: String,
     pub sender_name: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
     pub metadata: Option<serde_json::Value>,
 }
 
@@ -46,7 +48,7 @@ pub struct Summary {
     /// Participants in the conversation
     pub participants: Vec<String>,
     /// Generation timestamp
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: UtcTimestamp,
     /// Source message IDs that were summarized
     pub source_message_ids: Vec<String>,
     /// Token count of original messages
@@ -62,7 +64,7 @@ impl Summary {
             key_points: Vec::new(),
             action_items: Vec::new(),
             participants: Vec::new(),
-            generated_at: Utc::now(),
+            generated_at: UtcTimestamp::now_utc(),
             source_message_ids: Vec::new(),
             original_tokens: 0,
             summary_tokens: 0,
@@ -76,8 +78,8 @@ pub struct Meeting {
     pub id: String,
     pub room_id: String,
     pub title: String,
-    pub start_time: DateTime<Utc>,
-    pub end_time: Option<DateTime<Utc>>,
+    pub start_time: UtcTimestamp,
+    pub end_time: Option<UtcTimestamp>,
     pub participants: Vec<String>,
     pub messages: Vec<Message>,
     pub agenda: Option<Vec<String>>,
@@ -101,7 +103,7 @@ pub struct MeetingNotes {
     /// Meeting duration in minutes
     pub duration_minutes: u32,
     /// Generation timestamp
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: UtcTimestamp,
     /// Next meeting suggestion (if any)
     pub next_meeting: Option<String>,
 }
@@ -111,7 +113,7 @@ pub struct MeetingNotes {
 pub struct ActionItem {
     pub description: String,
     pub assignee: Option<String>,
-    pub due_date: Option<DateTime<Utc>>,
+    pub due_date: Option<UtcTimestamp>,
     pub priority: Option<Priority>,
 }
 
@@ -121,4 +123,27 @@ pub enum Priority {
     High,
     Medium,
     Low,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meeting_accepts_missing_end_time_and_normalizes_the_start_to_utc() {
+        let meeting: Meeting = serde_json::from_value(serde_json::json!({
+            "id": "meeting",
+            "room_id": "room",
+            "title": "Synthetic meeting",
+            "start_time": "2026-01-01T01:00:00.123400+01:00",
+            "participants": [],
+            "messages": []
+        }))
+        .unwrap();
+        assert!(meeting.end_time.is_none());
+        assert_eq!(
+            serde_json::to_value(meeting).unwrap()["start_time"],
+            "2026-01-01T00:00:00.123400Z"
+        );
+    }
 }

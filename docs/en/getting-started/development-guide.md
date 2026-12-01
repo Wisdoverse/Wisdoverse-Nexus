@@ -32,6 +32,9 @@ cargo check --workspace
 
 ### Rust workspace
 
+The PostgreSQL gateway exposes SQLx 0.9 pool types. Billing exposes rusqlite 0.41 connection and error types.
+If your Rust application names these types, use the same dependency versions.
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -40,6 +43,20 @@ cargo test --workspace
 cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
+
+#### Rust timestamp migration
+
+In Rust 0.2, replace `chrono::DateTime<Utc>` in Nexus models with `nexis_protocol::UtcTimestamp`.
+Use `UtcTimestamp::now_utc()` for the current time. Use `text.parse::<UtcTimestamp>()` for stored timestamps.
+Use `timestamp::ClockTime` from `nexis_protocol` for calendar working hours. Use `time::Date` for report dates and `time::Duration` for intervals.
+
+Use `UtcTimestamp::try_from(value)` to convert a `time::OffsetDateTime` to UTC.
+Use `time::OffsetDateTime::try_from(timestamp)` when a database adapter needs a POSIX instant.
+The latter conversion returns an error for a leap second. Keep the UTC timestamp when a record contains one.
+
+JSON timestamps use `Z` and preserve fractional seconds. Billing and vector records retain the explicit `+00:00` suffix.
+For example, `2017-01-01T00:59:60.250+01:00` serializes as `2016-12-31T23:59:60.250Z`.
+Existing PostgreSQL timestamp columns retain microsecond precision. This type migration requires no database rewrite.
 
 ### Web app
 

@@ -1,6 +1,6 @@
 //! Agent types for A2A protocol
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -221,9 +221,9 @@ pub struct AgentProfile {
     /// Current availability status.
     pub status: super::discovery::AgentStatus,
     /// Last observed heartbeat timestamp.
-    pub last_seen_at: DateTime<Utc>,
+    pub last_seen_at: UtcTimestamp,
     /// Creation timestamp for the profile record.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     /// Additional implementation-specific metadata.
     pub metadata: HashMap<String, serde_json::Value>,
 }
@@ -232,7 +232,7 @@ impl AgentProfile {
     /// Creates a new agent profile with default identity and healthy status.
     #[must_use]
     pub fn new(agent_id: AgentId, name: impl Into<String>, endpoint: impl Into<String>) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             agent_id,
             name: name.into(),
@@ -256,7 +256,7 @@ impl AgentProfile {
 
     /// Updates `last_seen_at` to the current UTC timestamp.
     pub fn touch(&mut self) {
-        self.last_seen_at = Utc::now();
+        self.last_seen_at = UtcTimestamp::now_utc();
     }
 }
 

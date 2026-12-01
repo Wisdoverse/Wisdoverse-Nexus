@@ -1,6 +1,6 @@
 //! Task assignment models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,5 +19,5 @@ pub struct Assignment {
     pub task_id: Uuid,
     pub assignee: Assignee,
     pub assigned_by: Uuid,
-    pub assigned_at: DateTime<Utc>,
+    pub assigned_at: UtcTimestamp,
 }

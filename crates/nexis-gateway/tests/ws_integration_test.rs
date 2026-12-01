@@ -223,7 +223,7 @@ async fn ws_auth_with_expired_token_returns_error() {
     let mut client = TestClient::connect(addr).await;
 
     // Create an expired token (exp in the past)
-    let now = chrono::Utc::now().timestamp() as usize;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
     let claims = nexis_gateway::auth::Claims {
         sub: "expired_user".to_string(),
         exp: now - 3600, // Expired 1 hour ago

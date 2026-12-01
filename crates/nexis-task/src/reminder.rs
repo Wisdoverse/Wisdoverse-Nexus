@@ -1,7 +1,7 @@
 //! Reminder domain types and services.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -18,7 +18,7 @@ pub enum ReminderType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reminder {
     pub task_id: Uuid,
-    pub remind_at: DateTime<Utc>,
+    pub remind_at: UtcTimestamp,
     pub remind_type: ReminderType,
 }
 
@@ -69,7 +69,7 @@ impl ReminderService for InMemoryReminderService {
 #[cfg(test)]
 mod tests {
     use super::{InMemoryReminderService, Reminder, ReminderService, ReminderType};
-    use chrono::Utc;
+    use nexis_protocol::timestamp::UtcTimestamp;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -80,7 +80,7 @@ mod tests {
         service
             .schedule(Reminder {
                 task_id,
-                remind_at: Utc::now(),
+                remind_at: UtcTimestamp::now_utc(),
                 remind_type: ReminderType::BeforeDue,
             })
             .await;

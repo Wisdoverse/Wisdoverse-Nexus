@@ -7,7 +7,7 @@ use tower::ServiceExt;
 const TEST_JWT_SECRET: &str = "test_secret_for_integration_tests";
 
 fn auth_header() -> String {
-    let now = chrono::Utc::now().timestamp() as usize;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
     let claims = nexis_gateway::auth::Claims {
         sub: "integration-user".to_string(),
         exp: now + 3600,

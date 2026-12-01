@@ -1,6 +1,6 @@
 //! Meeting recording models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -33,6 +33,6 @@ pub struct Recording {
     pub track_type: TrackType,
     pub state: RecordingState,
     pub storage_url: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: Option<UtcTimestamp>,
+    pub ended_at: Option<UtcTimestamp>,
 }

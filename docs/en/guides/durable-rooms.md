@@ -1,0 +1,165 @@
+# PostgreSQL room recovery
+
+The M3 evaluation profile runs one gateway and one PostgreSQL 16 instance.
+It persists rooms, room owners, invitations, messages, reply references, and message retry keys.
+The room application service owns these records and their migrations.
+HTTP and WebSocket use the same application service.
+
+## Start the evaluation deployment
+
+Inject `JWT_SECRET` and `NEXIS_POSTGRES_PASSWORD` through the process environment.
+Keep both secrets for subsequent restarts.
+Use synthetic data in this profile.
+
+```bash
+docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 up --build --wait -d
+curl --fail http://127.0.0.1:8080/ready
+```
+
+Compose publishes the gateway on host loopback port 8080. Set `NEXIS_M3_PORT` to select another port.
+PostgreSQL uses a private network and a project-owned volume.
+Use an externally signed JWT for the [room workflow](core-collaboration.md).
+Stop the deployment with `docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 down`.
+Keep the volume when restarting the deployment.
+
+For a source build, enable the `persistence-sqlx` feature.
+Set `NEXIS_ROOM_STORAGE=postgres` and `NEXIS_DATABASE_URL`.
+Supply database credentials in the connection URL or through PostgreSQL client configuration.
+The gateway connects and runs embedded, checksummed migrations before opening its listener.
+`GET /health` checks the process. `GET /ready` queries PostgreSQL and returns 503 during an outage.
+The default gateway uses memory. Changing profiles does not copy room data between them.
+
+## What an acknowledgement means
+
+The database commits the message and its optional retry key together with synchronous commit enabled.
+The application broadcasts a new message after commit.
+Clients can recover missed broadcasts from authenticated room history.
+Use `clientMessageId` over HTTP or `client_message_id` over WebSocket to retry an unacknowledged request.
+The 60-minute retry window survives gateway restarts.
+Repeating the same sender, room, key, text and reply returns the original message ID.
+Changing the request content returns a conflict. The ledger admits up to 10,000 active keys.
+
+The profile accepts single-tenant credentials. It rejects tenant-scoped credentials.
+Leave `NEXIS_ENCRYPTION_KEY` unset and `NEXIS_ENCRYPTION_ENABLED` disabled.
+The gateway stores new message content as UTF-8 bytes. Protect the database volume and backup archives as plaintext application data.
+The base Compose file disables the assistant. WebSocket subscriptions and presence are process-local. Migration 0006 adds agent run storage, and an opt-in override enables the provider.
+Search, external indexes, application-layer message encryption and multi-replica delivery are outside this profile.
+
+## Enable the durable room assistant
+
+Supply `OPENAI_API_BASE`, `OPENAI_DEFAULT_MODEL` and `OPENAI_API_KEY` in addition to the evaluation secrets. Configure a provider reachable from the gateway container. The provider URL requires HTTPS except on loopback inside the gateway’s network namespace.
+
+```bash
+docker compose -p nexis-eval -f docker-compose.m3.yml -f docker-compose.m3-agent.yml --profile m3 up --build --wait -d
+```
+
+The gateway acquires a PostgreSQL writer lock before serving provider traffic. Use one writer. The run ID, retry record, source references and initial event commit before the client receives 202. A restart preserves terminal results and marks interrupted work `failed` with `AGENT_INTERRUPTED`. Recovery and retry read the stored result. Stop this deployment with the same Compose files and project name followed by `--profile m3 down`.
+
+Terminal run state remains readable for one hour. Room deletion or member erasure removes the corresponding answers, events and retry records. A backup can contain answer text and events as well as room content. If you restore an older snapshot, reconcile subsequent erasures before opening access. [Room assistant API](room-agent.md)
+
+## Migrate an evaluation database
+
+Back up the source database before upgrade. Rehearse the migration on a separate copy.
+The migration retains existing plaintext message IDs, authors, references, memberships and content.
+For legacy history, the gateway orders rows by creation time and then ID.
+Existing messages have no recoverable client retry key.
+If the database contains legacy messages, establish that its contents came from unencrypted room storage.
+Then set `NEXIS_POSTGRES_LEGACY_PLAINTEXT=1` for the migration.
+Remove the setting after successful migration.
+Keep tenant-labelled, encrypted, or unclassified data on its original storage profile.
+Inspect incompatible references and migration checksums on the backup copy if startup fails.
+
+## Back up and restore
+
+Restrict access to the archive. Wait for a successful dump before using it for restore.
+For a running evaluation instance, create a PostgreSQL custom-format archive.
+
+```bash
+umask 077
+docker compose -p nexis-eval -f docker-compose.m3.yml --profile m3 exec -T postgres \
+  pg_dump -U nexis -d nexis -Fc --no-owner --no-privileges > rooms.dump
+```
+
+Restore into a **new, empty Compose project**. Choose an unused project name and port.
+Start only PostgreSQL before loading the archive. Use the same gateway revision for the first verification.
+
+```bash
+export NEXIS_M3_PORT=8081
+docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 up --wait -d postgres
+docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 exec -T postgres \
+  pg_restore -U nexis -d nexis --single-transaction --exit-on-error --no-owner --no-privileges < rooms.dump
+docker compose -p nexis-restore -f docker-compose.m3.yml --profile m3 up --build --wait -d
+```
+
+Verify room access, message IDs, ordering, replies and retry acknowledgements with the client before resuming writes.
+Use a matching pre-upgrade backup and gateway revision for rollback.
+An older binary can lose compatibility with a newer schema.
+An archive represents its snapshot time. It can contain data deleted after that snapshot.
+The evaluation profile leaves backup scheduling, expiry, encryption and post-restore deletion reconciliation to the operator.
+
+## Migrate an embedded Rust caller
+
+The HTTP and WebSocket message shapes stay compatible with M1.
+Custom Rust `RoomRepository` implementations must distinguish a committed write from a replay using `MessageWrite`.
+Implement separate room metadata and history reads.
+Apply the optional membership filter before counting or paging rooms.
+Propagate repository errors from list, membership and export operations.
+Embedded callers can select runtime storage through `router::try_build_runtime_routes().await`.
+The synchronous router constructors select memory.
+
+## Reproduce the recovery drill
+
+Use Docker Compose and Python 3.12 from the repository root.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r tests/smoke/requirements.txt
+NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_smoke.sh
+```
+
+The drill creates isolated projects with ephemeral credentials.
+It kills the gateway after HTTP and WebSocket acknowledgements, restarts it, and exercises a separate database outage.
+After restart, it retries both writes and checks the returned identities and absence of duplicate broadcasts.
+It backs up ten rooms containing 10,000 messages and verifies client histories after restoration into empty storage.
+Read `artifacts/m3/report.json` for the tested source, image identities, row counts, fault observations and restore duration.
+The workload measures recovery. QP-1 load, the 24-hour soak, scheduled backup intervals and release verification have separate gates.
+
+If Docker has exhausted its default address pools, set `NEXIS_M3_EDGE_SUBNET` and `NEXIS_M3_STORAGE_SUBNET` to two unused, nonoverlapping CIDRs for the drill.
+
+### Local result on 2026-11-29
+
+Commit `707eb33800c7468a4c3604316fbc2a2b4954e770` passed one complete drill on Docker 29.10.0, Compose 5.8.0 and PostgreSQL 16.16 with schema version 5. The profile used one gateway, one tenant, synthetic plaintext messages and a disabled assistant.
+
+| Observation | Measured result |
+| --- | --- |
+| Kill the gateway after acknowledgements | Exit 137, WebSocket disconnect 1006 and readiness restored in 2.910 s. All 3 acknowledged message effects were present in order, with zero duplicates. |
+| Stop PostgreSQL | Readiness, room list, export and message write returned 503. Liveness returned 200. The gateway became ready 1.818 s after starting PostgreSQL. |
+| Take a quiescent backup | 10 rooms and 10,000 client-acknowledged messages. The custom archive was 362,494 bytes and took 1.033 s to write. |
+| Remove source storage and recover | A separate empty database restored 10 rooms, 10,000 messages, 10 owner relationships, 1 invitation and all 3 expected retry keys. Verifying client histories, permissions and replays took the total recovery time to **16.027 s**. |
+
+The gateway image ID was `sha256:1f067a99ab80aa3c6789797f7e15d4ae091472c70cf050e50e18ba387ec69d68`.
+The seed phase used a fixture-only limit of 20,000 HTTP requests per minute. Scheduled backup RPO was `NOT_RUN`. This room-only receipt covered schema version 5. The agent recovery drill uses schema version 6. Production storage, availability and horizontal delivery have separate gates.
+
+## Reproduce agent recovery
+
+Use the Python environment above and the repository Rust toolchain.
+
+```bash
+NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_agent_smoke.sh
+```
+
+The script builds the locked SQLx gateway and starts PostgreSQL 16 in Docker. After the streaming provider sends partial output, the script kills the gateway process. It restarts the gateway and checks completed, cancelled and interrupted runs, exclusive cursors and scoped retries. It also checks revocation, erasure, a database outage and restoration into a separate empty database. The report records provider dispatch counts, source and binary identities, restore time and cleanup in `artifacts/m3-agent/report.json`.
+
+### Assistant recovery on commit `89e65b5d`
+
+On 2026-11-29 the SQLx gateway passed six recovery scenarios against PostgreSQL 16.16. The independent streaming fixture counted one model dispatch for each of nine distinct invocations.
+
+| Check | Local observation |
+| --- | --- |
+| Kill during a partial answer | An authenticated client verified all four earlier runs after 1.284 s. The interrupted run retained its partial answer and received one terminal event at cursor 5. |
+| Stop PostgreSQL | Readiness, agent requests and member export returned 503. Liveness returned 200. Recovery checks passed 2.289 s after the database restarted. |
+| Erase data and restore | Erasure removed 4 runs. Restoring the post-erasure backup into an empty database and verifying via clients took 11.799 s. The database contained 5 runs, 5 source links and zero erased retry keys. |
+| Restart the Compose gateway | Readiness returned in 1.803 s. The original key returned the same run with zero additional provider calls. A new key reached the restarted provider once. |
+
+The Docker room-only profile also restored 10 rooms and 10,000 messages on this revision.
+Both drills use a single tenant and synthetic data. Scheduled backup RPO was `NOT_RUN`. Multi-writer deployment, production recovery and 24-hour load testing require separate qualification.

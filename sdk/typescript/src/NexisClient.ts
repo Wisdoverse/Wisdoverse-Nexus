@@ -76,16 +76,27 @@ export class NexisClient {
   }
   async *observeAgentRun(roomId: string, runId: string, options: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {}): AsyncGenerator<AgentRunEvent> {
     const timeoutMs = options.timeoutMs ?? 65000;
-    const pollMs = options.pollMs ?? 200;
+    const pollMs = options.pollMs ?? 1000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647 || !Number.isFinite(pollMs) || pollMs < 10) throw new Error('Invalid observation budget');
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     let after = 0;
     while (true) {
-      const batch = await this.getAgentEvents(roomId, runId, after, signal);
+      signal.throwIfAborted();
+      let batch: AgentEventBatch;
+      try {
+        batch = await this.getAgentEvents(roomId, runId, after, signal);
+      } catch (error) {
+        if (!axios.isAxiosError(error) || error.response?.status !== 429) throw error;
+        const value = String(error.response.headers['retry-after'] ?? '').trim();
+        const retryMs = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+        const waitMs = Math.min(timeoutMs, Math.max(1000, pollMs, retryMs || 0));
+        await delay(waitMs, undefined, { signal });
+        continue;
+      }
       for (const event of batch.events) { if (event.sequence > after) { after = event.sequence; yield event; } }
       if (['completed', 'failed', 'cancelled'].includes(batch.status)) return;
-      await delay(pollMs, undefined, { signal });
+      await delay(Math.min(pollMs, timeoutMs), undefined, { signal });
     }
   }
   connect(roomId: string): WebSocketManager {

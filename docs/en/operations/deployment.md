@@ -9,6 +9,7 @@ perform before production use.
 | Asset | Purpose |
 | --- | --- |
 | `docker-compose.yml` | Minimal local gateway stack |
+| `docker-compose.m3.yml` | Single-gateway PostgreSQL room profile with a private database and a recovery drill |
 | `docker/Dockerfile.gateway` | Gateway container image build |
 | `deploy/docker-compose.yml` | Development stack with PostgreSQL, Redis, Prometheus, and Grafana |
 | `deploy/docker-compose.prod.yml` | Production-oriented Compose example |
@@ -40,6 +41,8 @@ docker compose down
 ```
 
 ## Development Infrastructure
+
+For durable room history, use the [PostgreSQL room profile](../guides/durable-rooms.md).
 
 Use the development compose file when you need PostgreSQL, Redis, Prometheus, and
 Grafana for integration work:
@@ -86,7 +89,7 @@ operator-owned settings include:
 | --- | --- |
 | `RUST_LOG` | Rust tracing/log filter |
 | `NEXIS_ENV` | Environment label used by deployment config |
-| `NEXIS_JWT_SECRET` or `JWT_SECRET` | JWT signing secret, depending on the entrypoint path |
+| `JWT_SECRET` | Signing key for the externally issued JWTs that the gateway verifies |
 | `NEXIS_CORS_ALLOW_ORIGINS` | Allowed browser origins |
 | `NEXIS_HTTPS_REDIRECT_ENABLED` | HTTPS redirect middleware toggle |
 | `NEXIS_HSTS_ENABLED` | HSTS middleware toggle |
@@ -98,6 +101,7 @@ Keep secrets out of git and inject them through your runtime platform.
 | Endpoint | Description |
 | --- | --- |
 | `GET /health` | Basic liveness check |
+| `GET /ready` | Readiness check that queries PostgreSQL in the durable room profile |
 | `GET /metrics` | Prometheus metrics |
 | `GET /openapi.json` | OpenAPI document |
 | `GET /docs` | Swagger UI |

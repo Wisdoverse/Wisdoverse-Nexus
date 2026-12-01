@@ -1,6 +1,6 @@
 //! Error types for calendar operations.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use thiserror::Error;
 
 /// Result type for calendar operations.
@@ -28,8 +28,8 @@ pub enum CalendarError {
     /// Event range is malformed (`start >= end`).
     #[error("Invalid time range: start={start}, end={end}")]
     InvalidTimeRange {
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        start: UtcTimestamp,
+        end: UtcTimestamp,
     },
 
     /// Recurrence configuration was rejected.
