@@ -2,20 +2,22 @@ groups:
   - name: nexis-gateway-alerts
     interval: 30s
     rules:
-      - alert: NexisGatewayHighErrorRate
+      - record: nexis_room_handler_unavailable_ratio
         expr: |
-          (
-            sum(rate(nexis_operation_errors_total[5m]))
-            /
-            clamp_min(sum(rate(nexis_operation_throughput_total[5m])), 1)
-          ) > 0.05
+          (sum(rate(nexis_operation_errors_total{operation=~"create_room|delete_room|get_room|invite_member|list_messages|list_rooms|send_message",error_type="unavailable"}[5m])) or vector(0))
+          /
+          (((sum(rate(nexis_operation_throughput_total{operation=~"create_room|delete_room|get_room|invite_member|list_messages|list_rooms|send_message"}[5m])) or vector(0)) +
+            (sum(rate(nexis_operation_errors_total{operation=~"create_room|delete_room|get_room|invite_member|list_messages|list_rooms|send_message",error_type="unavailable"}[5m])) or vector(0))) > 0)
+
+      - alert: NexisRoomHandlerHighUnavailableRatio
+        expr: nexis_room_handler_unavailable_ratio > 0.05
         for: 10m
         labels:
           severity: critical
           service: nexis-gateway
         annotations:
-          summary: "Wisdoverse Nexus Gateway error rate is high"
-          description: "Error rate has been above 5% for 10 minutes."
+          summary: "Wisdoverse Nexus room handler unavailability is high"
+          description: "The unavailable ratio for counted room handler completions has exceeded 5% for 10 minutes."
 
       - alert: NexisGatewayHighLatencyP95
         expr: |

@@ -51,6 +51,7 @@ services:
     ports: ["9090:9090"]
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../ops/observability/prometheus-alert-rules.yaml:/etc/prometheus/nexis-alert-rules.yaml:ro
       - prometheus-data:/prometheus
 
   grafana:

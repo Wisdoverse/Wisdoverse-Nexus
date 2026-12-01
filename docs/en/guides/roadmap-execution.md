@@ -207,6 +207,13 @@ throttling as bad events. Report expected authorization denials and malformed
 requests separately, with their own safety assertions. Report external AI/tool
 success and latency separately, including provider failures and cancellations.
 
+RD-012 monitors service-unavailable results among counted room handler completions.
+The five-minute denominator includes successful and service-unavailable results from the same seven room handlers.
+One room creation failure per minute and zero successes previously appeared as 3.33% because the query counted each 503 twice.
+The operational ratio measures 100% in that case and returns no sample without counted completions.
+QG-03 still requires client-observed outcomes, including timeouts and responses beyond two seconds.
+The independent QP-1 load run and formal 24-hour soak remain open.
+
 The proposed operational objective is **99.9% over a rolling 30-day window**;
 the allowed error budget is **0.1% of eligible requests**. Instrument the
 denominator and failure categories in RD-012 before enforcing this policy.

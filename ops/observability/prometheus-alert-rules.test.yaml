@@ -1,0 +1,88 @@
+rule_files:
+  - prometheus-alert-rules.yaml
+evaluation_interval: 30s
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'nexis_operation_errors_total{operation="create_room",error_type="unavailable"}'
+        values: '0+1x15'
+      - series: 'nexis_operation_errors_total{operation="http_request",error_type="5xx"}'
+        values: '0+1x15'
+      - series: 'nexis_operation_throughput_total{operation="create_room"}'
+        values: '0+0x15'
+    promql_expr_test:
+      - expr: nexis_room_handler_unavailable_ratio
+        eval_time: 15m
+        exp_samples:
+          - labels: nexis_room_handler_unavailable_ratio
+            value: 1
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NexisRoomHandlerHighUnavailableRatio
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: NexisRoomHandlerHighUnavailableRatio
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: nexis-gateway
+            exp_annotations:
+              summary: "Wisdoverse Nexus room handler unavailability is high"
+              description: "The unavailable ratio for counted room handler completions has exceeded 5% for 10 minutes."
+
+  - interval: 1m
+    input_series:
+      - series: 'nexis_operation_throughput_total{operation="get_room"}'
+        values: '0+1x5'
+    promql_expr_test:
+      - expr: nexis_room_handler_unavailable_ratio
+        eval_time: 5m
+        exp_samples:
+          - labels: nexis_room_handler_unavailable_ratio
+            value: 0
+
+  - interval: 1m
+    input_series:
+      - series: 'nexis_operation_errors_total{operation="delete_room",error_type="unavailable"}'
+        values: '0+1x5'
+      - series: 'nexis_operation_throughput_total{operation="invite_member"}'
+        values: '0+1x5'
+      - series: 'nexis_operation_throughput_total{operation="list_messages"}'
+        values: '0+1x5'
+      - series: 'nexis_operation_throughput_total{operation="list_rooms"}'
+        values: '0+1x5'
+      - series: 'nexis_operation_errors_total{operation="send_message",error_type="validation"}'
+        values: '0+20x5'
+      - series: 'nexis_operation_errors_total{operation="invite_member",error_type="forbidden"}'
+        values: '0+20x5'
+      - series: 'nexis_operation_errors_total{operation="http_request",error_type="5xx"}'
+        values: '0+20x5'
+      - series: 'nexis_operation_errors_total{operation="ai_request",error_type="unavailable"}'
+        values: '0+20x5'
+      - series: 'nexis_operation_throughput_total{operation="ai_request"}'
+        values: '0+20x5'
+    promql_expr_test:
+      - expr: nexis_room_handler_unavailable_ratio
+        eval_time: 5m
+        exp_samples:
+          - labels: nexis_room_handler_unavailable_ratio
+            value: 0.25
+
+  - interval: 1m
+    input_series:
+      - series: 'nexis_operation_throughput_total{operation="send_message"}'
+        values: '0+0x5'
+      - series: 'nexis_operation_errors_total{operation="send_message",error_type="unavailable"}'
+        values: '0+0x5'
+    promql_expr_test:
+      - expr: nexis_room_handler_unavailable_ratio
+        eval_time: 5m
+        exp_samples: []
+
+  - interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: nexis_room_handler_unavailable_ratio
+        eval_time: 5m
+        exp_samples: []
