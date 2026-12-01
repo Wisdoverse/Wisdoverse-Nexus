@@ -36,6 +36,13 @@ The source PRs were superseded on 2026-10-01. PR #111 contains the reviewable
 replacement and tracks final CI and acceptance; source closure does not mean
 that the grouped update is already merged.
 
+## WebSocket security update
+
+The pnpm lockfile resolves React Native tooling to `ws` 7.5.14. It resolves the Expo CLI and TypeScript SDK to 8.23.0.
+The mobile npm lockfile resolves its 7.x copy to 7.5.14. It retains the Expo CLI copy at 8.23.1.
+The TypeScript SDK declares `ws` ^8.23.0. The documentation and browser test npm lockfiles contain no `ws` entries.
+[Upstream advisory](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr)
+
 ## Reproduce the verification
 
 ```bash
