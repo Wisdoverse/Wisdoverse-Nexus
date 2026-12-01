@@ -158,7 +158,7 @@ importers:
     devDependencies:
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@25.9.8)(jsdom@29.1.1)(vite@8.4.0(@types/node@25.9.8)(esbuild@0.25.12)(jiti@1.21.7)(terser@5.51.2)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.8)(jsdom@29.1.1)(vite@8.4.0(@types/node@25.9.8)(esbuild@0.25.12)(jiti@1.21.7)(terser@5.51.3)(yaml@2.9.1))
 
   sdk/typescript:
     dependencies:
