@@ -83,6 +83,18 @@ pnpm --filter @wisdoverse/nexus-mobile typecheck
 pnpm --filter @wisdoverse/nexus-mobile test
 ```
 
+### Shared room assistant
+
+Edit the shared controller, request adapter and tests in `packages/room-agent`.
+Run the `src/entities/agent-run` tests in both apps after a change.
+The mobile npm lockfile supports standalone installation from a repository checkout.
+Run `npm ci` in `apps/mobile` to verify that path.
+Run the following command to verify native bundling from the workspace.
+
+```bash
+pnpm --filter @wisdoverse/nexus-mobile exec expo export --platform android
+```
+
 ### SDKs and documentation
 
 ```bash

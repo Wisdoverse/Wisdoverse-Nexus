@@ -48,6 +48,10 @@ See the served `/openapi.json`, canonical JSON in `crates/nexis-gateway/src/rout
 All clients poll once per second by default.
 Rate-limited observation requests honor `Retry-After` within the client observation budget.
 
+Web and mobile use the same controller for polling, retry, cancellation and access revocation.
+Each app sends requests through its own authenticated HTTP client.
+The controller test suite runs through the public entity API of each app.
+
 ## Reproduction and evidence
 
 ```sh

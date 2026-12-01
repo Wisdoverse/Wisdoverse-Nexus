@@ -16,6 +16,7 @@
     "@react-navigation/bottom-tabs": "^7.18.3",
     "@react-navigation/native": "^7.3.4",
     "@react-navigation/native-stack": "^7.17.6",
+    "@wisdoverse/nexus-room-agent": "file:../../packages/room-agent",
     "axios": "^1.20.0",
     "expo": "~55.0.32",
     "expo-local-authentication": "~55.0.18",

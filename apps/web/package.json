@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@wisdoverse/nexus-room-agent": "workspace:*",
     "@wisdoverse/nexus-sdk": "workspace:*",
     "axios": "^1.20.0",
     "react": "^19.3.0",

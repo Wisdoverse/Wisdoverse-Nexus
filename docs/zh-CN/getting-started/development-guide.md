@@ -82,6 +82,18 @@ pnpm --filter @wisdoverse/nexus-mobile typecheck
 pnpm --filter @wisdoverse/nexus-mobile test
 ```
 
+### 共享房间助手
+
+在 `packages/room-agent` 修改共享控制器、请求适配器和测试。
+修改后，在 Web 和移动端分别运行 `src/entities/agent-run` 测试。
+移动端的 npm 锁文件支持在仓库检出目录中单独安装。
+在 `apps/mobile` 运行 `npm ci` 验证该安装路径。
+在工作区运行以下命令，验证原生应用打包。
+
+```bash
+pnpm --filter @wisdoverse/nexus-mobile exec expo export --platform android
+```
+
 ### SDK 与文档
 
 ```bash
