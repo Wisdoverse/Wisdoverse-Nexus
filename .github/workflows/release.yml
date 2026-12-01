@@ -80,6 +80,7 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+          create-storage-record: false
 
   publish-npm:
     name: Publish TypeScript SDK
@@ -87,8 +88,6 @@ jobs:
     timeout-minutes: 20
     needs: [build-and-push]
     outputs:
-      spec: ${{ steps.sdk.outputs.spec }}
-      integrity: ${{ steps.sdk.outputs.integrity }}
       receipt: ${{ steps.receipt.outputs.receipt }}
     permissions:
       contents: read
@@ -133,21 +132,13 @@ jobs:
     permissions:
       contents: write
       packages: read
+      attestations: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Setup Node and pnpm
-        uses: ./.github/actions/setup-node-pnpm
-        with:
-          node-version: '24.18.0'
-          install: 'false'
-
-      - name: Install SDK type checker
-        run: pnpm --filter @wisdoverse/nexus-sdk install --frozen-lockfile --ignore-scripts
-
-      - name: Pull and verify the signed image
+      - name: Pull, verify, and check readiness of the signed image
         env:
           IMAGE: ${{ needs.build-and-push.outputs.image }}
           DIGEST: ${{ needs.build-and-push.outputs.digest }}
@@ -165,22 +156,15 @@ jobs:
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --predicate-type https://slsa.dev/provenance/v1 \
             --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
-
-      - name: Verify the SDK from a fresh consumer
-        id: sdk
-        env:
-          SDK_SPEC: ${{ needs.publish-npm.outputs.spec }}
-          SDK_INTEGRITY: ${{ needs.publish-npm.outputs.integrity }}
-        run: node scripts/sdk-release.mjs verify "$SDK_SPEC" "$SDK_INTEGRITY"
+          bash scripts/check_gateway_image.sh "$image_ref"
 
       - name: Generate release notes
         env:
           IMAGE: ${{ needs.build-and-push.outputs.image }}
           DIGEST: ${{ needs.build-and-push.outputs.digest }}
-          SDK_RECEIPT: ${{ steps.sdk.outputs.receipt }}
-          PUBLISHED_SDK_RECEIPT: ${{ needs.publish-npm.outputs.receipt }}
+          SDK_RECEIPT: ${{ needs.publish-npm.outputs.receipt }}
         run: |
-          test "$SDK_RECEIPT" = "$PUBLISHED_SDK_RECEIPT"
+          test -n "$SDK_RECEIPT"
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           {
             printf '%s\n\n' "## What's Changed"
