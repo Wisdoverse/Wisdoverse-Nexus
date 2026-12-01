@@ -32,6 +32,56 @@ cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
 
+## 内存房间消息来源查询
+
+在有 100,000 条消息的房间里，读取一个已完成且引用末尾 20 条消息的助手运行时，经过鉴权的 HTTP 请求延迟中位数从 35.568 ms 降至 0.357 ms。两个网关都重新检查房间访问权限，并按请求顺序返回来源 ID。开头 20 条作为对照，原有顺序扫描在此处很快就能找到匹配项。
+
+| 房间消息数 | 显式指定的来源 | 优化前 p50（ms） | 优化前 p95（ms） | 优化后 p50（ms） | 优化后 p95（ms） | 各轮 p50 加速比中位数 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 256 | 开头 20 条 | 0.306 | 0.415 | 0.303 | 0.427 | 1.02× |
+| 256 | 末尾 20 条 | 0.319 | 0.432 | 0.304 | 0.433 | 1.02× |
+| 10,000 | 开头 20 条 | 0.337 | 0.535 | 0.336 | 0.475 | 1.01× |
+| 10,000 | 末尾 20 条 | 1.505 | 3.043 | 0.355 | 1.048 | 4.26× |
+| 100,000 | 开头 20 条 | 0.339 | 0.478 | 0.347 | 0.468 | 0.98× |
+| 100,000 | 末尾 20 条 | 35.568 | 81.092 | 0.357 | 0.459 | 103.22× |
+
+每组延迟汇总了 1,000 次串行本机 HTTP 请求，百分位使用最近秩算法。每轮先计算两个版本的 p50 之比，再取五轮的中位数。10 万条消息的末尾查询在五轮中加速 92.03 至 124.45 倍。合并五轮全部样本后，两个版本的 p50 之比为 99.69。
+
+12,000 次计时读取和 300 次预热均通过。CSV 中第 0 轮为预热。[逐次请求计时（CSV，gzip）](/benchmarks/room-message-sources-2026-12-01.csv.gz)
+
+| 房间消息数 | 优化前空载（MiB） | 优化前写入后（MiB） | 优化后空载（MiB） | 优化后写入后（MiB） |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 7.23 | 8.14 | 6.88 | 7.90 |
+| 10,000 | 7.00 | 10.34 | 7.01 | 11.39 |
+| 100,000 | 7.21 | 31.58 | 7.12 | 40.42 |
+
+内存仓库为每个不同的消息 ID 保存一个哈希表条目和一份键，同时保留按写入顺序排列的历史。表中是各网关进程在写入前后的常驻内存快照。在 10 万条消息时，优化版本写入后的常驻内存（RSS）比基线高 8.84 MiB。
+
+直接调用仓库时，重复 ID 始终指向第一次写入的位置。擦除内容保留 ID 和位置，删除房间同时释放历史和索引。Z3 验证了这些顺序操作，也给出了覆盖重复 ID 位置会读错内容的反例。[可执行模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/ee83c150eacdd7e73676f160871f5d9d76f457e7/tests/models/room_message_index.smt2)
+
+### 复现房间消息来源查询结果
+
+共享主机采用 AMD EPYC 7763，运行 Debian 13 和 Linux 6.12.118。两个 Release 网关使用 Rust 1.99.0、默认功能和内存存储，关闭加密。Python 客户端和网关共用 CPU 10 和 11。
+
+每种房间规模都启动新进程，通过正常接口写入全部消息。客户端用固定种子打乱选中的 20 个 ID，本地模型核对来源内容和顺序。每个网关完成两次助手运行。
+
+计时从发出 HTTP 请求开始，到读完响应为止，随后校验 JSON。每轮交换网关和查询的执行顺序。读取已完成运行期间模型调用数为零。PostgreSQL 延迟及多客户端负载需单独测量。
+
+在包含该基准的检出目录中激活 Python 虚拟环境，按本机资源选择两个可用 CPU。[基线源码](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/5ffd1cae8f36a037912cd12b402e2fb76afefbf0) · [实测版本源码](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/ee83c150eacdd7e73676f160871f5d9d76f457e7)
+
+```bash
+python3 -m pip install -r tests/smoke/m2_requirements.txt
+git worktree add --detach ../room-before 5ffd1cae8f36a037912cd12b402e2fb76afefbf0
+git worktree add --detach ../room-after ee83c150eacdd7e73676f160871f5d9d76f457e7
+for tree in ../room-before ../room-after; do
+  cargo build --locked --release --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" -p nexis-gateway --bin nexis-gateway
+done
+PYTHONPATH="$PWD/sdk/python" taskset -c 10,11 python3 tests/smoke/room_source_benchmark.py \
+  ../room-before/target/release/nexis-gateway ../room-after/target/release/nexis-gateway > room-source.json
+```
+
+两个可执行文件的 SHA-256 分别为 `e008fd1aa2ba0488920d3c3c7aa30596217d9422e4a1fb3d94772b8e83a57a1f`（基线）和 `ca68993704b9ce0ff552be7dcc741f772615a216948f0cbce4423a53698d058b`（实测版本）。
+
 ## 内存房间消息重试
 
 预填 8,000 个有效键后，经过鉴权的 HTTP 重放从 1,073 µs/次降至 650 µs/次。每次重放都返回原消息 ID。读回的历史仍是最初写入的 8,000 条消息，顺序一致。

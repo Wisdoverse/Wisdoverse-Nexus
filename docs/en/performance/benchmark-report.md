@@ -34,6 +34,56 @@ cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
 
+## In-memory room message sources
+
+In a room with 100,000 messages, a completed agent run cited the last 20 messages. Median authenticated read latency fell from 35.568 ms to 0.357 ms. Both gateways checked current room access and returned the requested source IDs in order. The first 20 messages provide a control. The earlier scan found these IDs near the start of the history.
+
+| Messages in room | Explicit source IDs | Before p50 (ms) | Before p95 (ms) | After p50 (ms) | After p95 (ms) | Median paired p50 speedup |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 256 | First 20 | 0.306 | 0.415 | 0.303 | 0.427 | 1.02× |
+| 256 | Last 20 | 0.319 | 0.432 | 0.304 | 0.433 | 1.02× |
+| 10,000 | First 20 | 0.337 | 0.535 | 0.336 | 0.475 | 1.01× |
+| 10,000 | Last 20 | 1.505 | 3.043 | 0.355 | 1.048 | 4.26× |
+| 100,000 | First 20 | 0.339 | 0.478 | 0.347 | 0.468 | 0.98× |
+| 100,000 | Last 20 | 35.568 | 81.092 | 0.357 | 0.459 | 103.22× |
+
+Each percentile uses 1,000 sequential loopback HTTP reads per version and workload. Percentiles use the nearest rank. Speedup is the median of the five within-pair baseline/candidate p50 ratios. At 100,000 messages, the five last-20 ratios ranged from 92.03× to 124.45×. The ratio of the two pooled p50 values was 99.69×.
+
+All 12,000 measured reads and 300 warmups passed. Pair 0 in the CSV contains the warmup requests. [Per-request timings (CSV, gzip)](/benchmarks/room-message-sources-2026-12-01.csv.gz)
+
+| Messages in room | Before, empty (MiB) | Before, seeded (MiB) | After, empty (MiB) | After, seeded (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 7.23 | 8.14 | 6.88 | 7.90 |
+| 10,000 | 7.00 | 10.34 | 7.01 | 11.39 |
+| 100,000 | 7.21 | 31.58 | 7.12 | 40.42 |
+
+The in-memory repository stores one hash entry and a copy of the key per distinct message ID, alongside the ordered history. The table shows each gateway process's resident set size (RSS) immediately before and after seeding. After 100,000 messages, the candidate used 8.84 MiB more resident memory.
+
+Direct repository callers can append duplicate IDs. The index keeps the first position for each ID. Redaction keeps the ID and position, and room deletion drops both the history and its index. Z3 checks these sequential transitions and gives a counterexample for overwriting a duplicate's position. [Executable model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/ee83c150eacdd7e73676f160871f5d9d76f457e7/tests/models/room_message_index.smt2)
+
+### Reproduce the room source measurements
+
+The shared host ran Debian 13 and Linux 6.12.118 on an AMD EPYC 7763. Both release gateways used Rust 1.99.0, default features and in-memory storage with encryption disabled. The Python client and gateways shared CPUs 10 and 11.
+
+Each gateway started fresh for each history size. Setup posted every message through the normal API and completed two runs per gateway. The client shuffled the 20 explicit IDs using a fixed seed. A local model fixture verified their content and order.
+
+The time covers the HTTP request through the final response byte. The client validated the JSON after the timer stopped. The client alternated gateways and routes between pairs. Completed-run reads made zero provider calls. PostgreSQL latency and concurrent traffic require their own measurements.
+
+Run from the checkout containing the benchmark, in a Python virtual environment. Select two available CPUs on your host. [Baseline source](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/5ffd1cae8f36a037912cd12b402e2fb76afefbf0) · [Candidate source](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/ee83c150eacdd7e73676f160871f5d9d76f457e7)
+
+```bash
+python3 -m pip install -r tests/smoke/m2_requirements.txt
+git worktree add --detach ../room-before 5ffd1cae8f36a037912cd12b402e2fb76afefbf0
+git worktree add --detach ../room-after ee83c150eacdd7e73676f160871f5d9d76f457e7
+for tree in ../room-before ../room-after; do
+  cargo build --locked --release --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" -p nexis-gateway --bin nexis-gateway
+done
+PYTHONPATH="$PWD/sdk/python" taskset -c 10,11 python3 tests/smoke/room_source_benchmark.py \
+  ../room-before/target/release/nexis-gateway ../room-after/target/release/nexis-gateway > room-source.json
+```
+
+The measured executable SHA-256 digests were `e008fd1aa2ba0488920d3c3c7aa30596217d9422e4a1fb3d94772b8e83a57a1f` (baseline) and `ca68993704b9ce0ff552be7dcc741f772615a216948f0cbce4423a53698d058b` (candidate).
+
 ## In-memory room message retries
 
 With 8,000 active keys, an authenticated HTTP replay took 650 µs per request at the median, down from 1,073 µs. Every replay returned the original message ID. The final history matched all 8,000 seeded messages in order.
