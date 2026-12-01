@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 import hashlib
 from ipaddress import ip_network
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,49 @@ SELECT json_build_object(
     'schema_version', (SELECT COALESCE(max(version), 0) FROM _sqlx_migrations WHERE success)
 )
 """
+
+
+def verify_generated_membership_counts(psql) -> int:
+    rooms = ("property-room-a", "property-room-b")
+    members = ("property-member-a", "property-member-b")
+    pairs = tuple(product(rooms, members))
+    statements = [
+        "BEGIN;",
+        "CREATE TEMP TABLE rooms (LIKE public.rooms INCLUDING ALL);",
+        "CREATE TEMP TABLE room_members (LIKE public.room_members INCLUDING ALL);",
+    ]
+    expected = []
+    for owners, invited in product(
+        product((None, members[0]), repeat=len(rooms)), product((False, True), repeat=len(pairs)),
+    ):
+        owner_pairs = {(room, owner) for room, owner in zip(rooms, owners) if owner is not None}
+        invite_pairs = {pair for pair, include in zip(pairs, invited) if include}
+        expected.append({
+            "rooms": len(rooms),
+            "owners": len(owner_pairs),
+            "invitations": len(invite_pairs),
+            "effective_memberships": len(owner_pairs | invite_pairs),
+        })
+
+        statements.append("TRUNCATE pg_temp.rooms, pg_temp.room_members;")
+        # Form SQL literals only from the fixed synthetic identifiers above.
+        room_values = ", ".join(
+            f"('{room}', 'Synthetic', {repr(owner) if owner is not None else 'NULL'})"
+            for room, owner in zip(rooms, owners)
+        )
+        statements.append(f"INSERT INTO pg_temp.rooms (id, name, creator_id) VALUES {room_values};")
+        if invite_pairs:
+            invite_values = ", ".join(f"('{room}', '{member}')" for room, member in sorted(invite_pairs))
+            statements.append(f"INSERT INTO pg_temp.room_members (room_id, member_id) VALUES {invite_values};")
+        statements.append(COUNTS_SQL + ";")
+    statements.append("ROLLBACK;")
+
+    receipts = [json.loads(line) for line in psql("\n".join(statements)) if line.startswith("{")]
+    assert len(receipts) == len(expected), "Generated membership receipt count differs"
+    for case, (receipt, counts) in enumerate(zip(receipts, expected), start=1):
+        actual = {field: receipt[field] for field in counts}
+        assert actual == counts, f"Membership receipt case {case}: expected {counts}, got {actual}"
+    return len(expected)
 
 
 def docker_diagnostic(stderr: bytes) -> str:
@@ -458,6 +502,10 @@ async def exercise(report, temporary):
         stage = "verify crash and database outage recovery"
         fixture = Fixture(secret)
         await fixture.seed(source, report)
+
+        stage = "verify generated PostgreSQL membership counts"
+        mark(report, "Generated owner and invitation counts match the effective membership model",
+             cases=verify_generated_membership_counts(source.psql))
 
         stage = "capture PostgreSQL snapshot between acknowledged writes"
         archive = temporary / "rooms.dump"

@@ -123,8 +123,9 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #55 | Gateway JWT and routing compatibility, Gemini HTTPS and parsed URLs, and CLI lint. | Gateway test suite, CodeQL workflow, and strict Clippy |
 | `d41773f`, #63, #108, #111, #119, #150 | Dependency, compiler, lockfile, Expo, and gateway image maintenance. | Locked builds, Expo compatibility checks, and dependency or image audits for affected artifacts |
 | #150 | SDK observation preserves event order and cursors. It paces requests and honors `Retry-After` within the observation budget. | Python generated traces and TypeScript fixed timing and cancellation tests in `scripts/m2_smoke.sh` |
-| #150 | Gateway event and tool limits, scoped rate limits, and terminal-failure evidence from the provider. | Fixed budget and rate-policy tests. Provider evidence requires a live-provider run. |
-| #150 | PostgreSQL write locks, recovery SQL, and effective room membership in smoke evidence. | Fixed PostgreSQL storage tests and live M3 room and assistant recovery drills |
+| #150 | Gateway event and tool limits and scoped rate limits. | Fixed budget and rate-policy tests |
+| #150 | The provider smoke receipt retains terminal status, failure classification, usage, latency, and cleanup evidence. | `scripts/m2_smoke.sh` checks generated terminal receipts with synthetic HTTP responses. The opt-in live-provider smoke checks a configured model. |
+| #150 | PostgreSQL write locks and recovery SQL. The smoke receipt counts each room and member pair once across owners and invitations. | Fixed storage tests and M3 recovery drills. `scripts/m3_smoke.sh` compares generated counts in temporary PostgreSQL tables with a set model. |
 | #150 | Qdrant replay preserves finite vector components from legacy and current records. | Vector property `legacy_and_current_dense_vectors_preserve_finite_components` |
 | #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
 | #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
