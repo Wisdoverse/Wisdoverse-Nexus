@@ -37,6 +37,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- In-memory room message writes remove expired retry keys in acceptance order.
+  Active keys keep their original message ID and 60-minute deadline on replay.
 - The Rust workspace moves to 0.2.0. Public UTC timestamps use `nexis_protocol::UtcTimestamp`.
   Calendar clock values use `ClockTime`. Both preserve leap seconds in existing JSON records.
   See the [Rust timestamp migration guide](docs/en/getting-started/development-guide.md#rust-timestamp-migration).
