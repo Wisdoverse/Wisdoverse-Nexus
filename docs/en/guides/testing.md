@@ -17,6 +17,7 @@ request.
 | Browser paths | `apps/web/e2e/tests/**` | Chromium token login and room-list rendering with synthetic HTTP fixtures |
 | Web build | `apps/web` | TypeScript and Vite production build |
 | Architecture checks | `scripts/check_architecture.mjs`, `scripts/check_architecture.test.mjs` | Static FSD import direction/public API checks and gateway domain dependency checks |
+| Solver checks | `tests/models/*.smt2` | Expected invariant and counterexample verdicts for selected models |
 | Deployment profile | `scripts/check_m1_deployment.py` | Render-only Helm/Kubernetes controls, external Secret/image references and rejected unsafe M1 configurations |
 | SDK build | `sdk/typescript` | TypeScript SDK compilation |
 | Docs build | `docs` | VitePress build with strict dead-link checking |
@@ -73,6 +74,26 @@ cargo test -p nexis-protocol
 
 The gateway integration tests build requests against `build_routes()` and use
 test JWT secrets. Keep examples aligned with the current `/v1/*` route contract.
+
+## Invariant Checks
+
+Install Z3 4.15.4. Add its `z3` command to `PATH`. Run these checks from the
+repository root.
+
+```bash
+python3 scripts/check_smt_models.py
+cargo test --locked -p nexis-billing request_log_and_daily_usage_commit_together
+```
+
+The Rust Test job runs both checks. Record each model's ordered verdicts in
+`tests/models/expected.txt`. A verdict of `unsat` rules out a violation under the
+model's assumptions. A verdict of `sat` identifies an expected counterexample.
+The results apply only to the encoded assumptions and properties.
+
+The billing property test uses a temporary SQLite database. It checks the
+request log and daily usage totals after each generated write or database
+rejection. The implementation and its database behavior have separate test
+evidence from the solver models.
 
 ## Node Workspace Commands
 

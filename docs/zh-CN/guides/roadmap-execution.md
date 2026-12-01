@@ -93,6 +93,22 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 - 与受影响运行/数据路径匹配的运维信号、失败处理和演练证据。
 - 实测门槛值和未解决风险。调整目标需记录版本化理由并重新评估，保留之前的失败证据。
 
+## 历史修复的验证范围
+
+截至 `5ffd1ca`，公开历史共有 30 个提交。5 个提交标题和 squash 提交正文中的 25 条记录使用了 Conventional Commit 的 `fix` 类型。
+同一修复可以重复出现。例如，PR #150 的标题提到数据恢复，正文另列了 9 项修复。
+
+| 变更 | 行为 | 可执行证据 |
+| --- | --- | --- |
+| #49、#155 | 成员标识保留每一段，JSON 和文本解析接受同一语法。 | 协议性质测试 `identifiers_preserve_all_segments`、`json_and_text_recognize_the_member_id_grammar` |
+| #150 | 重放新旧 Qdrant 记录时保留向量的有限分量。 | 向量性质测试 `legacy_and_current_dense_vectors_preserve_finite_components` |
+| #150 | 每条已提交请求日志只计入日用量一次。事务失败时，两张表均保持原状。 | SQLite 性质测试 `request_log_and_daily_usage_commit_together` |
+| #154、#156 | 已到期的重试键构成接收顺序的前缀。发现服务先统计全部匹配项，再返回分页结果。 | Rust 扫描参考模型性质测试、重试过期和分页的 Z3 模型 |
+| #157 | 流在第一个终止结果处结束。成功的一批嵌入结果对每个输入位置只写一次。 | Rust 流和嵌入性质测试、适配器测试、两个 Z3 模型 |
+
+SDK 的轮询使用定时测试。PostgreSQL 恢复使用真实数据库演练。编译器、依赖和镜像更新使用构建及审计检查。
+无 `fix` 标记的修复仍需逐项核对。性质测试和模型命令见[测试指南](../../en/guides/testing.md)。
+
 ## 验收配置 QP-1
 
 QP-1 面向首条支持的单节点评估路径。运行前固定提交、release 构建、feature flag、

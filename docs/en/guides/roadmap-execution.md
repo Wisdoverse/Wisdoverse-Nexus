@@ -112,6 +112,23 @@ Before Validated, record:
 - Observed gate values and unresolved risks. Target changes require a versioned
   rationale and fresh evaluation; retain the earlier failure evidence.
 
+## Historical regression coverage
+
+The public history through `5ffd1ca` contains 30 commits. Five subjects and 25 entries in squash commit messages use the Conventional Commit `fix` type.
+These counts include repeated descriptions. For example, the title of PR #150 mentions recovery, and its body lists nine fixes.
+
+| Change | Behavior | Executable evidence |
+| --- | --- | --- |
+| #49, #155 | Member identifiers preserve every segment. JSON and text parsing accept the same grammar. | Protocol properties `identifiers_preserve_all_segments` and `json_and_text_recognize_the_member_id_grammar` |
+| #150 | Qdrant replay preserves finite vector components from legacy and current records. | Vector property `legacy_and_current_dense_vectors_preserve_finite_components` |
+| #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
+| #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
+| #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
+
+Other fixes have different evidence. SDK observation uses timed fixtures. PostgreSQL recovery uses live database drills.
+Compiler, dependency, and image updates use build and audit gates. Unlabelled fixes still require individual review.
+The [testing guide](testing.md) gives the commands for the property tests and models.
+
 ## Qualification Profile QP-1
 
 QP-1 targets the first supported single-node evaluation path. Before running,

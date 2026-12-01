@@ -166,6 +166,8 @@ async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusql
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
     use tempfile::tempdir;
 
     fn make_entry() -> RequestLogEntry {
@@ -220,47 +222,116 @@ mod tests {
         assert!(timestamp.starts_with(&format!("{date}T")));
     }
 
-    #[tokio::test]
-    async fn request_log_and_daily_usage_commit_together() {
-        let dir = tempdir().unwrap();
-        let db = DbPool::open(&dir.path().join("test.db")).unwrap();
-        insert_test_key(&db).await;
-        db.spawn_blocking(|conn| {
-            conn.execute_batch(
-                "CREATE TRIGGER reject_test_usage BEFORE INSERT ON daily_usage
-                 WHEN NEW.prompt_tokens = 0 BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
-            )
-        })
-        .await
-        .unwrap();
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
 
-        let mut committed = 0_i64;
-        for should_commit in [false, true, false, true] {
-            let mut entry = make_entry();
-            if !should_commit {
-                entry.prompt_tokens = 0;
-            }
-            let result = persist_entry(&db, &entry).await;
-            if should_commit {
-                result.unwrap();
-                committed += 1;
-            } else {
-                assert!(
-                    matches!(result, Err(rusqlite::Error::SqliteFailure(_, Some(message))) if message == "test rejection")
-                );
-            }
-            let counts = db
-                .spawn_blocking(|conn| {
-                    conn.query_row(
-                        "SELECT (SELECT COUNT(*) FROM request_logs),
-                                (SELECT COALESCE(SUM(request_count), 0) FROM daily_usage)",
-                        [],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                })
-                .await
-                .unwrap();
-            assert_eq!(counts, (committed, committed));
+        #[test]
+        fn request_log_and_daily_usage_commit_together(
+            operations in prop::collection::vec(
+                (
+                    0..3usize,
+                    any::<u16>(),
+                    any::<u16>(),
+                    prop::sample::select(vec![
+                        RequestStatus::Success,
+                        RequestStatus::Error,
+                        RequestStatus::RateLimited,
+                    ]),
+                    any::<bool>(),
+                ),
+                1..16,
+            ),
+        ) {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let dir = tempdir().unwrap();
+                    let db = DbPool::open(&dir.path().join("test.db")).unwrap();
+                    insert_test_key(&db).await;
+                    db.spawn_blocking(|conn| {
+                        conn.execute_batch(
+                            "CREATE TRIGGER reject_test_usage BEFORE INSERT ON daily_usage
+                             WHEN NEW.prompt_tokens >= 65536
+                             BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
+                        )
+                    })
+                    .await
+                    .unwrap();
+
+                    let models = ["gpt-4o", "gpt-4o-mini", "unpriced-test-model"];
+                    let (model, prompt, completion, status, _) = operations[0];
+                    // Exercise rejection and recovery in every generated case.
+                    let required = [true, false, true, false]
+                        .map(|reject| (model, prompt, completion, status, reject));
+                    let mut committed = BTreeMap::<_, (i64, i64, i64, f64)>::new();
+                    for (model, prompt, completion, status, reject) in required.into_iter().chain(operations) {
+                        let model = models[model];
+                        let mut entry = make_entry();
+                        entry.model = model.to_string();
+                        entry.prompt_tokens = u32::from(prompt) + if reject { 65536 } else { 0 };
+                        entry.completion_tokens = u32::from(completion);
+                        entry.status = status;
+
+                        let result = persist_entry(&db, &entry).await;
+                        if reject {
+                            prop_assert!(
+                                matches!(&result, Err(rusqlite::Error::SqliteFailure(_, Some(message))) if message == "test rejection"),
+                                "expected the daily usage write to fail, got {:?}",
+                                result,
+                            );
+                        } else {
+                            prop_assert!(result.is_ok(), "{:?}", result);
+                            let (count, prompt_total, completion_total, cost) = committed.entry(model).or_default();
+                            *count += 1;
+                            *prompt_total += i64::from(prompt);
+                            *completion_total += i64::from(completion);
+                            *cost += entry.cost_usd();
+                        }
+
+                        let rows = db
+                            .spawn_blocking(|conn| {
+                                let mut statement = conn.prepare(
+                                    "SELECT 'request_logs' AS source, model, COUNT(*), SUM(prompt_tokens),
+                                            SUM(completion_tokens), SUM(cost_usd)
+                                     FROM request_logs GROUP BY model
+                                     UNION ALL
+                                     SELECT 'daily_usage', model, SUM(request_count), SUM(prompt_tokens),
+                                            SUM(completion_tokens), SUM(cost_usd)
+                                     FROM daily_usage GROUP BY model
+                                     ORDER BY source, model",
+                                )?;
+                                let rows = statement.query_map([], |row| {
+                                    Ok((
+                                        row.get::<_, String>(0)?,
+                                        row.get::<_, String>(1)?,
+                                        row.get::<_, i64>(2)?,
+                                        row.get::<_, i64>(3)?,
+                                        row.get::<_, i64>(4)?,
+                                        row.get::<_, f64>(5)?,
+                                    ))
+                                })?;
+                                rows.collect::<Result<Vec<_>, _>>()
+                            })
+                            .await
+                            .unwrap();
+                        prop_assert_eq!(rows.len(), 2 * committed.len(), "persisted rows: {:?}", rows);
+                        let expected = ["daily_usage", "request_logs"].into_iter().flat_map(|source| {
+                            committed.iter().map(move |(&model, &totals)| (source, model, totals))
+                        });
+                        for ((source, model, count, prompt, completion, cost), (expected_source, expected_model, totals))
+                            in rows.into_iter().zip(expected)
+                        {
+                            let (expected_count, expected_prompt, expected_completion, expected_cost) = totals;
+                            prop_assert_eq!(
+                                (source.as_str(), model.as_str(), count, prompt, completion),
+                                (expected_source, expected_model, expected_count, expected_prompt, expected_completion),
+                            );
+                            prop_assert!((cost - expected_cost).abs() < 1e-8, "{} {} cost: {} vs {}", source, model, cost, expected_cost);
+                        }
+                    }
+                    Ok(())
+                })?;
         }
     }
 
