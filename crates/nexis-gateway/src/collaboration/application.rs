@@ -1,6 +1,6 @@
 //! Application use cases for collaboration gateway routes.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use uuid::Uuid;
 
 use super::domain::{
@@ -253,8 +253,8 @@ pub struct CompleteTaskResult {
 #[derive(Debug, Clone)]
 pub struct CreateCalendarEventCommand {
     pub title: String,
-    pub starts_at: DateTime<Utc>,
-    pub ends_at: DateTime<Utc>,
+    pub starts_at: UtcTimestamp,
+    pub ends_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -265,8 +265,8 @@ pub struct CreateCalendarEventResult {
 
 #[derive(Debug, Clone)]
 pub struct ConflictCheckCommand {
-    pub starts_at: DateTime<Utc>,
-    pub ends_at: DateTime<Utc>,
+    pub starts_at: UtcTimestamp,
+    pub ends_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Copy)]

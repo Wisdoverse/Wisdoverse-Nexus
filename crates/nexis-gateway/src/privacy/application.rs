@@ -1,6 +1,6 @@
 //! Application use cases for privacy and GDPR data subject rights.
 
-use chrono::{Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use tracing::info;
 
 use crate::agent_runs::AgentApplication;
@@ -44,7 +44,7 @@ impl PrivacyApplication {
                 .map_err(|_| PrivacyApplicationError::ServiceUnavailable)?,
             None => Vec::new(),
         };
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let messages = export
             .messages
             .into_iter()
@@ -103,7 +103,7 @@ impl PrivacyApplication {
     ) -> Result<DeletionReceipt, PrivacyApplicationError> {
         info!("Processing GDPR deletion for member: {}", command.member_id);
 
-        let deleted_at = Utc::now();
+        let deleted_at = OffsetDateTime::now_utc();
         let deletion = self
             .rooms
             .delete_member_data(&command.member_id)

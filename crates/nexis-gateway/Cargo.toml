@@ -54,7 +54,7 @@ anyhow = { workspace = true }
 
 # Utilities
 uuid = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 bytes = { workspace = true }
 
 # Database

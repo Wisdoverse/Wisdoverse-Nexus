@@ -1,7 +1,7 @@
 //! Privacy domain types for data subject rights.
 
 use crate::agent_runs::domain::RunSubjectRecord;
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 /// Data export assembled for a member.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub struct DataExport {
     pub messages: Vec<MessageExport>,
     pub rooms: Vec<RoomExport>,
     pub agent_runs: Vec<RunSubjectRecord>,
-    pub exported_at: DateTime<Utc>,
+    pub exported_at: OffsetDateTime,
     pub format: String,
 }
 
@@ -18,7 +18,7 @@ pub struct DataExport {
 pub struct MemberExport {
     pub id: String,
     pub email: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,9 +39,9 @@ pub struct RoomExport {
 /// Result of a confirmed privacy deletion request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletionReceipt {
-    pub deleted_at: DateTime<Utc>,
+    pub deleted_at: OffsetDateTime,
     pub deleted_items: DeletedItems,
-    pub retention_until: DateTime<Utc>,
+    pub retention_until: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

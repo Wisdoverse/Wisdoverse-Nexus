@@ -2,7 +2,7 @@
 //!
 //! A tenant represents an organization or account that owns workspaces.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -103,15 +103,15 @@ pub struct Tenant {
     #[serde(default)]
     pub limits: TenantLimits,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     /// Last update timestamp.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
 }
 
 impl Tenant {
     /// Create a new tenant with the given name and slug.
     pub fn new(name: impl Into<String>, slug: impl Into<String>) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             id: Uuid::new_v4(),
             name: name.into(),

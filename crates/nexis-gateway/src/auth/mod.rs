@@ -134,7 +134,7 @@ impl JwtConfig {
         member_type: &str,
         tenant_id: Option<&str>,
     ) -> Result<String, AuthError> {
-        let now = chrono::Utc::now().timestamp() as usize;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
         let claims = Claims {
             sub: member_id.to_string(),
             exp: now + self.expiry_seconds as usize,
@@ -155,7 +155,7 @@ impl JwtConfig {
         member_type: &str,
         _tenant_id: Option<&str>,
     ) -> Result<String, AuthError> {
-        let now = chrono::Utc::now().timestamp() as usize;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
         let claims = Claims {
             sub: member_id.to_string(),
             exp: now + self.expiry_seconds as usize,

@@ -45,7 +45,7 @@ impl MessageBuilder {
             content: self.content,
             metadata: None,
             reply_to: self.reply_to,
-            created_at: chrono::Utc::now(),
+            created_at: crate::UtcTimestamp::now_utc(),
             updated_at: None,
         }
     }

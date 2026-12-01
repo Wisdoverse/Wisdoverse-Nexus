@@ -1,6 +1,6 @@
 //! Core types for vector storage
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -129,15 +129,15 @@ pub struct Document {
     /// Document content
     pub content: String,
     /// Creation timestamp
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     /// Last update timestamp
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
 }
 
 impl Document {
     /// Create a new document
     pub fn new(vector: Vector, content: String, metadata: DocumentMetadata) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             id: Uuid::new_v4(),
             vector,
@@ -150,7 +150,7 @@ impl Document {
 
     /// Create document with explicit ID
     pub fn with_id(id: Uuid, vector: Vector, content: String, metadata: DocumentMetadata) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             id,
             vector,
@@ -164,13 +164,13 @@ impl Document {
     /// Update the document content
     pub fn update_content(&mut self, content: String) {
         self.content = content;
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now_utc();
     }
 
     /// Update the document vector
     pub fn update_vector(&mut self, vector: Vector) {
         self.vector = vector;
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now_utc();
     }
 }
 
@@ -194,19 +194,19 @@ pub struct SearchFilter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeRange {
     /// Start of time range
-    pub start: DateTime<Utc>,
+    pub start: UtcTimestamp,
     /// End of time range (inclusive)
-    pub end: DateTime<Utc>,
+    pub end: UtcTimestamp,
 }
 
 impl TimeRange {
     /// Create a new time range
-    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+    pub fn new(start: UtcTimestamp, end: UtcTimestamp) -> Self {
         Self { start, end }
     }
 
     /// Check if a timestamp is within the range
-    pub fn contains(&self, timestamp: DateTime<Utc>) -> bool {
+    pub fn contains(&self, timestamp: UtcTimestamp) -> bool {
         timestamp >= self.start && timestamp <= self.end
     }
 }
@@ -236,7 +236,7 @@ impl SearchFilter {
     }
 
     /// Filter by time range
-    pub fn with_time_range(mut self, start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+    pub fn with_time_range(mut self, start: UtcTimestamp, end: UtcTimestamp) -> Self {
         self.time_range = Some(TimeRange::new(start, end));
         self
     }

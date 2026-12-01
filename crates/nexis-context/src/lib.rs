@@ -9,7 +9,7 @@
 //! ## Features
 //!
 //! - `token-counting` - Enable accurate token counting using tokenizers
-//! - `ai-summarizer` - Enable AI-powered summarization using nexis-runtime
+//! - `ai-summarizer` - Enable AI-powered summarization through an AI provider
 //! - `metrics` - Enable Prometheus metrics for monitoring
 
 pub mod context;
@@ -20,6 +20,9 @@ pub mod window;
 
 #[cfg(feature = "ai-summarizer")]
 pub mod ai_summarizer;
+
+#[cfg(feature = "ai-summarizer")]
+pub mod summarizer_types;
 
 #[cfg(feature = "ai-summarizer")]
 pub use ai_summarizer::AISummarizer;

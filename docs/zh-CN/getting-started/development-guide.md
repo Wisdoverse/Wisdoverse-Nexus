@@ -44,6 +44,20 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### Rust 0.2 时间类型
+
+Nexus 模型中的 `chrono::DateTime<Utc>` 改为 `nexis_protocol::UtcTimestamp`。
+用 `UtcTimestamp::now_utc()` 取得当前时间，用 `text.parse::<UtcTimestamp>()` 读取历史时间戳。
+日历工作时段使用 `nexis_protocol::timestamp::ClockTime`，报告日期使用 `time::Date`，时长使用 `time::Duration`。
+
+用 `UtcTimestamp::try_from(value)` 将 `time::OffsetDateTime` 转为 UTC。
+数据库适配器需要 POSIX 时间时，可用 `time::OffsetDateTime::try_from(timestamp)` 转换。
+该转换遇到闰秒会返回错误。含闰秒的历史记录应保留原 UTC 时间值。
+
+JSON 时间戳沿用 `Z` 和原有小数精度，计费与向量记录沿用 `+00:00`。
+例如，`2017-01-01T00:59:60.250+01:00` 序列化为 `2016-12-31T23:59:60.250Z`。
+已有 PostgreSQL 时间列保留微秒精度，本次类型迁移无需重写数据库。
+
 ### Web 应用
 
 ```bash

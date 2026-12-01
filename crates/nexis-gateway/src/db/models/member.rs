@@ -2,7 +2,7 @@
 //!
 //! A member belongs to a workspace and can be a human, AI agent, or bot.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -62,7 +62,7 @@ pub struct Member {
     /// Legacy email field (for backward compatibility).
     pub email: Option<String>,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl Member {
@@ -75,7 +75,7 @@ impl Member {
             member_type,
             display_name,
             email: None,
-            created_at: Utc::now(),
+            created_at: UtcTimestamp::now_utc(),
         }
     }
 
@@ -139,7 +139,21 @@ pub mod repository {
     use super::*;
     use crate::db::{DatabasePool, RepositoryError};
     use async_trait::async_trait;
-    use sqlx::Row;
+    use sqlx::{postgres::PgRow, Row};
+
+    use super::super::read_created_at;
+
+    fn model_from_row(row: &PgRow) -> Result<Member, RepositoryError> {
+        Ok(Member {
+            id: row.get("id"),
+            workspace_id: row.get("workspace_id"),
+            external_id: row.get("external_id"),
+            member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
+            display_name: row.get("display_name"),
+            email: row.get("email"),
+            created_at: read_created_at(row)?,
+        })
+    }
 
     /// Persistence operations for workspace members.
     #[async_trait]
@@ -207,15 +221,7 @@ pub mod repository {
             .fetch_one(&self.pool)
             .await?;
 
-            Ok(Member {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                external_id: row.get("external_id"),
-                member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
-                display_name: row.get("display_name"),
-                email: row.get("email"),
-                created_at: row.get("created_at"),
-            })
+            model_from_row(&row)
         }
 
         async fn get(
@@ -235,15 +241,7 @@ pub mod repository {
             .fetch_optional(&self.pool)
             .await?;
 
-            Ok(row.map(|row| Member {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                external_id: row.get("external_id"),
-                member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
-                display_name: row.get("display_name"),
-                email: row.get("email"),
-                created_at: row.get("created_at"),
-            }))
+            row.as_ref().map(model_from_row).transpose()
         }
 
         async fn get_by_external_id(
@@ -263,15 +261,7 @@ pub mod repository {
             .fetch_optional(&self.pool)
             .await?;
 
-            Ok(row.map(|row| Member {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                external_id: row.get("external_id"),
-                member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
-                display_name: row.get("display_name"),
-                email: row.get("email"),
-                created_at: row.get("created_at"),
-            }))
+            row.as_ref().map(model_from_row).transpose()
         }
 
         async fn list(&self, workspace_id: Uuid) -> Result<Vec<Member>, RepositoryError> {
@@ -287,18 +277,7 @@ pub mod repository {
             .fetch_all(&self.pool)
             .await?;
 
-            Ok(rows
-                .into_iter()
-                .map(|row| Member {
-                    id: row.get("id"),
-                    workspace_id: row.get("workspace_id"),
-                    external_id: row.get("external_id"),
-                    member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
-                    display_name: row.get("display_name"),
-                    email: row.get("email"),
-                    created_at: row.get("created_at"),
-                })
-                .collect())
+            rows.iter().map(model_from_row).collect()
         }
 
         async fn update(
@@ -323,15 +302,7 @@ pub mod repository {
             .fetch_optional(&self.pool)
             .await?;
 
-            Ok(row.map(|row| Member {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                external_id: row.get("external_id"),
-                member_type: row.get::<String, _>("type").parse().unwrap_or_default(),
-                display_name: row.get("display_name"),
-                email: row.get("email"),
-                created_at: row.get("created_at"),
-            }))
+            row.as_ref().map(model_from_row).transpose()
         }
 
         async fn delete(&self, workspace_id: Uuid, id: Uuid) -> Result<bool, RepositoryError> {

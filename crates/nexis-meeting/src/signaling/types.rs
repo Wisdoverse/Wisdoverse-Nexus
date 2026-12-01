@@ -1,6 +1,6 @@
 //! Core WebRTC signaling message models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -33,5 +33,5 @@ pub struct SignalMessage {
     pub to_participant_id: Option<ParticipantId>,
     pub signal_type: SignalType,
     pub payload: Value,
-    pub sent_at: DateTime<Utc>,
+    pub sent_at: UtcTimestamp,
 }

@@ -11,8 +11,8 @@ use axum::{
     routing::{delete, get},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tracing::{info, instrument};
 
 use crate::auth::AuthenticatedUser;
@@ -31,7 +31,8 @@ struct DataExportResponse {
     messages: Vec<MessageExportData>,
     rooms: Vec<RoomExportData>,
     agent_runs: Vec<crate::agent_runs::domain::RunSubjectRecord>,
-    exported_at: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    exported_at: OffsetDateTime,
     format: String,
 }
 
@@ -39,7 +40,8 @@ struct DataExportResponse {
 struct MemberExportData {
     id: String,
     email: String,
-    created_at: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    created_at: OffsetDateTime,
 }
 
 #[derive(Serialize, Debug)]
@@ -67,9 +69,11 @@ struct DeletionRequest {
 #[derive(Serialize, Debug)]
 struct DeletionResponse {
     status: String,
-    deleted_at: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    deleted_at: OffsetDateTime,
     deleted_items: DeletedItemsResponse,
-    retention_until: DateTime<Utc>,
+    #[serde(with = "nexis_protocol::timestamp::instant")]
+    retention_until: OffsetDateTime,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -328,6 +332,11 @@ mod tests {
 
         assert_eq!(payload["member"]["id"], "privacy-user");
         assert_eq!(payload["format"], "json");
+        assert!(payload["exported_at"].as_str().unwrap().ends_with('Z'));
+        assert!(payload["member"]["created_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'));
     }
 
     #[tokio::test]

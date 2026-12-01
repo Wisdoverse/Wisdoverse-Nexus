@@ -1,7 +1,7 @@
 //! Task domain models.
 
 use crate::workflow::{DefaultTaskWorkflow, TaskWorkflow, TransitionError, TransitionResult};
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -59,11 +59,11 @@ pub struct Task {
     /// Origin channel that created this task.
     pub source: TaskSource,
     /// Optional due date.
-    pub due_at: Option<DateTime<Utc>>,
+    pub due_at: Option<UtcTimestamp>,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     /// Last mutation timestamp.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: UtcTimestamp,
 }
 
 impl Task {
@@ -115,7 +115,7 @@ impl Task {
         let workflow = DefaultTaskWorkflow;
         let result = workflow.transition(self.status, to)?;
         self.status = to;
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now_utc();
         Ok(result)
     }
 }
@@ -124,11 +124,11 @@ impl Task {
 mod tests {
     use super::{Task, TaskPriority, TaskSource, TaskStatus};
     use crate::workflow::TransitionError;
-    use chrono::Utc;
+    use nexis_protocol::timestamp::UtcTimestamp;
     use uuid::Uuid;
 
     fn make_task(status: TaskStatus) -> Task {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Task {
             id: Uuid::new_v4(),
             tenant_id: Uuid::new_v4(),

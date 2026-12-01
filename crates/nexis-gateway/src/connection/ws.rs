@@ -353,7 +353,7 @@ async fn handle_connection(
         )
         .await;
         let remaining = (claims.exp as i64)
-            .saturating_sub(chrono::Utc::now().timestamp())
+            .saturating_sub(time::OffsetDateTime::now_utc().unix_timestamp())
             .max(0) as u64;
         let expiry = tokio::time::sleep(Duration::from_secs(remaining));
         tokio::pin!(expiry);

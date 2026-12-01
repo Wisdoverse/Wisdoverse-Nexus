@@ -1,6 +1,7 @@
 //! Qdrant vector store implementation
 
 use async_trait::async_trait;
+use nexis_protocol::timestamp::{format_rfc3339, parse_rfc3339, UtcTimestamp};
 use qdrant_client::qdrant::{
     point_id::PointIdOptions, vectors_output::VectorsOptions, Condition, CreateCollectionBuilder,
     DeletePointsBuilder, Distance, GetPointsBuilder, PointId, PointStruct, QueryPointsBuilder,
@@ -144,8 +145,8 @@ impl QdrantVectorStore {
 
         let mut payload = Payload::new();
         payload.insert("content", doc.content.clone());
-        payload.insert("created_at", doc.created_at.to_rfc3339());
-        payload.insert("updated_at", doc.updated_at.to_rfc3339());
+        payload.insert("created_at", format_rfc3339(doc.created_at));
+        payload.insert("updated_at", format_rfc3339(doc.updated_at));
 
         if let Some(room_id) = doc.metadata.room_id {
             payload.insert("room_id", room_id.to_string());
@@ -211,6 +212,23 @@ impl QdrantVectorStore {
             .unwrap_or_default()
     }
 
+    fn read_timestamp(
+        payload: &HashMap<String, qdrant_client::qdrant::Value>,
+        key: &str,
+    ) -> VectorResult<UtcTimestamp> {
+        let Some(value) = payload.get(key) else {
+            return Ok(UtcTimestamp::now_utc());
+        };
+        let Some(qdrant_client::qdrant::value::Kind::StringValue(value)) = &value.kind else {
+            return Err(VectorError::storage(format!(
+                "Qdrant {key} must be a timestamp string"
+            )));
+        };
+        parse_rfc3339(value).map_err(|error| {
+            VectorError::storage(format!("Invalid Qdrant {key} timestamp: {error}"))
+        })
+    }
+
     /// Extract vector data from VectorsOutput
     #[allow(deprecated)]
     fn extract_vector(vectors: &Option<qdrant_client::qdrant::VectorsOutput>) -> Option<Vec<f32>> {
@@ -227,6 +245,10 @@ impl QdrantVectorStore {
 
     /// Convert Qdrant point to document
     fn point_to_doc(&self, point: &RetrievedPoint) -> VectorResult<Document> {
+        let payload = &point.payload;
+        let created_at = Self::read_timestamp(payload, "created_at")?;
+        let updated_at = Self::read_timestamp(payload, "updated_at")?;
+
         let id_str = Self::extract_uuid(&point.id)
             .ok_or_else(|| VectorError::not_found("point without id"))?;
 
@@ -236,30 +258,18 @@ impl QdrantVectorStore {
         let vector = Self::extract_vector(&point.vectors)
             .ok_or_else(|| VectorError::backend("qdrant", "Point without vector"))?;
 
-        let payload: HashMap<String, qdrant_client::qdrant::Value> = point.payload.clone().into();
-
-        let content = Self::get_string_value(&payload, "content").unwrap_or_default();
+        let content = Self::get_string_value(payload, "content").unwrap_or_default();
 
         let room_id =
-            Self::get_string_value(&payload, "room_id").and_then(|s| Uuid::parse_str(&s).ok());
+            Self::get_string_value(payload, "room_id").and_then(|s| Uuid::parse_str(&s).ok());
 
         let user_id =
-            Self::get_string_value(&payload, "user_id").and_then(|s| Uuid::parse_str(&s).ok());
+            Self::get_string_value(payload, "user_id").and_then(|s| Uuid::parse_str(&s).ok());
 
         let message_id =
-            Self::get_string_value(&payload, "message_id").and_then(|s| Uuid::parse_str(&s).ok());
+            Self::get_string_value(payload, "message_id").and_then(|s| Uuid::parse_str(&s).ok());
 
-        let tags = Self::get_list_value(&payload, "tags");
-
-        let created_at = Self::get_string_value(&payload, "created_at")
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(chrono::Utc::now);
-
-        let updated_at = Self::get_string_value(&payload, "updated_at")
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(chrono::Utc::now);
+        let tags = Self::get_list_value(payload, "tags");
 
         let metadata = DocumentMetadata {
             room_id,
@@ -390,6 +400,7 @@ impl VectorStore for QdrantVectorStore {
         for point in response.result {
             match self.point_to_doc(&point) {
                 Ok(doc) => docs.push(doc),
+                Err(error @ VectorError::StorageError { .. }) => return Err(error),
                 Err(e) => {
                     warn!(error = %e, "Failed to convert point to document");
                 }
@@ -471,6 +482,7 @@ impl VectorStore for QdrantVectorStore {
             };
             match self.point_to_doc(&point) {
                 Ok(doc) => search_results.push(SearchResult::new(doc, score)),
+                Err(error @ VectorError::StorageError { .. }) => return Err(error),
                 Err(e) => {
                     warn!(error = %e, "Failed to convert search result");
                 }
@@ -542,8 +554,8 @@ impl QdrantVectorStore {
         }
 
         if let Some(ref time_range) = filter.time_range {
-            let start_ts = time_range.start.timestamp();
-            let end_ts = time_range.end.timestamp();
+            let start_ts = time_range.start.unix_timestamp();
+            let end_ts = time_range.end.unix_timestamp();
 
             conditions.push(Condition::from(FieldCondition {
                 key: "created_at".to_string(),
@@ -580,6 +592,32 @@ impl QdrantVectorStore {
 mod tests {
     use super::*;
 
+    #[test]
+    fn payload_timestamps_keep_legacy_leap_seconds_and_reject_invalid_values() {
+        let mut payload = Payload::new();
+        payload.insert("created_at", "2016-12-31T23:59:60.125+00:00");
+        payload.insert("invalid_timestamp", "2026-13-01T00:00:00Z");
+        payload.insert("updated_at", "2026-01-01T01:00:00.123400+01:00");
+        payload.insert("wrong_type", 77_i64);
+        let payload = payload.into();
+
+        for field in ["invalid_timestamp", "wrong_type"] {
+            assert!(matches!(
+                QdrantVectorStore::read_timestamp(&payload, field),
+                Err(VectorError::StorageError { .. })
+            ));
+        }
+        assert!(QdrantVectorStore::read_timestamp(&payload, "missing").is_ok());
+        assert_eq!(
+            format_rfc3339(QdrantVectorStore::read_timestamp(&payload, "created_at").unwrap()),
+            "2016-12-31T23:59:60.125+00:00"
+        );
+        assert_eq!(
+            format_rfc3339(QdrantVectorStore::read_timestamp(&payload, "updated_at").unwrap()),
+            "2026-01-01T00:00:00.123400+00:00"
+        );
+    }
+
     #[tokio::test]
     async fn test_qdrant_config() {
         let config = QdrantConfig::new("http://localhost:6334", "test_collection", 512);
@@ -588,32 +626,115 @@ mod tests {
         assert_eq!(config.dimension, 512);
     }
 
-    fn qdrant_available() -> bool {
-        std::env::var("NEXIS_QDRANT_URL").is_ok()
-    }
-
     #[tokio::test]
-    async fn test_qdrant_upsert_and_get() {
-        if !qdrant_available() {
-            eprintln!("Skipping Qdrant test: set NEXIS_QDRANT_URL to enable");
-            return;
-        }
-
-        let url = std::env::var("NEXIS_QDRANT_URL").unwrap();
+    #[ignore = "requires a live Qdrant server at NEXIS_QDRANT_URL"]
+    async fn qdrant_round_trips_legacy_leap_seconds_and_reports_invalid_timestamps() {
+        let url = std::env::var("NEXIS_QDRANT_URL").expect("set the Qdrant gRPC URL");
         let collection = format!("test_{}", Uuid::new_v4());
-
         let config = QdrantConfig::new(&url, &collection, 3);
         let store = QdrantVectorStore::new(config).await.unwrap();
 
-        let doc = Document::new(
-            Vector::new(vec![1.0, 0.0, 0.0]),
-            "test content".to_string(),
-            DocumentMetadata::new(),
+        let original_id = Uuid::new_v4();
+        let mut payload = Payload::new();
+        payload.insert("content", "legacy content");
+        payload.insert("created_at", "2017-01-01T05:29:60.125+05:30");
+        payload.insert("updated_at", "2017-01-01T01:00:00.123400+01:00");
+        store
+            .client
+            .upsert_points(
+                UpsertPointsBuilder::new(
+                    &collection,
+                    vec![PointStruct::new(
+                        original_id.to_string(),
+                        vec![1.0, 0.0, 0.0],
+                        payload.clone(),
+                    )],
+                )
+                .wait(true),
+            )
+            .await
+            .unwrap();
+
+        let leap = "2016-12-31T23:59:60.125+00:00";
+        let updated = "2017-01-01T00:00:00.123400+00:00";
+        let check = |document: &Document| {
+            assert_eq!(document.id, original_id);
+            assert_eq!(document.content, "legacy content");
+            assert_eq!(format_rfc3339(document.created_at), leap);
+            assert_eq!(format_rfc3339(document.updated_at), updated);
+        };
+        let mut document = store.get(original_id).await.unwrap();
+        check(&document);
+        let batch = store.get_batch(vec![original_id]).await.unwrap();
+        assert_eq!(batch.len(), 1);
+        check(&batch[0]);
+        let query = || SearchQuery::new(Vector::new(vec![1.0, 0.0, 0.0]));
+        let results = store.search(query()).await.unwrap();
+        assert_eq!(results.len(), 1);
+        check(&results[0].document);
+
+        document.id = Uuid::new_v4();
+        let copy_id = store.upsert(document).await.unwrap();
+        let copy = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let retrieved = store
+                    .client
+                    .get_points(
+                        GetPointsBuilder::new(
+                            &collection,
+                            vec![PointId::from(copy_id.to_string())],
+                        )
+                        .with_payload(true),
+                    )
+                    .await
+                    .unwrap();
+                if let Some(point) = retrieved.result.into_iter().next() {
+                    break point;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("rewritten point should be visible in Qdrant");
+        assert_eq!(
+            QdrantVectorStore::get_string_value(&copy.payload, "created_at").as_deref(),
+            Some(leap)
+        );
+        assert_eq!(
+            QdrantVectorStore::get_string_value(&copy.payload, "updated_at").as_deref(),
+            Some(updated)
         );
 
-        let id = store.upsert(doc.clone()).await.unwrap();
-        let retrieved = store.get(id).await.unwrap();
+        let invalid_id = Uuid::new_v4();
+        payload.insert("created_at", "legacy-record-with-invalid-timestamp");
+        store
+            .client
+            .upsert_points(
+                UpsertPointsBuilder::new(
+                    &collection,
+                    vec![PointStruct::new(
+                        invalid_id.to_string(),
+                        vec![1.0, 0.0, 0.0],
+                        payload,
+                    )],
+                )
+                .wait(true),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.get(invalid_id).await,
+            Err(VectorError::StorageError { .. })
+        ));
+        assert!(matches!(
+            store.get_batch(vec![original_id, invalid_id]).await,
+            Err(VectorError::StorageError { .. })
+        ));
+        assert!(matches!(
+            store.search(query()).await,
+            Err(VectorError::StorageError { .. })
+        ));
 
-        assert_eq!(doc.content, retrieved.content);
+        store.client.delete_collection(&collection).await.unwrap();
     }
 }

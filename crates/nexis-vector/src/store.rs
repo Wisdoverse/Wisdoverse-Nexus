@@ -202,7 +202,8 @@ impl VectorStore for InMemoryVectorStore {
 mod tests {
     use super::*;
     use crate::types::{DocumentMetadata, SearchFilter, Vector};
-    use chrono::{Duration, Utc};
+    use nexis_protocol::timestamp::UtcTimestamp;
+    use time::Duration;
 
     fn create_test_doc(content: &str, vector_data: Vec<f32>) -> Document {
         Document::new(
@@ -318,7 +319,7 @@ mod tests {
     async fn test_search_with_time_range() {
         let store = InMemoryVectorStore::new(3);
 
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         let doc = Document::new(
             Vector::new(vec![1.0, 0.0, 0.0]),
             "timed".to_string(),

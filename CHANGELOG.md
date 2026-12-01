@@ -37,6 +37,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- The Rust workspace moves to 0.2.0. Public UTC timestamps use `nexis_protocol::UtcTimestamp`.
+  Calendar clock values use `ClockTime`. Both preserve leap seconds in existing JSON records.
+  See the [Rust timestamp migration guide](docs/en/getting-started/development-guide.md#rust-timestamp-migration).
 - HTTP metrics now group requests by route template. Update dashboards that select individual room paths.
 - Custom Rust room repositories must distinguish committed messages from replays and propagate storage errors.
   See the [embedded caller migration](docs/en/guides/durable-rooms.md#migrate-an-embedded-rust-caller).

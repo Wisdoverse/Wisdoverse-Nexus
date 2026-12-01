@@ -1,6 +1,6 @@
 //! Meeting participant and media state models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -29,6 +29,6 @@ pub struct Participant {
     pub display_name: String,
     pub role: ParticipantRole,
     pub media: MediaState,
-    pub joined_at: DateTime<Utc>,
-    pub left_at: Option<DateTime<Utc>>,
+    pub joined_at: UtcTimestamp,
+    pub left_at: Option<UtcTimestamp>,
 }

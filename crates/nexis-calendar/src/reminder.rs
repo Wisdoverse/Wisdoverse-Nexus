@@ -1,6 +1,6 @@
 //! Reminder and scheduling rule models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,7 +23,7 @@ pub struct Reminder {
     /// Rule controlling reminder timing and repeats.
     pub rule: ReminderRule,
     /// Next planned trigger timestamp.
-    pub next_trigger_at: DateTime<Utc>,
+    pub next_trigger_at: UtcTimestamp,
     /// Last successful trigger timestamp.
-    pub last_triggered_at: Option<DateTime<Utc>>,
+    pub last_triggered_at: Option<UtcTimestamp>,
 }

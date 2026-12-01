@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthenticatedUser;
@@ -102,8 +102,8 @@ struct CompleteTaskResponse {
 #[derive(Debug, Clone, Deserialize)]
 struct CreateCalendarEventRequest {
     title: String,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    starts_at: UtcTimestamp,
+    ends_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,8 +114,8 @@ struct CreateCalendarEventResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ConflictCheckRequest {
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    starts_at: UtcTimestamp,
+    ends_at: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -511,31 +511,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn calendar_conflict_check_route_returns_ok() {
+    async fn calendar_conflict_check_compares_instants_and_leap_seconds() {
         let token = JwtConfig::test_token("collab-user");
         let app = routes::<()>();
+        let cases = [
+            (
+                "2026-03-04T11:00:00.123456788+02:00",
+                "2026-03-04T09:00:00.123456789Z",
+                StatusCode::OK,
+            ),
+            (
+                "2016-12-31T23:59:59.999999999Z",
+                "2017-01-01T00:59:60+01:00",
+                StatusCode::OK,
+            ),
+            (
+                "2016-12-31T23:59:60Z",
+                "2017-01-01T00:00:00Z",
+                StatusCode::OK,
+            ),
+            (
+                "2016-12-31T23:59:60Z",
+                "2017-01-01T00:59:60+01:00",
+                StatusCode::BAD_REQUEST,
+            ),
+        ];
 
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/collaboration/calendar/conflicts")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .header("x-api-version", "1")
-                    .body(Body::from(
-                        json!({
-                            "starts_at": "2026-03-04T09:00:00Z",
-                            "ends_at": "2026-03-04T10:00:00Z"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        for (starts_at, ends_at, expected_status) in cases {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/collaboration/calendar/conflicts")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("x-api-version", "1")
+                        .body(Body::from(
+                            json!({ "starts_at": starts_at, "ends_at": ends_at }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
 
-        assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.status(),
+                expected_status,
+                "{starts_at} to {ends_at}"
+            );
+        }
     }
 
     #[tokio::test]

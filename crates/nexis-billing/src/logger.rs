@@ -2,6 +2,7 @@
 
 use crate::db::DbPool;
 use crate::pricing::calculate_cost;
+use nexis_protocol::timestamp::{format_rfc3339, UtcTimestamp};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -110,8 +111,9 @@ impl RequestLogger {
 
 async fn persist_entry(db: &DbPool, entry: &RequestLogEntry) -> Result<(), rusqlite::Error> {
     let id = format!("log_{}", Uuid::now_v7());
-    let timestamp = chrono::Utc::now().to_rfc3339();
-    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let now = UtcTimestamp::now_utc();
+    let timestamp = format_rfc3339(now);
+    let date = now.date().to_string();
     let cost = entry.cost_usd();
     let status_str = entry.status.to_string();
     let prompt_snippet = entry.prompt_snippet.clone();
@@ -203,15 +205,19 @@ mod tests {
         let count = wait_for_request_log_count(&db, 1).await;
         assert_eq!(count, 1);
 
-        let cost: f64 = db
+        let (cost, timestamp, date): (f64, String, String) = db
             .spawn_blocking(|conn| {
-                conn.query_row("SELECT cost_usd FROM request_logs", [], |row| {
-                    row.get::<_, f64>(0)
-                })
+                conn.query_row(
+                    "SELECT request_logs.cost_usd, timestamp, date FROM request_logs CROSS JOIN daily_usage",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
             })
             .await
             .unwrap();
         assert!((cost - (100f64 * 2.5 / 1_000_000.0 + 50f64 * 10.0 / 1_000_000.0)).abs() < 0.0001);
+        assert!(timestamp.ends_with("+00:00"));
+        assert!(timestamp.starts_with(&format!("{date}T")));
     }
 
     #[tokio::test]

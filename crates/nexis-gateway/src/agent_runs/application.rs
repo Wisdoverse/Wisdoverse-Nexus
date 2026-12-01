@@ -283,7 +283,7 @@ impl AgentApplication {
     }
 
     async fn authorize(&self, room_id: &str, actor: &RunActor) -> Result<(), RunError> {
-        if chrono::Utc::now().timestamp() >= actor.expires_at {
+        if time::OffsetDateTime::now_utc().unix_timestamp() >= actor.expires_at {
             return Err(RunError::Forbidden);
         }
         self.rooms
@@ -508,7 +508,8 @@ fn queued_run(
 }
 
 pub(super) fn now_millis() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    let now = time::OffsetDateTime::now_utc();
+    now.unix_timestamp() * 1_000 + i64::from(now.millisecond())
 }
 
 pub(super) fn room_error(error: RoomCommandError) -> RunError {
@@ -592,7 +593,7 @@ mod tests {
     fn actor(member: &str) -> RunActor {
         RunActor {
             member_id: member.to_string(),
-            expires_at: chrono::Utc::now().timestamp() + 600,
+            expires_at: time::OffsetDateTime::now_utc().unix_timestamp() + 600,
         }
     }
     fn command() -> InvokeAgent {

@@ -22,7 +22,7 @@ futures = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
+nexis-protocol = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

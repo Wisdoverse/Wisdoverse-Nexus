@@ -1,50 +1,31 @@
 //! Benchmarks for context summarization
 //!
-//! Run with: cargo bench --bench context_summarization
+//! Run with: cargo bench -p nexis-context --features ai-summarizer --bench context_summarization
 
-use std::hint::black_box;
+use std::{error::Error, hint::black_box, sync::Arc};
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use std::sync::Arc;
-
-// We need to conditionally compile based on features
-#[cfg(feature = "ai-summarizer")]
 use async_trait::async_trait;
-#[cfg(feature = "ai-summarizer")]
-use nexis_ai::{AIProvider, GenerateRequest, GenerateResponse, ProviderError};
-#[cfg(feature = "ai-summarizer")]
-use nexis_context::{AISummarizer, ContextSummarizer, Message, SummarizerConfig};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use nexis_context::{
+    summarizer_types::{AiProvider, Message, MessageRole},
+    AISummarizer,
+};
+use nexis_protocol::timestamp::UtcTimestamp;
 
-#[cfg(feature = "ai-summarizer")]
-#[derive(Debug)]
 struct FastMockProvider;
 
-#[cfg(feature = "ai-summarizer")]
 #[async_trait]
-impl AIProvider for FastMockProvider {
-    fn name(&self) -> &'static str {
-        "fast-mock"
-    }
-
-    async fn generate(&self, _req: GenerateRequest) -> Result<GenerateResponse, ProviderError> {
-        // Simulate fast AI response
+impl AiProvider for FastMockProvider {
+    async fn complete(&self, _prompt: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        Ok(GenerateResponse {
-            content: "Summarized content".to_string(),
-            model: Some("mock".to_string()),
-            finish_reason: Some("stop".to_string()),
-        })
+        Ok(r#"{"summary":"Summarized content","key_points":[],"action_items":[]}"#.to_owned())
     }
 
-    async fn generate_stream(
-        &self,
-        _req: GenerateRequest,
-    ) -> Result<nexis_ai::ProviderStream, ProviderError> {
-        unimplemented!()
+    fn provider_name(&self) -> &str {
+        "fast-mock"
     }
 }
 
-#[cfg(feature = "ai-summarizer")]
 fn bench_summarization(c: &mut Criterion) {
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -56,29 +37,35 @@ fn bench_summarization(c: &mut Criterion) {
 
         let messages: Vec<Message> = (0..*count)
             .map(|i| {
-                if i % 2 == 0 {
-                    Message::user(format!(
-                        "User message {} with some content to make it realistic",
-                        i
-                    ))
+                let (role, sender_name) = if i % 2 == 0 {
+                    (MessageRole::User, "User")
                 } else {
-                    Message::assistant(format!(
-                        "Assistant response {} with detailed information",
-                        i
-                    ))
+                    (MessageRole::Assistant, "Assistant")
+                };
+                Message {
+                    id: i.to_string(),
+                    role,
+                    content: format!("{sender_name} message {i} with some detailed information"),
+                    sender_name: sender_name.to_owned(),
+                    timestamp: UtcTimestamp::now_utc(),
+                    metadata: None,
                 }
             })
             .collect();
 
         let provider = Arc::new(FastMockProvider);
-        let summarizer = AISummarizer::new(provider, "mock-model");
+        let summarizer = AISummarizer::with_defaults(provider);
 
         group.bench_with_input(
             BenchmarkId::new("ai_summarize", count),
             &messages,
             |b, messages| {
-                b.to_async(&rt)
-                    .iter(|| async { black_box(summarizer.summarize(messages).await) });
+                b.iter(|| {
+                    black_box(
+                        rt.block_on(summarizer.summarize_messages(messages))
+                            .expect("mocked summarization should succeed"),
+                    )
+                });
             },
         );
     }
@@ -86,21 +73,10 @@ fn bench_summarization(c: &mut Criterion) {
     group.finish();
 }
 
-#[cfg(feature = "ai-summarizer")]
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(10);
     targets = bench_summarization
 }
-
-#[cfg(not(feature = "ai-summarizer"))]
-fn bench_placeholder(c: &mut Criterion) {
-    c.bench_function("placeholder_no_ai_summarizer_feature", |b| {
-        b.iter(|| black_box(1 + 1))
-    });
-}
-
-#[cfg(not(feature = "ai-summarizer"))]
-criterion_group!(benches, bench_placeholder);
 
 criterion_main!(benches);

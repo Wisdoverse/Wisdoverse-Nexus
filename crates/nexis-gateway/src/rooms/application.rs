@@ -344,10 +344,11 @@ impl RoomApplication {
         {
             MessageWrite::Replayed(message) => Ok(message),
             MessageWrite::Committed(message) => {
+                let now = time::OffsetDateTime::now_utc();
                 let _ = self.events.send(RoomMessageEvent {
                     room_id: command.room_id,
                     message: message.clone(),
-                    timestamp: chrono::Utc::now().timestamp_millis(),
+                    timestamp: now.unix_timestamp() * 1_000 + i64::from(now.millisecond()),
                 });
                 Ok(message)
             }

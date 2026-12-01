@@ -90,7 +90,8 @@ async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
             .unwrap();
     }
     sqlx::raw_sql(
-        "INSERT INTO rooms (id, name, creator_id, topic) VALUES ('legacy', 'Legacy', 'owner', 'topic');
+        "INSERT INTO rooms (id, name, creator_id, topic, created_at)
+         VALUES ('legacy', 'Legacy', 'owner', 'topic', TIMESTAMPTZ '2026-03-04 11:00:00.123456+01');
          INSERT INTO room_members (room_id, member_id) VALUES ('legacy', 'member');
          INSERT INTO messages (id, room_id, sender_id, content, reply_to) VALUES
              ('b', 'legacy', 'member', 'second', 'a'), ('a', 'legacy', 'owner', ' first ', NULL);",
@@ -129,6 +130,19 @@ async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
     initialize_schema_with_legacy_plaintext(&fixture.pool, false)
         .await
         .unwrap();
+    let created_at: time::OffsetDateTime =
+        sqlx::query_scalar("SELECT created_at FROM rooms WHERE id = 'legacy'")
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    let expected = time::OffsetDateTime::parse(
+        "2026-03-04T10:00:00.123456Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert_eq!(created_at, expected);
+    assert_eq!(created_at.offset(), time::UtcOffset::UTC);
+
     let rooms = fixture.rooms();
     rooms.authorize("legacy", "member", false).await.unwrap();
     rooms.authorize("legacy", "owner", true).await.unwrap();
@@ -513,7 +527,7 @@ async fn history_excludes_content_committed_after_the_authorized_snapshot() {
     let agent = AgentApplication::new(rooms, None);
     let actor = RunActor {
         member_id: "member".to_string(),
-        expires_at: chrono::Utc::now().timestamp() + 60,
+        expires_at: time::OffsetDateTime::now_utc().unix_timestamp() + 60,
     };
     assert!(matches!(
         agent.read_tool(&room.id, &actor, "room_history", &[]).await,

@@ -21,7 +21,7 @@ async fn fixture() -> Fixture {
 fn actor(member_id: &str) -> RunActor {
     RunActor {
         member_id: member_id.to_string(),
-        expires_at: chrono::Utc::now().timestamp() + 300,
+        expires_at: time::OffsetDateTime::now_utc().unix_timestamp() + 300,
     }
 }
 
@@ -31,7 +31,8 @@ fn admission(
     key: &str,
     sources: Vec<SourceReference>,
 ) -> RunAdmission {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = time::OffsetDateTime::now_utc();
+    let now_ms = now.unix_timestamp() * 1_000 + i64::from(now.millisecond());
     let mut run = AgentRun {
         contract_version: "1.0".to_string(),
         id: format!("run_{}", Uuid::new_v4().simple()),
@@ -50,13 +51,13 @@ fn admission(
         max_output_tokens: 1024,
         max_output_bytes: 1024,
         deadline_ms: 60_000,
-        created_at: now,
+        created_at: now_ms,
         finished_at: None,
         latency_ms: None,
         error_code: None,
         events: Vec::new(),
     };
-    run.event("queued", None, now);
+    run.event("queued", None, now_ms);
     RunAdmission {
         run,
         actor: subject.clone(),

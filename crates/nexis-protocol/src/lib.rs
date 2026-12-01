@@ -5,7 +5,6 @@
 //! - NIP-002: message envelope (`Message`)
 //! - Permission actions and checks used by protocol-level authorization.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -196,9 +195,9 @@ pub struct Message {
     #[serde(rename = "replyTo", skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     #[serde(rename = "createdAt")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<UtcTimestamp>,
 }
 
 pub const PROTOCOL_VERSION: &str = "1.0.0";
@@ -209,7 +208,7 @@ impl Message {
         room_id: String,
         sender: MemberId,
         content: MessageContent,
-        created_at: DateTime<Utc>,
+        created_at: UtcTimestamp,
     ) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -297,7 +296,7 @@ pub struct MessageEnvelope {
     pub content: MessageContent,
     /// Timestamp
     #[serde(rename = "createdAt")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
 }
 
 impl MessageEnvelope {
@@ -308,7 +307,7 @@ impl MessageEnvelope {
             room_id,
             sender,
             content,
-            created_at: Utc::now(),
+            created_at: UtcTimestamp::now_utc(),
         }
     }
 }
@@ -360,6 +359,8 @@ pub mod context;
 pub mod identity;
 pub mod message;
 pub mod permission;
+pub mod timestamp;
+pub use timestamp::UtcTimestamp;
 
 #[cfg(feature = "multi-tenant")]
 pub mod tenant;
@@ -374,10 +375,12 @@ pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
     use serde_json::json;
+    use time::macros::datetime;
 
-    use super::{Action, MemberId, MemberIdError, Message, MessageContent, Permissions};
+    use super::{
+        Action, MemberId, MemberIdError, Message, MessageContent, Permissions, UtcTimestamp,
+    };
 
     #[test]
     fn member_id_parses_valid_values() {
@@ -440,7 +443,7 @@ mod tests {
             },
             metadata: Some(json!({"model": "gpt-4"})),
             reply_to: Some("msg_def456".to_string()),
-            created_at: Utc.with_ymd_and_hms(2026, 2, 14, 12, 0, 0).unwrap(),
+            created_at: UtcTimestamp::try_from(datetime!(2026-02-14 12:00 UTC)).unwrap(),
             updated_at: None,
         };
 
@@ -464,7 +467,7 @@ mod tests {
             MessageContent::Text {
                 text: "hello".to_string(),
             },
-            Utc::now(),
+            UtcTimestamp::now_utc(),
         );
 
         assert!(message.validate().is_err());

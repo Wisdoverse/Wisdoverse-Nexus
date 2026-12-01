@@ -1,6 +1,6 @@
 //! Conversation context types
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ pub struct Message {
     pub id: Uuid,
     pub role: MessageRole,
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     pub token_count: Option<usize>,
 }
 
@@ -28,7 +28,7 @@ impl Message {
             id: Uuid::new_v4(),
             role,
             content,
-            created_at: Utc::now(),
+            created_at: UtcTimestamp::now_utc(),
             token_count: None,
         }
     }
@@ -58,13 +58,13 @@ pub struct ConversationContext {
     pub room_id: Option<Uuid>,
     pub messages: Vec<Message>,
     pub metadata: serde_json::Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 impl ConversationContext {
     pub fn new(room_id: Option<Uuid>) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now_utc();
         Self {
             id: Uuid::new_v4(),
             room_id,
@@ -77,7 +77,7 @@ impl ConversationContext {
 
     pub fn add_message(&mut self, message: Message) {
         self.messages.push(message);
-        self.updated_at = Utc::now();
+        self.updated_at = UtcTimestamp::now_utc();
     }
 
     pub fn total_tokens(&self) -> usize {

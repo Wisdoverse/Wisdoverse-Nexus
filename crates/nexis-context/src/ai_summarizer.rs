@@ -1,9 +1,12 @@
 //! AI-powered summarization implementation
 
 use crate::error::{ContextError, ContextResult};
-use crate::types::*;
+use crate::summarizer_types::{
+    ActionItem, AiProvider, Meeting, MeetingNotes, Message, Priority, Summary,
+};
+use nexis_protocol::timestamp::UtcTimestamp;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::warn;
 
 /// Configuration for AI Summarizer
 #[derive(Debug, Clone)]
@@ -73,7 +76,7 @@ impl AISummarizer {
     pub async fn generate_meeting_notes(&self, meeting: &Meeting) -> ContextResult<MeetingNotes> {
         let duration_minutes = meeting
             .end_time
-            .map(|end| ((end - meeting.start_time).num_minutes() as u32))
+            .map(|end| (end - meeting.start_time).whole_minutes() as u32)
             .unwrap_or(0);
 
         let conversation_text = self.format_messages_for_summary(&meeting.messages);
@@ -131,12 +134,8 @@ Based on the conversation history above, provide a clear and accurate answer to 
         messages
             .iter()
             .map(|m| {
-                format!(
-                    "[{}] {}: {}",
-                    m.timestamp.format("%H:%M"),
-                    m.sender_name,
-                    m.content
-                )
+                let (hour, minute, ..) = m.timestamp.time().as_hms_nano();
+                format!("[{hour:02}:{minute:02}] {}: {}", m.sender_name, m.content)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -146,9 +145,10 @@ Based on the conversation history above, provide a clear and accurate answer to 
         messages
             .iter()
             .map(|m| {
+                let (hour, minute, ..) = m.timestamp.time().as_hms_nano();
                 format!(
-                    "[{}] {}: {}",
-                    m.timestamp.format("%Y-%m-%d %H:%M"),
+                    "[{} {hour:02}:{minute:02}] {}: {}",
+                    m.timestamp.date(),
                     m.sender_name,
                     m.content
                 )
@@ -261,7 +261,7 @@ Output ONLY valid JSON, no markdown formatting."#,
             key_points: parsed.key_points,
             action_items: parsed.action_items,
             participants,
-            generated_at: chrono::Utc::now(),
+            generated_at: UtcTimestamp::now_utc(),
             source_message_ids: source_messages.iter().map(|m| m.id.clone()).collect(),
             original_tokens: 0,
             summary_tokens: 0,
@@ -329,7 +329,7 @@ Output ONLY valid JSON, no markdown formatting."#,
             action_items,
             participants: participants.to_vec(),
             duration_minutes,
-            generated_at: chrono::Utc::now(),
+            generated_at: UtcTimestamp::now_utc(),
             next_meeting: parsed.next_meeting,
         })
     }

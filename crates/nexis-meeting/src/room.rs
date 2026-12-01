@@ -1,6 +1,6 @@
 //! Meeting room domain models.
 
-use chrono::{DateTime, Utc};
+use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ pub struct MeetingRoom {
     pub state: RoomState,
     pub config: RoomConfig,
     pub participants: Vec<Participant>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub created_at: UtcTimestamp,
+    pub started_at: Option<UtcTimestamp>,
+    pub ended_at: Option<UtcTimestamp>,
 }

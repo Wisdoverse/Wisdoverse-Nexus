@@ -36,7 +36,7 @@ pub struct ConnectionLegacy {
     pub id: ConnectionIdLegacy,
     pub member_id: String,
     pub room_id: Option<String>,
-    pub connected_at: chrono::DateTime<chrono::Utc>,
+    pub connected_at: time::OffsetDateTime,
 }
 
 /// Connection manager (legacy - use ShardedConnectionManager for high performance)
@@ -74,7 +74,7 @@ impl ConnectionManager {
             id,
             member_id,
             room_id: None,
-            connected_at: chrono::Utc::now(),
+            connected_at: time::OffsetDateTime::now_utc(),
         };
 
         {
