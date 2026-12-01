@@ -257,7 +257,16 @@ impl AIProvider for GeminiProvider {
                 let Some(candidate) = chunk.candidates.into_iter().next() else {
                     continue;
                 };
-                for part in candidate.content.parts {
+                let parts = match candidate.content.and_then(|content| content.parts) {
+                    Some(parts) => parts,
+                    None if candidate.finish_reason.is_some() => Vec::new(),
+                    None => {
+                        break Err(ProviderError::Decode(
+                            "missing parts in unfinished Gemini candidate".into(),
+                        ));
+                    }
+                };
+                for part in parts {
                     if !part.text.is_empty()
                         && tx
                             .send(Ok(StreamChunk::Delta { text: part.text }))
@@ -308,8 +317,20 @@ struct GeminiGenerationConfig {
 #[derive(Debug, Deserialize)]
 struct GeminiStreamEvent {
     #[serde(default)]
-    candidates: Vec<GeminiCandidate>,
+    candidates: Vec<GeminiStreamCandidate>,
     error: Option<GeminiErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiStreamCandidate {
+    content: Option<GeminiStreamContent>,
+    #[serde(rename = "finishReason")]
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiStreamContent {
+    parts: Option<Vec<GeminiPart>>,
 }
 
 #[derive(Debug, Deserialize)]

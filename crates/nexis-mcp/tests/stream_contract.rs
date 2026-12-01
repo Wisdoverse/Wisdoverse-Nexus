@@ -48,9 +48,7 @@ fn anthropic(base: String) -> Box<dyn AIProvider> {
 }
 
 fn gemini(base: String) -> Box<dyn AIProvider> {
-    let provider: nexis_ai::mcp::GeminiProvider =
-        GeminiProvider::new("test-key").with_base_url(base);
-    Box::new(provider)
+    Box::new(GeminiProvider::new("test-key").with_base_url(base))
 }
 
 #[tokio::test]
@@ -144,6 +142,54 @@ async fn gemini_keeps_all_parts_before_finish_even_in_one_frame() {
         .await,
         expected
     );
+}
+
+#[test]
+fn gemini_public_types_allow_distinct_trait_impls() {
+    trait ConsumerExtension {
+        const ENTRY_POINT: &'static str;
+    }
+
+    impl ConsumerExtension for GeminiProvider {
+        const ENTRY_POINT: &'static str = "mcp";
+    }
+
+    impl ConsumerExtension for nexis_ai::mcp::GeminiProvider {
+        const ENTRY_POINT: &'static str = "ai";
+    }
+
+    assert_eq!(GeminiProvider::ENTRY_POINT, "mcp");
+    assert_eq!(nexis_ai::mcp::GeminiProvider::ENTRY_POINT, "ai");
+}
+
+#[tokio::test]
+async fn gemini_accepts_finish_only_frames_after_text() {
+    let bodies = [
+        concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+            "data: invalid-json\n\n",
+        ),
+        concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{},\"finishReason\":\"STOP\"}]}\n\n",
+        ),
+        concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n",
+        ),
+    ];
+    for body in bodies {
+        assert_eq!(
+            chunks(gemini, body).await,
+            vec![
+                Ok(StreamChunk::Delta {
+                    text: "last".into()
+                }),
+                Ok(StreamChunk::Done),
+            ]
+        );
+    }
 }
 
 #[tokio::test]

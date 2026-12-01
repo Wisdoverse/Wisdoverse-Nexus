@@ -7,11 +7,12 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 mod anthropic;
+mod gemini;
 mod openai;
 mod registry;
 
 pub use anthropic::AnthropicProvider;
-pub use nexis_ai::mcp::GeminiProvider;
+pub use gemini::GeminiProvider;
 pub use openai::OpenAIProvider;
 pub use registry::{create_provider, create_provider_from_env, ProviderKind};
 
@@ -27,9 +28,11 @@ fn stream_client() -> &'static reqwest::Client {
     &CLIENT
 }
 
+type FrameParser = fn(&str, &str) -> Result<(Option<String>, bool), ProviderError>;
+
 fn stream_request(
     request: reqwest::RequestBuilder,
-    parse: fn(&str, &str) -> Result<(Option<String>, bool), ProviderError>,
+    parse: FrameParser,
 ) -> Result<ProviderStream, ProviderError> {
     let mut event_source = request
         .eventsource()

@@ -20,7 +20,9 @@ The Rust OpenAI, Anthropic and Gemini adapters submit one generation request to 
 | `nexis_mcp::AnthropicProvider` | A named `message_stop` event |
 | Gemini in either crate | A candidate with a finish reason, after its text parts |
 
-Each adapter yields text deltas in order. A successful terminal event yields one `Done`. A malformed frame, provider error or premature disconnection yields one error. After either outcome, the stream ends immediately, even when the server keeps its connection open. Both Gemini imports use the same Rust type. The room assistant uses a separate gateway adapter with its own token accounting. [Room assistant contract](../guides/room-agent.md) · [Anthropic event types](https://platform.claude.com/docs/en/build-with-claude/streaming)
+Each adapter yields text deltas in order. A successful terminal event yields one `Done`. A payload decoding error, a reported provider error or a premature disconnection yields one error. After either outcome, the stream ends immediately, even when the server keeps its connection open.
+
+The two public Gemini types share one transport implementation. Downstream crates can still implement a local trait separately for each type. A terminal Gemini candidate can omit its content. The room assistant uses a separate gateway adapter with its own token accounting. [Room assistant contract](../guides/room-agent.md) · [Anthropic event types](https://platform.claude.com/docs/en/build-with-claude/streaming) · [Gemini response fields](https://ai.google.dev/api/generate-content#Candidate)
 
 The stream starts open with zero terminal items. A delta or metadata keeps it open. The first terminal outcome closes it and increments one terminal counter. A closed stream emits nothing. These transitions preserve a total of one terminal item for a closed stream. Z3 also finds a counterexample for appending `Done` after an error. [Executable stream model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/provider_stream_terminal.smt2)
 
