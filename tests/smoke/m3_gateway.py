@@ -112,6 +112,7 @@ def elapsed(start: float) -> float:
 class Compose:
     def __init__(self, project: str, override: Path, env: dict[str, str]):
         self.env = env
+        self.project = project
         self.args = (
             "compose", "--env-file", os.devnull, "-p", project, "--profile", "m3",
             "-f", str(ROOT / "docker-compose.m3.yml"), "-f", str(override),
@@ -148,6 +149,12 @@ class Compose:
 
     def database_counts(self) -> dict[str, int]:
         return json.loads(self.psql(COUNTS_SQL)[0])
+
+    def backup(self, archive: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(ROOT / "scripts/m3_backup.sh"), self.project, str(archive)],
+            cwd=ROOT, env={**self.env, "COMPOSE_ENV_FILES": os.devnull}, capture_output=True, timeout=180,
+        )
 
     def down(self) -> None:
         self.run("down", "--volumes", "--timeout", "5")
@@ -452,48 +459,77 @@ async def exercise(report, temporary):
         fixture = Fixture(secret)
         await fixture.seed(source, report)
 
-        stage = "capture PostgreSQL snapshot"
-        counts = report["source_counts"] = source.database_counts()
+        stage = "capture PostgreSQL snapshot between acknowledged writes"
+        archive = temporary / "rooms.dump"
+        address = source.address()
+        async with httpx.AsyncClient(base_url=f"http://{address}", trust_env=False, timeout=15) as http:
+            credential = fixture.tokens["owner"]
+            probe = await create_room(http, credential, "Recovery point probe")
+            before = await write(http, credential, {"roomId": probe, "text": "Before backup"})
+            last_restored_ack = time.monotonic()
+            before_ack_at = now()
+            fixture.history[probe] = [before]
+
+            starts_at = now()
+            start = time.monotonic()
+            result = source.backup(archive)
+            assert result.returncode == 0, f"Backup exited {result.returncode}. {docker_diagnostic(result.stderr)}"
+            completed_at = now()
+            backup_seconds = elapsed(start)
+            dump = archive.read_bytes()
+            assert dump.startswith(b"PGDMP"), "PostgreSQL did not produce a custom archive"
+            assert archive.stat().st_mode & 0o777 == 0o600, "Archive permissions are broader than expected"
+
+            after = await write(http, credential, {"roomId": probe, "text": "After backup"})
+            after_ack_at = now()
+            assert await fixture.read_history(http, probe) == [before, after], "Source probe history differs"
+
+        counts_at_loss = report["source_counts"] = source.database_counts()
         expected_counts = {
-            "rooms": ROOMS,
-            "messages": ROOMS * MESSAGES_PER_ROOM,
-            "owners": ROOMS,
+            "rooms": ROOMS + 1,
+            "messages": ROOMS * MESSAGES_PER_ROOM + 2,
+            "owners": ROOMS + 1,
             "invitations": 1,
-            "effective_memberships": ROOMS + 1,
+            "effective_memberships": ROOMS + 2,
             "retry_keys": 3,
             "named_retry_keys": 3,
         }
-        assert {field: counts[field] for field in expected_counts} == expected_counts, "Source row counts differ"
-        assert counts["schema_version"] >= 5, "Durable schema migration missing"
-        start = time.monotonic()
-        begins_at = now()
-        dump = source.run("exec", "-T", "postgres", "pg_dump", "--format=custom", "--no-owner",
-                          "--no-privileges", "--username=nexis", "--dbname=nexis")
-        assert dump.startswith(b"PGDMP"), "PostgreSQL did not produce a custom archive"
+        assert {field: counts_at_loss[field] for field in expected_counts} == expected_counts, "Source row counts differ"
+        assert counts_at_loss["schema_version"] >= 5, "Durable schema migration missing"
         report["backup"] = {
-            "consistency_boundary": "One pg_dump transaction after all fixture acknowledgements and client reads.",
-            "started_at": begins_at, "completed_at": now(), "seconds": elapsed(start), "bytes": len(dump),
-            "sha256": hashlib.sha256(dump).hexdigest(),
+            "consistency_boundary": "One PostgreSQL snapshot between the two acknowledged probe writes.",
+            "started_at": starts_at, "completed_at": completed_at, "seconds": backup_seconds,
+            "bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest(),
             "scheduled_rpo": "NOT_RUN",
         }
-        mark(report, "Captured a quiescent PostgreSQL backup after client acknowledgements")
+        mark(report, "Published a PostgreSQL snapshot between acknowledged client writes")
 
-        stage = "remove source and restore to separate storage"
+        stage = "lose source storage and preserve the last successful archive"
         start = time.monotonic()
+        loss_at = now()
+        source.run("stop", "--timeout", "5", "postgres")
+        result = source.backup(archive)
+        assert result.returncode != 0, "Backup unexpectedly succeeded with PostgreSQL stopped"
+        assert archive.read_bytes() == dump, "Failed backup changed the last successful archive"
+        assert not list(temporary.glob("rooms.dump.partial.*")), "Failed backup left a staging file"
+        mark(report, "Failed PostgreSQL backup preserved the last successful archive", exit_status=result.returncode)
         source.down()
         active.remove(source)
         removal_seconds = elapsed(start)
+
+        stage = "restore the last successful archive into empty storage"
         active.append(restore)
         restore.run("up", "-d", "--wait", "--wait-timeout", "90", "postgres")
         assert restore.psql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == ["0"]
         restore.run("exec", "-T", "postgres", "pg_restore", "--no-owner", "--no-privileges",
                     "--single-transaction", "--exit-on-error", "--username=nexis", "--dbname=nexis",
-                    data=dump)
+                    data=archive.read_bytes())
         restored_counts = restore.database_counts()
         report["restore"] = {
             **restored_counts, "target_started_empty": True, "source_removal_seconds": removal_seconds,
         }
-        assert restored_counts == counts, "Restored schema or row counts differ"
+        assert restored_counts == {**counts_at_loss, "messages": counts_at_loss["messages"] - 1}, (
+            "Restored counts differ from the expected snapshot")
         restore.run("up", "-d", "--no-build", "--pull", "never", GATEWAY)
         image_id = restore.docker("inspect", "--format", "{{.Image}}", restore.container(GATEWAY))
         assert image_id.decode().strip() == report["gateway_image_id"]
@@ -506,7 +542,14 @@ async def exercise(report, temporary):
         rto = elapsed(start)
         report["restore"]["storage_loss_to_verified_client_seconds"] = rto
         assert rto <= 1_800, "Restore exceeded the 30-minute QG-06 target"
-        mark(report, "QG-06 restored a snapshot to empty storage and verified all client histories")
+        report["recovery_point"] = {
+            "last_restored_ack_at": before_ack_at, "first_unrestored_ack_at": after_ack_at,
+            "simulated_storage_loss_at": loss_at,
+            "observed_acknowledgement_rpo_seconds": round(start - last_restored_ack, 3),
+            "acknowledged_probe_messages": 2, "restored_probe_messages": 1,
+            "unrestored_acknowledged_messages": counts_at_loss["messages"] - restored_counts["messages"],
+        }
+        mark(report, "Restored the acknowledged snapshot prefix to empty storage and verified client histories")
         stage = "verify source identity"
         assert source_identity() == report["source"], "Source changed while the drill ran"
     except Exception as error:
@@ -535,7 +578,7 @@ async def exercise(report, temporary):
 
 def main() -> int:
     report = {
-        "schema_version": 1, "started_at": now(), "passed": False,
+        "schema_version": 2, "started_at": now(), "passed": False,
         "source": source_identity(), "work_items": ["RD-009", "RD-010", "RD-011"],
         "configuration": {
             "profile": "M3 single instance, single tenant, synthetic plaintext data, agent disabled",

@@ -33,7 +33,8 @@ RD-001–RD-004 implementation is **merged**, with passed automated evidence in
 [PR #110](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/110) and the
 [M1 report](m1-acceptance.md). RD-005–RD-008 have local synthetic evidence and one [real-model smoke result](room-agent.md). Model quality across the evaluation set and reviewer acceptance remain open.
 
-RD-009 implements a [single-writer PostgreSQL profile](durable-rooms.md) for rooms and retained assistant runs. Its drills cover acknowledged effects, interrupted runs and restore into empty storage. They also exercise scoped export and erasure toward RD-010 and RD-011. Multi-tenant isolation, additional indexes, scheduled backup recovery points, capacity and release gates remain open.
+RD-009 implements a [single-writer PostgreSQL profile](durable-rooms.md) for rooms and retained assistant runs. Its drills cover acknowledged effects, interrupted runs and restore into empty storage. They also exercise scoped export and erasure toward RD-010 and RD-011. The [backup command and drill](durable-rooms.md#back-up-and-restore) verify a local recovery point between two acknowledged writes.
+Multi-tenant isolation, additional indexes, deployed backup schedule validation, capacity and release gates remain open.
 
 Human DRI and
 acceptance-reviewer assignments remain unrecorded; responsibility names below

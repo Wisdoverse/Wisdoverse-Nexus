@@ -26,7 +26,8 @@
 
 RD-001–RD-004 **实现已合并**，自动化通过证据见
 [PR #110](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/110)和
-[M1 报告](../../en/guides/m1-acceptance.md)。RD-005–RD-008 有合成测试和一次[本地真实模型验证](../../en/guides/room-agent.md)，完整模型质量与人工验收待完成。RD-009 的[单租户 PostgreSQL 配置](../../en/guides/durable-rooms.md)已实现房间和助手运行恢复。演练覆盖消息与运行确认、运行中断、空库恢复，也覆盖 RD-010 和 RD-011 的部分导出与擦除场景。多租户隔离、其他索引、定时备份恢复点、容量与发布仍待验收。
+[M1 报告](../../en/guides/m1-acceptance.md)。RD-005–RD-008 有合成测试和一次[本地真实模型验证](../../en/guides/room-agent.md)，完整模型质量与人工验收待完成。RD-009 的[单租户 PostgreSQL 配置](../../en/guides/durable-rooms.md)已实现房间和助手运行恢复。演练覆盖消息与运行确认、运行中断、空库恢复，也覆盖 RD-010 和 RD-011 的部分导出与擦除场景。[备份命令和演练](../../en/guides/durable-rooms.md#back-up-and-restore)验证两次已确认写入之间的本地恢复点。
+多租户隔离、其他索引、部署环境中的备份调度、容量与发布仍待验收。
 人工 DRI 与验收审阅者的实际指派尚未记录；责任列仅表示建议角色。
 维护者在工作包进入 Ready 前，指定一位以公开身份标识的直接责任人（DRI）和适当的审阅者。
 这些编号是本地规划 ID，不是已有 GitHub issue 编号。每个工作包拆成独立可审阅的小 PR，
@@ -113,6 +114,43 @@ QP-1 面向首条支持的单节点评估路径。运行前固定提交、releas
 QG-04 适用于持久存储仍完好时，进程崩溃前已确认的写入。
 QG-06 适用于存储丢失后，从定时备份恢复；记录备份的一致性边界及实际产物数量。
 一次成功演练或持续运行测试不足以证明更长时间窗口的可用性。
+
+### PostgreSQL 备份恢复点
+
+在 Linux Compose 主机的独立卷上创建私有备份目录。
+在 Compose 主机上使用 Bash、`flock` 和 GNU Coreutils。
+为调度任务提供源部署的 Compose 环境变量。
+传入正在运行的 Compose 项目名和归档路径。
+
+```bash
+bash scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
+```
+
+在运维账号的 crontab 中使用以下条目，每六小时执行一次备份。
+将路径替换为源部署的绝对路径。
+
+```text
+0 */6 * * * COMPOSE_ENV_FILES=/etc/nexis/m3.env /opt/nexis/scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
+```
+
+命令先同步暂存归档，再原子重命名并同步目录。
+命令返回成功表示两次同步均已完成。
+发布前失败时，保留上次成功的归档。
+
+发布后的目录同步失败会返回非零状态，此时新归档可能已可见。
+发生此错误后检查目标目录。解决存储错误后重试备份。
+断电持久性取决于目标文件系统和设备。
+
+同一个目标目录一次只运行一个备份任务。
+根据命令退出状态和归档的存续时间监控备份。
+
+归档记录 PostgreSQL 在 `pg_dump` 期间取得的一致性快照。
+快照之后提交的表写入只保留在源数据库中。
+通过[房间恢复演练](../../en/guides/durable-rooms.md#reproduce-the-recovery-drill)验证独立空库中的已确认消息前缀。
+恢复点目标（RPO）与恢复时间目标（RTO）是部署目标。
+演练实测最后一条已恢复的探针消息确认至模拟存储丢失的时间。
+演练另行实测模拟存储丢失至客户端验证通过的时间。
+演练使用合成数据和短间隔。部署环境中的调度间隔与归档留存需要单独验收。
 
 ### SLI 与错误预算策略
 
