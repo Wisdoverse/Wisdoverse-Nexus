@@ -121,6 +121,8 @@ and configuration. Report success-response latency and failed/timed-out
 requests together; failures count against QG-03. Overload beyond this profile must fail safely with bounded
 queues and explicit backpressure.
 
+The room retry benchmark measures one authorized sender with up to 10,000 active keys. QP-1 still requires the multi-client workload above. [Room retry measurements](../performance/benchmark-report.md#in-memory-room-message-retries)
+
 | Gate | Proposed target | Required evidence / stage |
 | --- | --- | --- |
 | QG-01: Contract correctness | 100% of mandatory positive/negative scenarios pass | Live-gateway client/SDK report; M1 onward |

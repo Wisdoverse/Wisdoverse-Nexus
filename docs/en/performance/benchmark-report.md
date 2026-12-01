@@ -33,6 +33,45 @@ cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
 
+## In-memory room message retries
+
+With 8,000 active keys, an authenticated HTTP replay took 650 µs per request at the median, down from 1,073 µs. Every replay returned the original message ID. The final history matched all 8,000 seeded messages in order.
+
+| Path | Initial keys | Timed writes | Before (µs/op) | After (µs/op) | Speedup |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Repository | 256 | 50% replay | 74.908 | 2.504 | 29.91× |
+| Repository | 256 | 100% replay | 17.721 | 1.387 | 12.78× |
+| Repository | 8,000 | 50% replay | 510.902 | 2.239 | 228.19× |
+| Repository | 8,000 | 100% replay | 460.156 | 1.099 | 418.63× |
+| Repository | 8,000 | Unkeyed | 0.830 | 0.833 | 0.996× |
+| HTTP | 8,000 | 100% replay | 1072.960 | 649.829 | 1.65× |
+
+Each sample reports elapsed time divided by operations. The table gives the median of six samples per revision and the ratio of those medians. The two revisions alternated first position across six pairs on one shared host. Individual HTTP pairs ranged from 1.12× to 2.14×. [Raw timings](/benchmarks/room-message-retries-2026-12-01.csv) · [Baseline](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/152ee3856f1a385d9417db5f5f8b9f979dc596d7) · [Measured revision](https://github.com/Wisdoverse/Wisdoverse-Nexus/commit/a12b777d92da959cb4d9e547dd66097cc1d48a97)
+
+The repository test times 4,000 sequential writes by one authorized sender in one room, including result and ID checks. The 50% replay workload adds 2,000 keys. Unkeyed writes are the control. Input construction and seeding finish before the timer starts. The HTTP test times 8,000 replays over one loopback HTTP/1.1 connection, including Python JSON decoding and ID checks. It uses memory storage, a synthetic JWT, and a local limit of 20,000 requests per minute.
+
+### Why checking the oldest key works
+
+The writer holds the ledger mutex while recording each first acceptance. Acceptance times stay in ascending order. For times `a ≤ b`, observation time `n` and fixed window `T`, `n − b ≥ T` implies `n − a ≥ T`. Replays preserve acceptance times. Erasure preserves the relative order of surviving keys. Therefore the expired keys form a prefix after every operation. Reclaiming `k` keys takes expected `O(k + 1)` work, and each accepted entry can be removed once.
+
+Z3 4.13.3 verified the implication and a counterexample to renewing a key in place. With a 3,600-second window, accept two keys at seconds 0 and 1. Renewing the first at second 2 would leave it live at second 3,601 while the following key had expired. Run `z3 tests/models/room_retry_expiry.smt2` to check both results. [Executable model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/a12b777d92da959cb4d9e547dd66097cc1d48a97/tests/models/room_retry_expiry.smt2)
+
+### Reproduce the comparison
+
+The host ran Debian 13 and Linux 6.12.118 on an AMD EPYC 7763 with 62.8 GiB RAM. Both binaries used Rust 1.99.0, the repository release profile, and default gateway features. Encryption was disabled. The repository test used CPU 11. The HTTP client and server shared CPUs 10 and 11.
+
+Check out both revisions and set `after` to the absolute candidate checkout. Copy its `crates/nexis-gateway/tests/room_retry_benchmark.rs` to the same path in the baseline checkout. Run these commands in each checkout. Use available CPU numbers on your host and keep them fixed across revisions.
+
+```bash
+bench=$(cargo test --locked --release -p nexis-gateway --test room_retry_benchmark \
+  --no-run --message-format json | jq -r 'select(.target.name=="room_retry_benchmark" and .executable!=null) | .executable')
+env -u NEXIS_ENCRYPTION_KEY taskset -c 11 "$bench" --ignored --exact room_retry_benchmark --nocapture
+cargo build --locked --release -p nexis-gateway --bin nexis-gateway
+taskset -c 10,11 python3 "$after/tests/smoke/room_retry_benchmark.py" "$PWD/target/release/nexis-gateway"
+```
+
+The ledger holds up to 10,000 live keys across all rooms. At 50 distinct keyed commits per second, it fills in 200 seconds. The multi-client QP-1 workload and PostgreSQL performance require separate measurements. [Roadmap acceptance profile](../guides/roadmap-execution.md)
+
 ## Reporting Results
 
 When publishing benchmark numbers, include:
