@@ -126,7 +126,9 @@ pub trait RoomRepository: Send + Sync {
         limit: usize,
     ) -> Result<Vec<StoredMessage>, RoomCommandError> {
         let room = self.get_room_details(room_id, Some(member_id)).await?;
-        select_messages(&room.messages, ids, limit)
+        select_messages(&room.messages, ids, limit, |id| {
+            room.messages.iter().find(|message| message.id == id)
+        })
     }
     async fn invite_member(
         &self,
@@ -197,25 +199,20 @@ pub(super) fn validate_message_text(text: &str) -> Result<(), RoomCommandError> 
     Ok(())
 }
 
-pub(super) fn select_messages(
+pub(super) fn select_messages<'a>(
     messages: &[StoredMessage],
     ids: &[String],
     limit: usize,
+    find_by_id: impl Fn(&str) -> Option<&'a StoredMessage>,
 ) -> Result<Vec<StoredMessage>, RoomCommandError> {
     if ids.is_empty() {
         return Ok(messages[messages.len().saturating_sub(limit)..].to_vec());
     }
     ids.iter()
         .map(|id| {
-            messages
-                .iter()
-                .find(|message| &message.id == id)
-                .cloned()
-                .ok_or_else(|| {
-                    RoomCommandError::Validation(
-                        "source message is unavailable in this room".into(),
-                    )
-                })
+            find_by_id(id).cloned().ok_or_else(|| {
+                RoomCommandError::Validation("source message is unavailable in this room".into())
+            })
         })
         .collect()
 }

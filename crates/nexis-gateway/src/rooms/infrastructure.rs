@@ -21,11 +21,33 @@ use super::domain::{Room, StoredMessage};
 #[derive(Clone)]
 pub struct InMemoryRoomRepository {
     rooms: Arc<RwLock<HashMap<String, Room>>>,
-    room_messages: Arc<RwLock<HashMap<String, Vec<StoredMessage>>>>,
+    room_messages: Arc<RwLock<HashMap<String, RoomHistory>>>,
     room_members: Arc<RwLock<HashMap<String, Vec<String>>>>,
     retries: Arc<Mutex<RetryLedger>>,
     write_gate: Arc<Semaphore>,
     encryption: Option<DataEncryption>,
+}
+
+#[derive(Default)]
+struct RoomHistory {
+    messages: Vec<StoredMessage>,
+    first_position_by_id: HashMap<String, usize>,
+}
+
+impl RoomHistory {
+    fn push(&mut self, message: StoredMessage) {
+        // Direct repository callers can reuse IDs. Source reads return the first match.
+        self.first_position_by_id
+            .entry(message.id.clone())
+            .or_insert(self.messages.len());
+        self.messages.push(message);
+    }
+
+    fn get(&self, id: &str) -> Option<&StoredMessage> {
+        self.first_position_by_id
+            .get(id)
+            .map(|&position| &self.messages[position])
+    }
 }
 
 const RETRY_TTL: Duration = Duration::from_secs(3600);
@@ -164,11 +186,11 @@ impl RoomRepository for InMemoryRoomRepository {
         }
 
         let mut room_messages = self.room_messages.write().await;
-        let messages = room_messages.entry(room_id.to_string()).or_default();
+        let history = room_messages.entry(room_id.to_string()).or_default();
         if message
             .reply_to
             .as_ref()
-            .is_some_and(|reply_to| !messages.iter().any(|previous| &previous.id == reply_to))
+            .is_some_and(|reply_to| !history.first_position_by_id.contains_key(reply_to))
         {
             return Err(RoomCommandError::invalid_reply());
         }
@@ -179,7 +201,7 @@ impl RoomRepository for InMemoryRoomRepository {
                 stored.text.clone()
             });
         }
-        messages.push(stored);
+        history.push(stored);
         if let Some(identity) = identity {
             retries.insert(
                 identity,
@@ -213,7 +235,7 @@ impl RoomRepository for InMemoryRoomRepository {
             .read()
             .await
             .get(id)
-            .cloned()
+            .map(|history| history.messages.clone())
             .unwrap_or_default();
         drop(snapshot);
 
@@ -233,7 +255,11 @@ impl RoomRepository for InMemoryRoomRepository {
         let snapshot = self.retries.lock().await;
         self.readable_room(room_id, Some(member_id)).await?;
         let stored = self.room_messages.read().await;
-        let messages = select_messages(stored.get(room_id).map_or(&[], Vec::as_slice), ids, limit)?;
+        let history = stored.get(room_id);
+        let ordered: &[StoredMessage] = history.map_or(&[], |history| history.messages.as_slice());
+        let messages = select_messages(ordered, ids, limit, |id| {
+            history.and_then(|history| history.get(id))
+        })?;
         drop(stored);
         drop(snapshot);
         Ok(self.decode_messages(messages))
@@ -316,8 +342,10 @@ impl RoomRepository for InMemoryRoomRepository {
             let room_messages = self.room_messages.read().await;
             room_messages
                 .iter()
-                .flat_map(|(room_id, list)| {
-                    list.iter()
+                .flat_map(|(room_id, history)| {
+                    history
+                        .messages
+                        .iter()
                         .filter(|message| message.sender == member_id)
                         .map(|message| MemberMessageRecord {
                             room_id: room_id.clone(),
@@ -353,8 +381,8 @@ impl RoomRepository for InMemoryRoomRepository {
         let mut message_count = 0i64;
         {
             let mut messages = self.room_messages.write().await;
-            for list in messages.values_mut() {
-                for message in list.iter_mut() {
+            for history in messages.values_mut() {
+                for message in &mut history.messages {
                     if message.sender == member_id {
                         message.text = "[Content removed per GDPR request]".to_string();
                         message.sender = "[deleted]".to_string();
@@ -416,7 +444,7 @@ mod tests {
     use crate::rooms::{CreateRoomCommand, SendMessageCommand};
     use proptest::prelude::*;
 
-    async fn create_test_room(repository: &InMemoryRoomRepository, id: String) {
+    async fn create_room_for_history_test(repository: &InMemoryRoomRepository, id: String) {
         repository
             .create_room(Room {
                 id: id.clone(),
@@ -428,11 +456,82 @@ mod tests {
             })
             .await
             .unwrap();
+        repository.invite_member(id, "reader".into()).await.unwrap();
+    }
+
+    async fn assert_history_matches_scan(
+        repository: &InMemoryRoomRepository,
+        room_id: &str,
+        history: &[StoredMessage],
+        limit: usize,
+    ) {
+        let member = "reader";
+        assert_eq!(
+            repository
+                .get_room_details(room_id, Some(member))
+                .await
+                .unwrap()
+                .messages,
+            history
+        );
+
+        let mut latest = history
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        latest.reverse();
+        assert_eq!(
+            repository
+                .source_messages(room_id, member, &[], limit)
+                .await,
+            Ok(latest)
+        );
+
+        // Use existing IDs to exercise ordered matches even after a short write sequence.
+        let mut ids = history
+            .iter()
+            .rev()
+            .take(3)
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        if let Some(first) = history.first() {
+            ids.push(first.id.clone());
+            ids.push(first.id.clone());
+        }
+        for missing in [false, true] {
+            if missing {
+                ids.push("absent".into());
+            } else if ids.is_empty() {
+                continue;
+            }
+            let expected = ids
+                .iter()
+                .map(|id| {
+                    history
+                        .iter()
+                        .find(|row| &row.id == id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            RoomCommandError::Validation(
+                                "source message is unavailable in this room".into(),
+                            )
+                        })
+                })
+                .collect();
+            assert_eq!(
+                repository
+                    .source_messages(room_id, member, &ids, limit)
+                    .await,
+                expected
+            );
+        }
     }
 
     proptest! {
         #[test]
-        fn retries_match_scan_model(
+        fn retries_and_room_history_match_scan_model(
             operations in prop::collection::vec(
                 (
                     0..10u8,
@@ -441,6 +540,9 @@ mod tests {
                     0..4u8,
                     any::<bool>(),
                     prop::sample::select(vec![0, 1, 1000, 3_599_999, 3_600_000, 3_600_001]),
+                    0..5u8,
+                    prop::option::of(0..5u8),
+                    0..12usize,
                 ),
                 1..512,
             )
@@ -453,13 +555,14 @@ mod tests {
                 .block_on(async {
                     let repository = InMemoryRoomRepository::without_encryption();
                     for room in 0..3 {
-                        create_test_room(&repository, format!("room-{room}")).await;
+                        create_room_for_history_test(&repository, format!("room-{room}")).await;
                     }
                     let mut accepted = HashMap::<_, (StoredMessage, u64)>::new();
+                    let mut histories: [Vec<StoredMessage>; 3] = Default::default();
                     let start = Instant::now();
                     let mut now = 0;
-                    for (step, (operation, room, sender, key, different_text, elapsed)) in
-                        operations.into_iter().enumerate()
+                    for (step, (operation, room, sender, key, different_text, elapsed, id, reply_to, limit))
+                        in operations.into_iter().enumerate()
                     {
                         let room_id = format!("room-{room}");
                         let sender = format!("sender-{sender}");
@@ -472,34 +575,57 @@ mod tests {
                             1 => {
                                 repository.delete_room(&room_id).await.unwrap();
                                 accepted.retain(|(_, room, _), _| room != &room_id);
-                                create_test_room(&repository, room_id).await;
+                                histories[usize::from(room)].clear();
+                                assert_eq!(
+                                    repository.source_messages(&room_id, "reader", &[], limit).await,
+                                    Err(RoomCommandError::RoomNotFound)
+                                );
+                                create_room_for_history_test(&repository, room_id.clone()).await;
                             }
                             2 => {
                                 repository.delete_member_data(&sender).await.unwrap();
                                 accepted.retain(|(member, room, _), _| {
                                     member != &sender && (sender != "sender-0" || room != "room-0")
                                 });
+                                for message in histories.iter_mut().flatten() {
+                                    if message.sender == sender {
+                                        message.text = "[Content removed per GDPR request]".into();
+                                        message.sender = "[deleted]".into();
+                                    }
+                                }
                                 if sender == "sender-0" {
-                                    create_test_room(&repository, "room-0".to_string()).await;
+                                    histories[0].clear();
+                                    assert_eq!(
+                                        repository.source_messages("room-0", "reader", &[], limit).await,
+                                        Err(RoomCommandError::RoomNotFound)
+                                    );
+                                    create_room_for_history_test(&repository, "room-0".into()).await;
                                 }
                             }
                             _ => {
                                 let identity = (sender.clone(), room_id.clone(), key.clone());
                                 let message = StoredMessage {
-                                    id: format!("message-{step}"),
+                                    id: format!("message-{id}"),
                                     sender,
                                     text: if different_text { "different" } else { "original" }
                                         .to_string(),
-                                    reply_to: None,
+                                    reply_to: reply_to.map(|id| format!("message-{id}")),
                                 };
+                                let history = &mut histories[usize::from(room)];
                                 accepted.retain(|_, (_, at)| now - *at < 3_600_000);
                                 let expected = match accepted.get(&identity) {
-                                    Some((prior, _)) if prior.text == message.text => {
+                                    Some((prior, _)) if prior.text == message.text && prior.reply_to == message.reply_to => {
                                         Ok((false, prior.clone()))
                                     }
                                     Some(_) => Err(RoomCommandError::Conflict),
+                                    None if message.reply_to.as_ref().is_some_and(|id| {
+                                        history.iter().all(|previous| &previous.id != id)
+                                    }) => Err(RoomCommandError::Validation(
+                                        "replyTo must reference a message in this room".into(),
+                                    )),
                                     None => {
                                         accepted.insert(identity, (message.clone(), now));
+                                        history.push(message.clone());
                                         Ok((true, message.clone()))
                                     }
                                 };
@@ -512,6 +638,9 @@ mod tests {
                                     });
                                 assert_eq!(actual, expected, "operation {step}");
                             }
+                        }
+                        for (room, history) in histories.iter().enumerate() {
+                            assert_history_matches_scan(&repository, &format!("room-{room}"), history, limit).await;
                         }
                         let ledger = repository.retries.lock().await;
                         assert_eq!(ledger.len(), accepted.len(), "operation {step}");
@@ -526,6 +655,66 @@ mod tests {
                     }
                 });
         }
+    }
+
+    #[tokio::test]
+    async fn source_reads_preserve_validation_and_access_order() {
+        let repository = Arc::new(InMemoryRoomRepository::with_encryption(Some(
+            DataEncryption::new(&[7; 32]),
+        )));
+        let room_id = "room-0";
+        create_room_for_history_test(&repository, room_id.into()).await;
+        let application = RoomApplication::new(repository.clone());
+        let missing = ["absent".into()];
+        assert_eq!(
+            application
+                .agent_source_messages("missing", "outsider", &[String::new()], 1)
+                .await,
+            Err(RoomCommandError::Validation(
+                "invalid source message IDs".into()
+            ))
+        );
+        assert_eq!(
+            application
+                .agent_source_messages("missing", "outsider", &missing, 1)
+                .await,
+            Err(RoomCommandError::RoomNotFound)
+        );
+        assert_eq!(
+            application
+                .agent_source_messages(room_id, "outsider", &missing, 1)
+                .await,
+            Err(RoomCommandError::Forbidden)
+        );
+
+        let message = application
+            .send_authorized_message(
+                SendMessageCommand {
+                    room_id: room_id.into(),
+                    sender: "sender-0".into(),
+                    text: "source text".into(),
+                    reply_to: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let stored = repository.export_member_data("sender-0").await.unwrap();
+        assert_ne!(stored.messages[0].message.text, message.text);
+        let ids = [message.id.clone()];
+        assert_eq!(
+            application
+                .agent_source_messages(room_id, "reader", &ids, 1)
+                .await,
+            Ok(vec![message])
+        );
+        repository.delete_member_data("reader").await.unwrap();
+        assert_eq!(
+            application
+                .agent_source_messages(room_id, "reader", &ids, 1)
+                .await,
+            Err(RoomCommandError::Forbidden)
+        );
     }
 
     #[tokio::test(start_paused = true)]
