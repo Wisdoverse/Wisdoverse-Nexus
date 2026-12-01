@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import subprocess
 import threading
 import time
@@ -23,6 +22,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from nexis import CreateRoomData, NexisClient
 from m1_gateway import token
+from smoke_support import loopback_port
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "artifacts/m2"
@@ -95,12 +95,6 @@ class ProviderFixture(BaseHTTPRequestHandler):
             # Cancellation, deadline and revocation intentionally drop this stream.
             pass
         self.close_connection = True
-
-
-def port() -> int:
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        return reserved.getsockname()[1]
 
 
 def check(name: str, **evidence):
@@ -260,7 +254,7 @@ async def main():
     server = ThreadingHTTPServer(('127.0.0.1', 0), ProviderFixture)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    gateway_port = port()
+    gateway_port = loopback_port()
     base = f'http://127.0.0.1:{gateway_port}'
     env = {**os.environ, 'JWT_SECRET': secret, 'JWT_ISSUER': 'nexis', 'JWT_AUDIENCE': 'nexis', 'NEXIS_ENV': 'development', 'NEXIS_BIND_ADDR': f'127.0.0.1:{gateway_port}', 'NEXIS_HTTPS_REDIRECT_ENABLED': 'false', 'RUST_LOG': 'warn', 'NEXIS_AGENT_ENABLED': 'true', 'OPENAI_API_BASE': f'http://127.0.0.1:{server.server_port}/v1', 'OPENAI_DEFAULT_MODEL': 'synthetic-fixture-v1', 'OPENAI_API_KEY': 'synthetic-provider-key', 'NEXIS_RATE_LIMIT_RPM': '100000', 'NEXIS_SMOKE_URL': base, 'NEXIS_SMOKE_TOKEN': credentials['owner'], 'NEXIS_AGENT_SMOKE': 'true', 'VITE_API_BASE_URL': base + '/v1', 'EXPO_PUBLIC_API_BASE_URL': base + '/v1'}
     for name in ('NEXIS_ENCRYPTION_KEY', 'NEXIS_DATABASE_PATH', 'DATABASE_URL'):

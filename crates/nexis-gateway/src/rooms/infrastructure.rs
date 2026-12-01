@@ -1,11 +1,13 @@
 //! Infrastructure adapters for room and message storage.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::RandomState, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use hashlink::LinkedHashMap;
 use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::time::Instant;
 
 use crate::crypto::DataEncryption;
 
@@ -26,7 +28,9 @@ pub struct InMemoryRoomRepository {
     encryption: Option<DataEncryption>,
 }
 
-type RetryLedger = HashMap<(String, String, String), AcceptedMessage>;
+const RETRY_TTL: Duration = Duration::from_secs(3600);
+
+type RetryLedger = LinkedHashMap<(String, String, String), AcceptedMessage, RandomState>;
 
 struct AcceptedMessage {
     message: StoredMessage,
@@ -35,18 +39,22 @@ struct AcceptedMessage {
 
 impl Default for InMemoryRoomRepository {
     fn default() -> Self {
-        Self {
-            rooms: Arc::new(RwLock::new(HashMap::new())),
-            room_messages: Arc::new(RwLock::new(HashMap::new())),
-            room_members: Arc::new(RwLock::new(HashMap::new())),
-            retries: Arc::new(Mutex::new(HashMap::new())),
-            write_gate: Arc::new(Semaphore::new(2_048)),
-            encryption: DataEncryption::from_env(),
-        }
+        Self::with_encryption(DataEncryption::from_env())
     }
 }
 
 impl InMemoryRoomRepository {
+    fn with_encryption(encryption: Option<DataEncryption>) -> Self {
+        Self {
+            rooms: Arc::new(RwLock::new(HashMap::new())),
+            room_messages: Arc::new(RwLock::new(HashMap::new())),
+            room_members: Arc::new(RwLock::new(HashMap::new())),
+            retries: Arc::new(Mutex::new(RetryLedger::default())),
+            write_gate: Arc::new(Semaphore::new(2_048)),
+            encryption,
+        }
+    }
+
     async fn readable_room(
         &self,
         id: &str,
@@ -75,14 +83,7 @@ impl InMemoryRoomRepository {
 
     #[cfg(test)]
     pub fn without_encryption() -> Self {
-        Self {
-            rooms: Arc::new(RwLock::new(HashMap::new())),
-            room_messages: Arc::new(RwLock::new(HashMap::new())),
-            room_members: Arc::new(RwLock::new(HashMap::new())),
-            retries: Arc::new(Mutex::new(HashMap::new())),
-            write_gate: Arc::new(Semaphore::new(2_048)),
-            encryption: None,
-        }
+        Self::with_encryption(None)
     }
 
     async fn acquire_write(&self) -> Result<tokio::sync::OwnedSemaphorePermit, RoomCommandError> {
@@ -142,8 +143,14 @@ impl RoomRepository for InMemoryRoomRepository {
         }
         let identity = retry_key.map(|key| (message.sender.clone(), room_id.to_string(), key));
         if let Some(identity) = &identity {
-            retries
-                .retain(|_, accepted| accepted.accepted_at.elapsed() < Duration::from_secs(3600));
+            let now = Instant::now();
+            // The fixed TTL and insertion order put every expired acceptance at the front.
+            while retries
+                .front()
+                .is_some_and(|(_, accepted)| now - accepted.accepted_at >= RETRY_TTL)
+            {
+                retries.pop_front();
+            }
             if let Some(previous) = retries.get(identity) {
                 return MessageWrite::replay(previous.message.clone(), &message);
             }
@@ -407,8 +414,121 @@ impl RoomRepository for InMemoryRoomRepository {
 mod tests {
     use super::*;
     use crate::rooms::{CreateRoomCommand, SendMessageCommand};
+    use proptest::prelude::*;
 
-    #[tokio::test]
+    async fn create_test_room(repository: &InMemoryRoomRepository, id: String) {
+        repository
+            .create_room(Room {
+                id: id.clone(),
+                name: id.clone(),
+                creator_id: (id == "room-0").then(|| "sender-0".to_string()),
+                topic: None,
+                #[cfg(feature = "multi-tenant")]
+                tenant_id: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    proptest! {
+        #[test]
+        fn retries_match_scan_model(
+            operations in prop::collection::vec(
+                (
+                    0..10u8,
+                    0..3u8,
+                    0..2u8,
+                    0..4u8,
+                    any::<bool>(),
+                    prop::sample::select(vec![0, 1, 1000, 3_599_999, 3_600_000, 3_600_001]),
+                ),
+                1..512,
+            )
+        ) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let repository = InMemoryRoomRepository::without_encryption();
+                    for room in 0..3 {
+                        create_test_room(&repository, format!("room-{room}")).await;
+                    }
+                    let mut accepted = HashMap::<_, (StoredMessage, u64)>::new();
+                    let start = Instant::now();
+                    let mut now = 0;
+                    for (step, (operation, room, sender, key, different_text, elapsed)) in
+                        operations.into_iter().enumerate()
+                    {
+                        let room_id = format!("room-{room}");
+                        let sender = format!("sender-{sender}");
+                        let key = format!("key-{key}");
+                        match operation {
+                            0 => {
+                                now += elapsed;
+                                tokio::time::advance(Duration::from_millis(elapsed)).await;
+                            }
+                            1 => {
+                                repository.delete_room(&room_id).await.unwrap();
+                                accepted.retain(|(_, room, _), _| room != &room_id);
+                                create_test_room(&repository, room_id).await;
+                            }
+                            2 => {
+                                repository.delete_member_data(&sender).await.unwrap();
+                                accepted.retain(|(member, room, _), _| {
+                                    member != &sender && (sender != "sender-0" || room != "room-0")
+                                });
+                                if sender == "sender-0" {
+                                    create_test_room(&repository, "room-0".to_string()).await;
+                                }
+                            }
+                            _ => {
+                                let identity = (sender.clone(), room_id.clone(), key.clone());
+                                let message = StoredMessage {
+                                    id: format!("message-{step}"),
+                                    sender,
+                                    text: if different_text { "different" } else { "original" }
+                                        .to_string(),
+                                    reply_to: None,
+                                };
+                                accepted.retain(|_, (_, at)| now - *at < 3_600_000);
+                                let expected = match accepted.get(&identity) {
+                                    Some((prior, _)) if prior.text == message.text => {
+                                        Ok((false, prior.clone()))
+                                    }
+                                    Some(_) => Err(RoomCommandError::Conflict),
+                                    None => {
+                                        accepted.insert(identity, (message.clone(), now));
+                                        Ok((true, message.clone()))
+                                    }
+                                };
+                                let actual = repository
+                                    .append_message(&room_id, message, Some(key), false)
+                                    .await
+                                    .map(|write| match write {
+                                        MessageWrite::Committed(message) => (true, message),
+                                        MessageWrite::Replayed(message) => (false, message),
+                                    });
+                                assert_eq!(actual, expected, "operation {step}");
+                            }
+                        }
+                        let ledger = repository.retries.lock().await;
+                        assert_eq!(ledger.len(), accepted.len(), "operation {step}");
+                        let mut previous = start;
+                        for (key, entry) in ledger.iter() {
+                            let (message, elapsed) = &accepted[key];
+                            assert_eq!(&entry.message, message, "operation {step}");
+                            assert_eq!(entry.accepted_at, start + Duration::from_millis(*elapsed));
+                            assert!(entry.accepted_at >= previous, "operation {step}");
+                            previous = entry.accepted_at;
+                        }
+                    }
+                });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retries_recover_expired_capacity() {
         let repository = InMemoryRoomRepository::without_encryption();
         let application = RoomApplication::new(Arc::new(repository.clone()));
@@ -447,12 +567,25 @@ mod tests {
                 .await,
             Err(RoomCommandError::ServiceUnavailable),
         );
-        for accepted in repository.retries.lock().await.values_mut() {
-            accepted.accepted_at = Instant::now() - Duration::from_secs(3601);
-        }
-        assert!(application
-            .send_message_idempotent(command, Some("new-key".to_string()))
+        tokio::time::advance(RETRY_TTL - Duration::from_nanos(1)).await;
+        assert_eq!(
+            application
+                .send_message_idempotent(command.clone(), Some("0".to_string()))
+                .await,
+            Ok(message.clone()),
+        );
+        assert_eq!(
+            application
+                .send_message_idempotent(command.clone(), Some("new-key".to_string()))
+                .await,
+            Err(RoomCommandError::ServiceUnavailable),
+        );
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        let recommitted = application
+            .send_message_idempotent(command, Some("0".to_string()))
             .await
-            .is_ok());
+            .unwrap();
+        assert_ne!(recommitted.id, message.id);
+        assert_eq!(repository.retries.lock().await.len(), 1);
     }
 }

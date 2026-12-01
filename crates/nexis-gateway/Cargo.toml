@@ -56,6 +56,7 @@ anyhow = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
 bytes = { workspace = true }
+hashlink = "0.12.2"
 
 # Database
 sqlx = { workspace = true, optional = true, features = ["macros"] }
@@ -84,7 +85,8 @@ nexis-task = { workspace = true }
 nexis-calendar = { workspace = true }
 
 [dev-dependencies]
-tokio-test = "0.4"
+proptest = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 criterion = { workspace = true }
 reqwest = { workspace = true }
 

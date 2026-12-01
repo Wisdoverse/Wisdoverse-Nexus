@@ -13,7 +13,6 @@ from pathlib import Path
 import secrets
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import threading
@@ -25,6 +24,7 @@ from nexis import CreateRoomData, NexisClient
 
 from m1_gateway import ROOT, token
 from m3_gateway import docker_diagnostic, elapsed, mark, now, request, source_identity
+from smoke_support import loopback_port
 
 REPORT = ROOT / "artifacts/m3-agent/report.json"
 PARTIAL = "Synthetic first fragment"
@@ -48,12 +48,6 @@ class SmokeError(RuntimeError):
     """An error with safe diagnostic text."""
 
 
-def port() -> int:
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        return reserved.getsockname()[1]
-
-
 def digest(path: Path) -> str:
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
@@ -61,7 +55,7 @@ def digest(path: Path) -> str:
 
 class Database:
     def __init__(self):
-        self.port = port()
+        self.port = loopback_port()
         self.password = secrets.token_hex(32)
         self.container = None
 
@@ -225,7 +219,7 @@ class Gateway:
     def __init__(self, binary, cwd, secret, model, database):
         self.binary = binary
         self.cwd = cwd
-        self.port = port()
+        self.port = loopback_port()
         self.process = None
         self.env = {
             name: value for name, value in os.environ.items()
@@ -422,7 +416,7 @@ class Fixture:
                                                              "cancelled", "interrupted")}
         active = database.counts()
         assert active["active"] == 1 and active["runs"] == 4
-        contender = gateway.spawn(port())
+        contender = gateway.spawn(loopback_port())
         try:
             exit_code = await asyncio.to_thread(contender.wait, 15)
             assert exit_code > 0, "A second gateway started against the same agent store"

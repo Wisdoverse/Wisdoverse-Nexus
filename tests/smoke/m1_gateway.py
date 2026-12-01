@@ -1,15 +1,12 @@
 """M1 acceptance against a real isolated gateway, with synthetic identities only."""
 from __future__ import annotations
 import asyncio
-import base64
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
 import platform
 import secrets
-import socket
 import subprocess
 import time
 
@@ -17,20 +14,11 @@ import httpx
 import jsonschema
 import websockets
 from nexis import CreateRoomData, NexisClient, WebSocketConnection
+from smoke_support import loopback_port, token
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "artifacts/m1"
 RESULTS: list[dict] = []
-
-
-def token(secret: str, member: str, **overrides) -> str:
-    def encode(value: bytes) -> str:
-        return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-    claims = {"sub": member, "exp": int(time.time()) + 900, "iat": int(time.time()),
-              "iss": "nexis", "aud": "nexis", "member_type": "human", **overrides}
-    data = ".".join(encode(json.dumps(value, separators=(",", ":")).encode())
-                    for value in [{"alg": "HS256", "typ": "JWT"}, claims])
-    return f"{data}.{encode(hmac.new(secret.encode(), data.encode(), hashlib.sha256).digest())}"
 
 
 def passed(name: str) -> None:
@@ -238,9 +226,7 @@ async def main() -> None:
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     secret = secrets.token_urlsafe(48)
     tokens = {"owner": token(secret, "m1-owner"), "peer": token(secret, "m1-peer"), "expired": token(secret, "m1-owner", exp=int(time.time()) - 1)}
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        port = reserved.getsockname()[1]
+    port = loopback_port()
     base, ws_url = f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}/ws"
     env = {**os.environ, "JWT_SECRET": secret, "JWT_ISSUER": "nexis", "JWT_AUDIENCE": "nexis", "NEXIS_ENV": "development", "NEXIS_BIND_ADDR": f"127.0.0.1:{port}", "NEXIS_DEFAULT_PROVIDER": "mock", "RUST_LOG": "warn", "NEXIS_HTTPS_REDIRECT_ENABLED": "false", "NEXIS_SMOKE_URL": base, "NEXIS_SMOKE_WS_URL": ws_url,
            "NEXIS_SMOKE_TOKEN": tokens["owner"], "NEXIS_SMOKE_PEER_TOKEN": tokens["peer"], "NEXIS_SMOKE_EXPIRED_TOKEN": tokens["expired"], "VITE_API_BASE_URL": base + "/v1", "VITE_WS_URL": ws_url, "EXPO_PUBLIC_API_BASE_URL": base + "/v1"}
