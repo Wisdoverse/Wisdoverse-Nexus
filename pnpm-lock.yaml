@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@wisdoverse/nexus-mobile>@wisdoverse/nexus-room-agent': link:./packages/room-agent
   '@expo/metro-config>postcss': ^8.5.28
   esbuild: ^0.25.12
   minimatch@10.2.5>brace-expansion: ^5.0.6
@@ -32,6 +33,9 @@ importers:
       '@react-navigation/native-stack':
         specifier: ^7.17.6
         version: 7.20.0(@react-navigation/native@7.5.0(react-native@0.83.10(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.0))(react@19.2.0))(react-native-safe-area-context@5.6.2(react-native@0.83.10(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.0))(react@19.2.0))(react-native-screens@4.23.0(react-native@0.83.10(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.0))(react@19.2.0))(react-native@0.83.10(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.0))(react@19.2.0)
+      '@wisdoverse/nexus-room-agent':
+        specifier: link:../../packages/room-agent
+        version: link:../../packages/room-agent
       axios:
         specifier: ^1.20.0
         version: 1.20.0
@@ -81,6 +85,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@wisdoverse/nexus-room-agent':
+        specifier: workspace:*
+        version: link:../../packages/room-agent
       '@wisdoverse/nexus-sdk':
         specifier: workspace:*
         version: link:../../sdk/typescript
@@ -146,6 +153,12 @@ importers:
       vue:
         specifier: ^3.5.34
         version: 3.5.43(typescript@6.0.3)
+
+  packages/room-agent:
+    devDependencies:
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@25.9.8)(jsdom@29.1.1)(vite@8.4.0(@types/node@25.9.8)(esbuild@0.25.12)(jiti@1.21.7)(terser@5.51.2)(yaml@2.9.1))
 
   sdk/typescript:
     dependencies:

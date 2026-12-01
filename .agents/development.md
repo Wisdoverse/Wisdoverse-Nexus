@@ -16,6 +16,7 @@ Run commands from the repository root unless a command specifies another directo
 | --- | --- |
 | Rust services and libraries | `crates/nexis-*` |
 | Web and mobile clients | `apps/web`, `apps/mobile` |
+| Shared client packages | `packages/*` |
 | Client SDKs | `sdk/typescript`, `sdk/python` |
 | Tests | `tests`, crate test modules, colocated client tests |
 | Separate plugin builds | `plugins/*` |
