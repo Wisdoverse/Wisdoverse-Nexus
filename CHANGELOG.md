@@ -137,6 +137,8 @@ versions. Breaking changes must be called out in release notes.
 - Preserve document content when applying or exporting Yrs V1 updates in `nexis-doc`.
   Full snapshots retain pending edits and deletions, and clones have independent state.
 - The context crate's `metrics` feature records truncation when no summarizer is configured.
+- Remove multiple configured AI mentions from the same prompt while preserving the original text between mentions.
+- Register background indexing tasks before dispatch so fast completion clears the pending count.
 - Rust streaming adapters now end after the first completion or error and stop reading when the caller drops the stream.
   Streaming generation requests require the final provider URL. They do not follow redirects or reconnect to repeat the POST.
 - OpenAI embedding responses now validate the number of vectors, their indices and their widths before returning results.

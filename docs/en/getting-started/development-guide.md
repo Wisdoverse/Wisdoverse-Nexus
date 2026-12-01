@@ -65,6 +65,19 @@ JSON timestamps use `Z` and preserve fractional seconds. Billing and vector reco
 For example, `2017-01-01T00:59:60.250+01:00` serializes as `2016-12-31T23:59:60.250Z`.
 Existing PostgreSQL timestamp columns retain microsecond precision. This type migration requires no database rewrite.
 
+#### Gateway regression checks
+
+Legacy chat detects configured mentions such as `@ai` and `@assistant` as case-insensitive whitespace-delimited tokens.
+Prompt extraction removes all matching mentions and preserves the case, punctuation, and internal whitespace of the remaining text.
+The [M2 named room assistant](../guides/room-agent.md) uses explicit agent runs.
+
+The background indexing queue registers a task before dispatch and retries embedding failures within the configured attempt limit.
+Its offline tests check dispatch order, retry counts, terminal results, and pending counts.
+
+```bash
+cargo test --locked -p nexis-gateway --lib -- ai::domain::tests indexing::queue::tests
+```
+
 ### Web app
 
 ```bash
