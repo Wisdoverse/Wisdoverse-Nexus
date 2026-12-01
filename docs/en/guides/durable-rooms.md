@@ -55,7 +55,7 @@ docker compose -p nexis-eval -f docker-compose.m3.yml -f docker-compose.m3-agent
 
 The gateway acquires a PostgreSQL writer lock before serving provider traffic. Use one writer. The run ID, retry record, source references and initial event commit before the client receives 202. A restart preserves terminal results and marks interrupted work `failed` with `AGENT_INTERRUPTED`. Recovery and retry read the stored result. Stop this deployment with the same Compose files and project name followed by `--profile m3 down`.
 
-Terminal run state remains readable for one hour. Room deletion or member erasure removes the corresponding answers, events and retry records. A backup can contain answer text and events as well as room content. If you restore an older snapshot, reconcile subsequent erasures before opening access. [Room assistant API](room-agent.md)
+Terminal run state remains readable for one hour. Room deletion or member erasure removes the corresponding answers, events and retry records. A backup can contain answer text and events as well as room content. If you restore an older snapshot, [reconcile subsequent erasures](#reconcile-confirmed-erasures) before opening access. [Room assistant API](room-agent.md)
 
 ## Migrate an evaluation database
 
@@ -120,6 +120,20 @@ The archive can contain data deleted after that snapshot. [PostgreSQL 16 SQL dum
 
 Configure the schedule, retention, archive encryption and post-restore erasure reconciliation for the deployment.
 
+## Reconcile confirmed erasures
+
+Keep the restored gateway isolated from users and external providers.
+An archive taken before an erasure can restore the affected content and previous room memberships.
+Keep trusted confirmation records outside the database backup's failure domain.
+Include the authenticated subject, confirmation time and scope in each record.
+Protect the records and verify their provenance and coverage against the selected recovery point.
+
+Apply each relevant confirmed erasure through the deployment's authorized recovery procedure.
+Verify retained and erased content, room access, agent events and retry keys before opening access.
+If you cannot verify which erasures apply, keep the restored gateway isolated.
+The drill uses the existing self-erasure endpoint with synthetic identities and a separate local confirmation record.
+Qualify production receipt completeness, integrity and the authorized replay procedure separately.
+
 ## Migrate an embedded Rust caller
 
 The HTTP and WebSocket message shapes stay compatible with M1.
@@ -178,6 +192,12 @@ NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_agent_smoke.sh
 ```
 
 The script builds the locked SQLx gateway and starts PostgreSQL 16 in Docker. After the streaming provider sends partial output, the script kills the gateway process. It restarts the gateway and checks completed, cancelled and interrupted runs, exclusive cursors and scoped retries. It also checks revocation, erasure, a database outage and restoration into a separate empty database. The report records provider dispatch counts, source and binary identities, restore time and cleanup in `artifacts/m3-agent/report.json`.
+
+The drill restores both a post-erasure archive and an older archive in separate empty databases.
+On the older restore, it checks that the synthetic author can see the archived message and derived run.
+It reads a separately stored confirmation and applies the erasure twice.
+The first replay removes the archived run and redacts its source message. The second reports zero affected items.
+The drill checks retained content, access, cursors, retry keys and provider dispatch counts after each replay.
 
 ### Assistant recovery on commit `89e65b5d`
 
