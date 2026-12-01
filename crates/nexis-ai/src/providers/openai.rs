@@ -21,6 +21,7 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini";
 #[derive(Debug)]
 pub struct OpenAIProvider {
     client: Client,
+    stream_client: Client,
     api_key: String,
     base_url: String,
     pub default_model: String,
@@ -51,6 +52,7 @@ impl OpenAIProvider {
 
         Self {
             client,
+            stream_client: super::build_stream_client(false),
             api_key: api_key.into(),
             base_url: base_url.into(),
             default_model: default_model.into(),
@@ -142,7 +144,7 @@ impl AIProvider for OpenAIProvider {
         };
 
         stream_request(
-            super::stream_client(false)
+            self.stream_client
                 .post(self.endpoint("/chat/completions"))
                 .bearer_auth(&self.api_key)
                 .json(&openai_req),

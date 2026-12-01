@@ -7,7 +7,7 @@ pub mod anthropic;
 pub mod openai;
 mod sse;
 
-pub(crate) use sse::stream_client;
+pub(crate) use sse::build_stream_client;
 
 pub use anthropic::AnthropicProvider;
 pub use openai::OpenAIProvider;

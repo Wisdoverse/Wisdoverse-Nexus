@@ -23,6 +23,7 @@ const API_VERSION: &str = "2023-06-01";
 #[derive(Debug)]
 pub struct AnthropicProvider {
     client: Client,
+    stream_client: Client,
     api_key: String,
     base_url: String,
     default_model: String,
@@ -56,6 +57,7 @@ impl AnthropicProvider {
 
         Self {
             client,
+            stream_client: super::build_stream_client(false),
             api_key: api_key.into(),
             base_url: base_url.into(),
             default_model: default_model.into(),
@@ -244,7 +246,7 @@ impl AIProvider for AnthropicProvider {
         };
 
         stream_request(
-            super::stream_client(false)
+            self.stream_client
                 .post(self.endpoint("/messages"))
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", API_VERSION)

@@ -12,6 +12,8 @@ Core goals:
 
 The Rust OpenAI, Anthropic and Gemini adapters submit one generation request to the configured endpoint. Configure its final URL. Streaming requests disable HTTP redirects, automatic HTTP retries and server-sent event reconnection. Dropping the stream releases the response.
 
+Reuse a provider for repeated calls on one Tokio runtime to keep connections warm. For independent runtimes, construct a provider for each. Shutting down one runtime then leaves the other provider’s in-flight response intact.
+
 | Rust adapter | Successful completion |
 | --- | --- |
 | `nexis_ai::OpenAIProvider` | `[DONE]` |

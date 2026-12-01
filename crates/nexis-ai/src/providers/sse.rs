@@ -1,4 +1,4 @@
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
 use futures::{future, stream, Stream, StreamExt};
 use reqwest::{Client, RequestBuilder};
@@ -12,24 +12,14 @@ pub(super) struct StreamError {
     pub(super) message: String,
 }
 
-pub(crate) fn stream_client(https_only: bool) -> &'static Client {
-    fn build(https_only: bool) -> Client {
-        Client::builder()
-            .https_only(https_only)
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .expect("streaming HTTP client should build")
-    }
-
-    static HTTPS: LazyLock<Client> = LazyLock::new(|| build(true));
-    static HTTP_OR_HTTPS: LazyLock<Client> = LazyLock::new(|| build(false));
-    if https_only {
-        &HTTPS
-    } else {
-        &HTTP_OR_HTTPS
-    }
+pub(crate) fn build_stream_client(https_only: bool) -> Client {
+    Client::builder()
+        .https_only(https_only)
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .expect("streaming HTTP client should build")
 }
 
 pub(super) fn stream_request(

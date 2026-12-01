@@ -1,4 +1,4 @@
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
 use futures::StreamExt;
 use nexis_ai::{ProviderError, ProviderStream, StreamChunk};
@@ -16,16 +16,13 @@ pub use gemini::GeminiProvider;
 pub use openai::OpenAIProvider;
 pub use registry::{create_provider, create_provider_from_env, ProviderKind};
 
-fn stream_client() -> &'static reqwest::Client {
-    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .expect("reqwest stream client should build")
-    });
-    &CLIENT
+fn build_stream_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .expect("reqwest stream client should build")
 }
 
 type FrameParser = fn(&str, &str) -> Result<(Option<String>, bool), ProviderError>;

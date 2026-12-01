@@ -341,3 +341,35 @@ async fn gemini_transport_errors_omit_the_key_in_the_request_url() {
     assert!(stream.next().await.is_none());
     server.await.unwrap();
 }
+
+#[test]
+fn streaming_does_not_reuse_connections_from_a_paused_runtime() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST);
+        then.status(200)
+            .header("content-type", "text/event-stream")
+            .body("data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n");
+    });
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let first = runtime();
+    let second = runtime();
+    let generate = || async {
+        let provider = gemini(server.base_url());
+        let stream = provider.generate_stream(request()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), stream.collect::<Vec<_>>())
+            .await
+            .expect("stream completes on the runtime driving this request")
+    };
+    first.block_on(async {
+        assert_eq!(generate().await, vec![Ok(StreamChunk::Done)]);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    });
+    assert_eq!(second.block_on(generate()), vec![Ok(StreamChunk::Done)]);
+    mock.assert_calls(2);
+}

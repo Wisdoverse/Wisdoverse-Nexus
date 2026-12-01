@@ -40,6 +40,7 @@ fn parse_secure_endpoint(url_str: &str) -> Result<reqwest::Url, ProviderError> {
 #[derive(Debug, Clone)]
 pub struct GeminiProvider {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     api_key: String,
     base_url: String,
 }
@@ -48,6 +49,7 @@ impl GeminiProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
             client: Self::build_client(true),
+            stream_client: crate::providers::build_stream_client(true),
             api_key: api_key.into(),
             base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
         }
@@ -63,6 +65,7 @@ impl GeminiProvider {
             || url.starts_with("http://localhost")
             || url.starts_with("http://[::1]");
         self.client = Self::build_client(!allow_loopback_http);
+        self.stream_client = crate::providers::build_stream_client(!allow_loopback_http);
         self.base_url = url;
         self
     }
@@ -209,9 +212,7 @@ impl AIProvider for GeminiProvider {
         let endpoint_str = self.stream_endpoint(&model)?;
         // See `generate`: parse + validate scheme, then pass typed `Url`.
         let endpoint = parse_secure_endpoint(&endpoint_str)?;
-        let request = crate::providers::stream_client(endpoint.scheme() == "https")
-            .post(endpoint)
-            .json(&payload);
+        let request = self.stream_client.post(endpoint).json(&payload);
 
         let mut event_source = request
             .eventsource()

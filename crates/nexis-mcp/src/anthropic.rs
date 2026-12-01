@@ -14,6 +14,7 @@ const DEFAULT_MAX_TOKENS: u32 = 1024;
 #[derive(Debug, Clone)]
 pub struct AnthropicProvider {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     api_key: String,
     base_url: String,
     api_version: String,
@@ -26,6 +27,7 @@ impl AnthropicProvider {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("reqwest client should build"),
+            stream_client: crate::build_stream_client(),
             api_key: api_key.into(),
             base_url: DEFAULT_ANTHROPIC_BASE_URL.to_string(),
             api_version: DEFAULT_ANTHROPIC_VERSION.to_string(),
@@ -126,7 +128,8 @@ impl AIProvider for AnthropicProvider {
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
         let payload = self.payload(req, true);
-        let request = crate::stream_client()
+        let request = self
+            .stream_client
             .post(self.endpoint())
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", &self.api_version)

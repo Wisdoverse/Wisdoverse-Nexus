@@ -12,6 +12,7 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini";
 #[derive(Debug, Clone)]
 pub struct OpenAIProvider {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     api_key: String,
     base_url: String,
 }
@@ -23,6 +24,7 @@ impl OpenAIProvider {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("reqwest client should build"),
+            stream_client: crate::build_stream_client(),
             api_key: api_key.into(),
             base_url: DEFAULT_OPENAI_BASE_URL.to_string(),
         }
@@ -118,7 +120,8 @@ impl AIProvider for OpenAIProvider {
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
         let payload = self.payload(req, true);
-        let request = crate::stream_client()
+        let request = self
+            .stream_client
             .post(self.endpoint())
             .bearer_auth(&self.api_key)
             .json(&payload);
