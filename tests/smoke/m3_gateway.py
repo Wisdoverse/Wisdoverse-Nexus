@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 import hashlib
 from ipaddress import ip_network
@@ -161,11 +161,9 @@ def mark(report: dict, scenario: str, **observations) -> None:
 async def wait_ready(http: httpx.AsyncClient) -> None:
     async with asyncio.timeout(90):
         while True:
-            try:
+            with suppress(httpx.TransportError):
                 if (await http.get("/ready", timeout=3)).status_code == 200:
                     return
-            except httpx.TransportError:
-                pass
             await asyncio.sleep(0.25)
 
 
@@ -340,11 +338,13 @@ class Fixture:
     async def verify_retries(self, http, address):
         async with joined(address, self.tokens["owner"], self.room) as owner:
             async with joined(address, self.tokens["peer"], self.room) as peer:
-                assert await write(http, self.tokens["peer"], self.http_body) == self.http_message
+                replayed = await write(http, self.tokens["peer"], self.http_body)
+                assert replayed == self.http_message
                 await request(http, "POST", "/v1/messages", self.tokens["peer"], status=409,
                               body={**self.http_body, "text": "Different payload"})
                 await owner.send(json.dumps(self.ws_body))
-                assert await frame(owner) == self.ws_ack
+                acknowledgement = await frame(owner)
+                assert acknowledgement == self.ws_ack
                 await asyncio.gather(no_event(owner), no_event(peer))
 
     async def outage(self, source, http, report):

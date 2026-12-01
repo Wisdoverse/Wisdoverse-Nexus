@@ -119,6 +119,7 @@ NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_smoke.sh
 
 The drill creates isolated projects with ephemeral credentials.
 It kills the gateway after HTTP and WebSocket acknowledgements, restarts it, and exercises a separate database outage.
+After restart, it retries both writes and checks the returned identities and absence of duplicate broadcasts.
 It backs up ten rooms containing 10,000 messages and verifies client histories after restoration into empty storage.
 Read `artifacts/m3/report.json` for the tested source, image identities, row counts, fault observations and restore duration.
 The workload measures recovery. QP-1 load, the 24-hour soak, scheduled backup intervals and release verification have separate gates.

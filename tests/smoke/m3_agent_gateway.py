@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -166,7 +166,8 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            # A cancellation or a killed gateway can close the SSE response mid-frame.
+            return
         except (ValueError, KeyError, TypeError, IndexError):
             with model.lock:
                 model.errors += 1
@@ -256,11 +257,9 @@ class Gateway:
                 while True:
                     if self.process.poll() is not None:
                         raise SmokeError(f"Gateway exited {self.process.returncode} before readiness")
-                    try:
+                    with suppress(httpx.TransportError):
                         if (await http.get("/ready", timeout=3)).status_code == 200:
                             return
-                    except httpx.TransportError:
-                        pass
                     await asyncio.sleep(.25)
 
     async def start(self):
