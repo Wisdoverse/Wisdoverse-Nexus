@@ -1,4 +1,4 @@
-import { createAgentApi } from "@wisdoverse/nexus-room-agent";
+import { createAgentApi } from "@wisdoverse/nexus-client-core";
 import { httpClient } from "./httpClient";
 
 export type {
@@ -6,6 +6,6 @@ export type {
   AgentRunEvent,
   InvokeAgentOptions,
   AgentCapabilities,
-} from "@wisdoverse/nexus-room-agent";
+} from "@wisdoverse/nexus-client-core";
 
 export const agentApi = createAgentApi(httpClient);

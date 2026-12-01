@@ -83,10 +83,11 @@ pnpm --filter @wisdoverse/nexus-mobile typecheck
 pnpm --filter @wisdoverse/nexus-mobile test
 ```
 
-### Shared room assistant
+### Shared client core
 
-Edit the shared controller, request adapter and tests in `packages/room-agent`.
-Run the `src/entities/agent-run` tests in both apps after a change.
+Edit the shared room assistant, WebSocket state machine, message types and session access factory in `packages/client-core`.
+Keep the WebSocket URL, network listeners and session access instance in each app.
+Run the Web and mobile tests after a change.
 The mobile npm lockfile supports standalone installation from a repository checkout.
 Run `npm ci` in `apps/mobile` to verify that path.
 Run the following command to verify native bundling from the workspace.

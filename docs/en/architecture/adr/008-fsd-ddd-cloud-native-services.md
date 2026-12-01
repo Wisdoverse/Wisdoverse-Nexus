@@ -21,10 +21,10 @@ in entities, user actions in features, route composition in pages, and reusable
 transport/UI/configuration in shared. Shared code remains independent of app
 and feature stores; authentication dependencies use explicit lower-layer contracts.
 
-Web and mobile consume the room assistant controller and request adapter from
-`packages/room-agent`. The package has no runtime dependencies. Each app keeps
-its entity public API, HTTP client, session integration and UI. The TypeScript
-SDK keeps its own transport and remains independently publishable.
+Web and mobile use `packages/client-core` for the room assistant, WebSocket state machine,
+message types and session access factory. The package has no runtime dependencies.
+Each app owns its WebSocket URL and network listeners. Each app creates its own session access instance.
+Each app keeps its entity public API, HTTP client and UI. The TypeScript SDK keeps its transport and can ship independently.
 
 Backend domain models, aggregates, value objects, and domain errors remain
 independent of Axum, SQL, and external providers. Application services orchestrate
