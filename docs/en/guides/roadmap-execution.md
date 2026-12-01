@@ -138,6 +138,16 @@ The #55 commit subject also reports a gateway suite repair. Review unlabelled re
 Run the applicable build, compatibility, and audit gates for configuration and dependency changes.
 The [testing guide](testing.md) gives the commands for the property tests and models.
 
+The archive at `1e20b2d` contains 176 commits and shares no ancestor with the 30 commits
+reachable from `5ffd1ca`. A search of the archive found 46 candidate titles and 13 more
+candidates in commit bodies. Individual changes can describe several fixes or repeat an earlier
+entry. Repairs without these terms need separate review.
+
+The review for the archived chat mention (`98d2d4c`) and indexing retry (`f3765e2`)
+records generated mention cases and controlled retry outcomes. [PR #170](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/170)
+The manager diff in `ce2c65a` renames the count used for truncation metrics. The prefix
+removal algorithm predates that commit.
+
 ## Qualification Profile QP-1
 
 QP-1 targets the first supported single-node evaluation path. Before running,
