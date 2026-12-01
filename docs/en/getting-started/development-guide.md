@@ -32,6 +32,9 @@ cargo check --workspace
 
 ### Rust workspace
 
+The PostgreSQL gateway exposes SQLx 0.9 pool types. Billing exposes rusqlite 0.41 connection and error types.
+If your Rust application names these types, use the same dependency versions.
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings

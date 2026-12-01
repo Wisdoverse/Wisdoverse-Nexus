@@ -10,19 +10,26 @@ use crate::rooms::{
 
 use super::*;
 
+const SCHEMA_PREFIX: &str = "rooms_test_";
+
 struct Fixture {
     admin: PgPool,
     pool: PgPool,
     options: PgConnectOptions,
-    schema: String,
+    schema_id: Uuid,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let url = std::env::var("NEXIS_TEST_DATABASE_URL").expect("set NEXIS_TEST_DATABASE_URL");
         let admin = init_pool(&url).await.expect("connect to the test database");
-        let schema = format!("rooms_test_{}", Uuid::new_v4().simple());
-        Self::change_schema(&admin, &schema, true).await;
+        let schema_id = Uuid::new_v4();
+        let schema = format!("{SCHEMA_PREFIX}{}", schema_id.simple());
+        // The identifier contains a fixed prefix and hexadecimal digits from a UUID.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .unwrap();
         let options = url
             .parse::<PgConnectOptions>()
             .unwrap()
@@ -35,39 +42,16 @@ impl Fixture {
             admin,
             pool,
             options,
-            schema,
+            schema_id,
         }
     }
 
     async fn clean(self) {
         self.pool.close().await;
-        Self::change_schema(&self.admin, &self.schema, false).await;
-    }
-
-    async fn change_schema(admin: &PgPool, schema: &str, create: bool) {
-        let mut connection = admin.acquire().await.unwrap();
-        sqlx::query(
-            "CREATE OR REPLACE FUNCTION pg_temp.nexis_test_schema(schema_name TEXT, create_it BOOL)
-             RETURNS void LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF schema_name !~ '^rooms_test_[0-9a-f]{32}$' THEN
-                     RAISE EXCEPTION 'invalid test schema name';
-                 END IF;
-                 IF create_it THEN
-                     EXECUTE format('CREATE SCHEMA %I', schema_name);
-                 ELSE
-                     EXECUTE format('DROP SCHEMA %I CASCADE', schema_name);
-                 END IF;
-             END
-             $$",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        sqlx::query("SELECT pg_temp.nexis_test_schema($1, $2)")
-            .bind(schema)
-            .bind(create)
-            .execute(&mut *connection)
+        let schema = format!("{SCHEMA_PREFIX}{}", self.schema_id.simple());
+        // Drop the same fixture schema using its UUID-derived identifier.
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&self.admin)
             .await
             .unwrap();
     }

@@ -32,6 +32,9 @@ cargo check --workspace
 
 ### Rust workspace
 
+网关的 PostgreSQL 连接池使用 SQLx 0.9 的类型。计费接口使用 rusqlite 0.41 的连接和错误类型。
+如果 Rust 应用显式引用这些类型，请同步更新依赖版本。
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings

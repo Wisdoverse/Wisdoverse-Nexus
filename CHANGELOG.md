@@ -40,6 +40,8 @@ versions. Breaking changes must be called out in release notes.
 - HTTP metrics now group requests by route template. Update dashboards that select individual room paths.
 - Custom Rust room repositories must distinguish committed messages from replays and propagate storage errors.
   See the [embedded caller migration](docs/en/guides/durable-rooms.md#migrate-an-embedded-rust-caller).
+- Updated Expo 55, Web tooling and Rust dependencies. Both gateway images require the Bookworm security fix for zlib.
+- Rust applications that name the gateway's PostgreSQL pool or billing's SQLite types must align their SQLx and rusqlite versions. See the [development guide](docs/en/getting-started/development-guide.md#rust-workspace).
 
 - Redesigned the English and Chinese READMEs with badges, component icons, a client diagram, and linked development guides.
   The gateway image now includes curl for the documented Compose health check.
