@@ -838,13 +838,18 @@ mod tests {
         InMemoryFederationClient, RateLimiter, ReplayWindow, TrustManager,
     };
 
+    fn fresh_nonce() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
     #[test]
     fn handshake_keeps_utc_wire_precision_and_floors_epoch_milliseconds() {
         let timestamp = parse_rfc3339("1970-01-01T05:29:59.999999999+05:30").unwrap();
-        let request = HandshakeRequest::new("alpha.example", "beta.example", "nonce", timestamp);
+        let nonce = fresh_nonce();
+        let request = HandshakeRequest::new("alpha.example", "beta.example", &nonce, timestamp);
         assert_eq!(
             request.canonical_payload(),
-            "alpha.example|beta.example|-1|nonce"
+            format!("alpha.example|beta.example|-1|{nonce}")
         );
         assert_eq!(
             serde_json::to_value(request).unwrap()["timestamp"],
@@ -855,10 +860,11 @@ mod tests {
     #[test]
     fn handshake_keeps_the_legacy_leap_second_signature_and_wire_value() {
         let timestamp = parse_rfc3339("2016-12-31T23:59:60.250Z").unwrap();
-        let request = HandshakeRequest::new("alpha.example", "beta.example", "nonce", timestamp);
+        let nonce = fresh_nonce();
+        let request = HandshakeRequest::new("alpha.example", "beta.example", &nonce, timestamp);
         assert_eq!(
             request.canonical_payload(),
-            "alpha.example|beta.example|1483228800250|nonce"
+            format!("alpha.example|beta.example|1483228800250|{nonce}")
         );
         assert_eq!(
             serde_json::to_value(request).unwrap()["timestamp"],
@@ -872,7 +878,7 @@ mod tests {
         let mut req = HandshakeRequest::new(
             "alpha.example",
             "beta.example",
-            "nonce-1",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         req.sign("secret-key");
@@ -887,7 +893,7 @@ mod tests {
         let mut req = HandshakeRequest::new(
             "evil.example",
             "beta.example",
-            "nonce-1",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         req.sign("secret-key");
@@ -901,7 +907,7 @@ mod tests {
         let mut req = HandshakeRequest::new(
             "alpha.example",
             "beta.example",
-            "nonce-1",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         req.sign("wrong-key");
@@ -915,7 +921,7 @@ mod tests {
         let mut req = HandshakeRequest::new(
             "alpha.example",
             "beta.example",
-            "nonce-1",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         req.sign("secret-key");
@@ -1006,7 +1012,7 @@ mod tests {
         let mut old_req = HandshakeRequest::new(
             "alpha.example",
             "beta.example",
-            "nonce-1",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         old_req.sign("secret-v1");
@@ -1021,7 +1027,7 @@ mod tests {
         let mut new_req = HandshakeRequest::new(
             "alpha.example",
             "beta.example",
-            "nonce-2",
+            fresh_nonce(),
             UtcTimestamp::now_utc(),
         );
         new_req.sign("secret-v2");
