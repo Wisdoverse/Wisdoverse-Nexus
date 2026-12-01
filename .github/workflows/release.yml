@@ -15,7 +15,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 defaults:
   run:
@@ -26,11 +25,20 @@ jobs:
     name: Build & Push
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
+
+      - name: Set image name
+        id: image
+        run: printf 'name=%s/%s\n' "$REGISTRY" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
@@ -46,13 +54,14 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
@@ -65,11 +74,22 @@ jobs:
           provenance: true
           sbom: true
 
+      - name: Sign gateway build provenance
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26  # v4.1.0
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
   publish-npm:
     name: Publish TypeScript SDK
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [build-and-push]
+    outputs:
+      spec: ${{ steps.sdk.outputs.spec }}
+      integrity: ${{ steps.sdk.outputs.integrity }}
+      receipt: ${{ steps.receipt.outputs.receipt }}
     permissions:
       contents: read
       id-token: write
@@ -79,53 +99,107 @@ jobs:
       - name: Setup Node and pnpm
         uses: ./.github/actions/setup-node-pnpm
         with:
+          node-version: '24.18.0'
           install: 'true'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Build TypeScript SDK
         run: pnpm --filter @wisdoverse/nexus-sdk build
 
-      - name: Publish TypeScript SDK
-        working-directory: sdk/typescript
-        run: pnpm publish --access public --provenance --no-git-checks
+      - name: Pack SDK and check exact npm version
+        id: sdk
+        run: node scripts/sdk-release.mjs prepare "$RUNNER_TEMP/sdk"
+
+      - name: Publish the packed SDK
+        if: steps.sdk.outputs.publish == 'true'
+        run: npm publish "$SDK_TARBALL" --access public --provenance --ignore-scripts --registry https://registry.npmjs.org
         env:
+          SDK_TARBALL: ${{ steps.sdk.outputs.tarball }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Verify the exact published SDK
+        id: receipt
+        env:
+          SDK_SPEC: ${{ steps.sdk.outputs.spec }}
+          SDK_INTEGRITY: ${{ steps.sdk.outputs.integrity }}
+          EXPECTED_SDK_SOURCE_SHA: ${{ steps.sdk.outputs.publish == 'true' && github.sha || '' }}
+        run: node scripts/sdk-release.mjs verify "$SDK_SPEC" "$SDK_INTEGRITY"
 
   create-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [build-and-push]
+    needs: [build-and-push, publish-npm]
     permissions:
       contents: write
+      packages: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Generate changelog
-        id: changelog
+      - name: Setup Node and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: '24.18.0'
+          install: 'false'
+
+      - name: Install SDK type checker
+        run: pnpm --filter @wisdoverse/nexus-sdk install --frozen-lockfile --ignore-scripts
+
+      - name: Pull and verify the signed image
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          DIGEST: ${{ needs.build-and-push.outputs.digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=${GITHUB_REF#refs/tags/}
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_ref="$IMAGE@$DIGEST"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          docker pull "$image_ref"
+          # Login after the pull so it checks public availability.
+          printf '%s' "$GH_TOKEN" | docker login "$REGISTRY" --username "$GITHUB_ACTOR" --password-stdin
+          gh attestation verify "oci://$image_ref" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --predicate-type https://slsa.dev/provenance/v1 \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+
+      - name: Verify the SDK from a fresh consumer
+        id: sdk
+        env:
+          SDK_SPEC: ${{ needs.publish-npm.outputs.spec }}
+          SDK_INTEGRITY: ${{ needs.publish-npm.outputs.integrity }}
+        run: node scripts/sdk-release.mjs verify "$SDK_SPEC" "$SDK_INTEGRITY"
+
+      - name: Generate release notes
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          DIGEST: ${{ needs.build-and-push.outputs.digest }}
+          SDK_RECEIPT: ${{ steps.sdk.outputs.receipt }}
+          PUBLISHED_SDK_RECEIPT: ${{ needs.publish-npm.outputs.receipt }}
+        run: |
+          test "$SDK_RECEIPT" = "$PUBLISHED_SDK_RECEIPT"
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            LOG=$(git log "$PREV_TAG"..HEAD --pretty=format:"- %s (%h)" --no-merges)
-          else
-            LOG=$(git log --pretty=format:"- %s (%h)" --no-merges -20)
-          fi
-          echo "changelog<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$LOG" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            printf '%s\n\n' "## What's Changed"
+            if [ -n "$PREV_TAG" ]; then
+              git log "$PREV_TAG"..HEAD --pretty=format:"- %s (%h)" --no-merges
+            else
+              git log --pretty=format:"- %s (%h)" --no-merges -20
+            fi
+            printf '\n\n%s\n\n' '## Docker image'
+            printf '%s\ndocker pull %s@%s\n%s\n\n' '```sh' "$IMAGE" "$DIGEST" '```'
+            printf 'Source commit %s in %s via .github/workflows/release.yml.\n\n' "$GITHUB_SHA" "$GITHUB_REPOSITORY"
+            printf '%s\n\n' '## TypeScript SDK'
+            # The backticks in this jq format are Markdown code fences and spans.
+            # shellcheck disable=SC2016
+            jq -r '"```sh\nnpm install \(.spec)\n```\n\nIntegrity `\(.integrity)`.\nSource commit `\(.sourceSha)` in \(.repository) via `\(.workflow)`."' <<< "$SDK_RECEIPT"
+          } > "$RUNNER_TEMP/release-notes.md"
 
       - name: Create release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3
         with:
-          body: |
-            ## What's Changed
-            ${{ steps.changelog.outputs.changelog }}
-
-            ## Docker Image
-            ```
-            docker pull ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ```
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true
