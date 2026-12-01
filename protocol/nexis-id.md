@@ -12,8 +12,12 @@ Wisdoverse Nexus Identity Protocol 定义了人类和 AI 成员的统一身份�
 nexis:{type}:{identifier}
 
 type := "human" | "ai" | "agent" | "system"
-identifier := string (唯一标识符)
+identifier := 非空 UTF-8 字符串
 ```
+
+四种类型名都不含冒号。因此，对任意合法类型 `t` 和非空标识符 `s`，解析 `nexis:{t}:{s}` 时，第二个冒号之后的内容恰好是原始的 `s`。
+用解析出的类型和标识符重新构造 ID，可以逐字节还原原字符串。标识符中的冒号和空白都会保留。
+例如，`nexis:human:team:alice` 的标识符是 `team:alice`。Rust 文本解析和 JSON 解码都要求完整的 Member ID。
 
 ### 示例
 
@@ -119,5 +123,5 @@ type Action = "read" | "write" | "invoke" | "admin";
 
 ## 参考实现
 
-- [nexis-core](../crates/nexis-core/) - Rust 核心库
+- [nexis-protocol](../crates/nexis-protocol/src/lib.rs) - Rust 成员身份和消息类型
 - [nexis-gateway](../crates/nexis-gateway/) - 网关服务

@@ -44,6 +44,13 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### Rust 协议成员 ID
+
+`nexis_protocol::MemberId` 支持 `human`、`ai`、`agent` 和 `system` 四种类型。
+`nexis:human:team:alice` 的标识符是 `team:alice`。文本解析和 JSON 解码都会保留完整的非空标识符，包括空白。
+如果历史协议消息的发送者 ID 无效，请从签发方核实正确的成员 ID 后再解码。
+网关直接使用 JWT 的主体字符串作为成员 ID。
+
 #### Rust 0.2 时间类型
 
 Nexus 模型中的 `chrono::DateTime<Utc>` 改为 `nexis_protocol::UtcTimestamp`。

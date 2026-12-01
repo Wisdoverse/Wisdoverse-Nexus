@@ -125,6 +125,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Rust protocol messages now reject malformed member IDs during JSON decoding. For example, `nexis:human` lacks an identifier.
+  Valid IDs retain the full identifier, including embedded colons. See the [migration guidance](docs/en/getting-started/development-guide.md#rust-protocol-member-ids).
 - SQLite billing commits each request log and its daily usage update together.
 - Qdrant reads preserve dense vector values from both legacy and current server responses. Existing documents can be read and written back at their original dimension.
 - Poll room assistant runs once per second by default. The Web, mobile, and SDK
