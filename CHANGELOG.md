@@ -37,6 +37,7 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- In-memory rooms now use a per-room index to resolve explicit assistant sources and reply targets. Long room histories retain their original ordering.
 - In-memory room message writes remove expired retry keys in acceptance order.
   Active keys keep their original message ID and 60-minute deadline on replay.
 - The Rust workspace moves to 0.2.0. Public UTC timestamps use `nexis_protocol::UtcTimestamp`.

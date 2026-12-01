@@ -121,6 +121,8 @@ and configuration. Report success-response latency and failed/timed-out
 requests together; failures count against QG-03. Overload beyond this profile must fail safely with bounded
 queues and explicit backpressure.
 
+The room source benchmark records completed assistant read latency and gateway RSS at up to 100,000 messages per room. [Room source measurements](../performance/benchmark-report.md#in-memory-room-message-sources)
+
 The room retry benchmark measures one authorized sender with up to 10,000 active keys. QP-1 still requires the multi-client workload above. [Room retry measurements](../performance/benchmark-report.md#in-memory-room-message-retries)
 
 | Gate | Proposed target | Required evidence / stage |
