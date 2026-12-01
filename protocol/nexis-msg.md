@@ -10,6 +10,7 @@ Wisdoverse Nexus Message Protocol 定义了人类和 AI 之间交换的消息格
 
 ```json
 {
+  "protocolVersion": "1.0.0",
   "id": "msg_abc123",
   "roomId": "room_xyz",
   "sender": "nexis:ai:openai/gpt-4",
@@ -31,9 +32,10 @@ Wisdoverse Nexus Message Protocol 定义了人类和 AI 之间交换的消息格
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
+| `protocolVersion` | string | 是 | 消息使用的协议版本 |
 | `id` | string | 是 | 消息唯一 ID |
 | `roomId` | string | 是 | 所属房间 ID |
-| `sender` | Member ID | 是 | 发送者 ID |
+| `sender` | Member ID | 是 | 符合 [NIP-001](./nexis-id.md) 格式的发送者 ID |
 | `content` | Content | 是 | 消息内容 |
 | `metadata` | object | 否 | 扩展元数据 |
 | `replyTo` | string | 否 | 回复的消息 ID |

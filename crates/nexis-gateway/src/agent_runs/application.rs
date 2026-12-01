@@ -640,7 +640,7 @@ mod tests {
                 if run.status.terminal() {
                     return run;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(provider.calls.lock().await.len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn enforces_output_time_tool_and_capacity_budgets() {
         let (app, _, id, _) = setup(Mode::Large).await;
         let run = app.invoke(&id, actor("owner"), command()).await.unwrap();
@@ -970,20 +970,30 @@ mod tests {
             terminal(&app, &id, &run.id).await.error_code.as_deref(),
             Some("AGENT_BUDGET_EXCEEDED")
         );
-        let (app, _rooms, id, _) = setup(Mode::Waiting).await;
+        let (app, _, id, provider) = setup(Mode::Waiting).await;
         let mut denied = command();
         denied.tool = Some("file_write".to_string());
         assert!(matches!(
             app.invoke(&id, actor("owner"), denied).await,
             Err(RunError::ToolDenied)
         ));
-        let mut short = command();
-        short.deadline_ms = 20;
-        let run = app.invoke(&id, actor("owner"), short).await.unwrap();
+        let request = command();
+        let deadline = Duration::from_millis(request.deadline_ms);
+        let run = app.invoke(&id, actor("owner"), request).await.unwrap();
+        // Let the worker open the waiting stream before advancing its timeout.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(provider.calls.lock().await.len(), 1);
         assert_eq!(
-            terminal(&app, &id, &run.id).await.error_code.as_deref(),
-            Some("AGENT_TIMEOUT")
+            app.get(&id, &run.id, &actor("owner")).await.unwrap().status,
+            RunStatus::Running
         );
+
+        tokio::time::advance(deadline).await;
+        let done = terminal(&app, &id, &run.id).await;
+        assert_eq!(done.status, RunStatus::Failed);
+        assert_eq!(done.error_code.as_deref(), Some("AGENT_TIMEOUT"));
+        assert_eq!(provider.calls.lock().await.len(), 1);
+        assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
         let (app, rooms, _, _) = setup(Mode::Waiting).await;
         for _ in 0..4 {
             let id = room(&rooms, "owner").await;

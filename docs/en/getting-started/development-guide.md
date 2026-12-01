@@ -44,6 +44,13 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### Rust protocol member IDs
+
+`nexis_protocol::MemberId` accepts the type names `human`, `ai`, `agent`, and `system`.
+In `nexis:human:team:alice`, the identifier is `team:alice`. Text parsing and JSON decoding preserve the entire nonempty identifier, including whitespace.
+If a stored protocol message has an invalid sender, recover the correct member ID from its issuer before decoding it.
+The gateway treats the JWT subject as an opaque member ID.
+
 #### Rust timestamp migration
 
 In Rust 0.2, replace `chrono::DateTime<Utc>` in Nexus models with `nexis_protocol::UtcTimestamp`.

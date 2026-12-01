@@ -35,7 +35,7 @@ impl std::fmt::Display for MemberType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct MemberId(String);
+pub struct MemberId(#[serde(deserialize_with = "MemberId::deserialize_validated")] String);
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum MemberIdError {
@@ -56,18 +56,43 @@ impl MemberId {
     }
 
     pub fn member_type(&self) -> MemberType {
-        let parts: Vec<&str> = self.0.split(':').collect();
-        match parts.get(1).copied() {
-            Some("human") => MemberType::Human,
-            Some("ai") => MemberType::Ai,
-            Some("agent") => MemberType::Agent,
-            Some("system") => MemberType::System,
-            _ => MemberType::Human,
-        }
+        self.parts().0
     }
 
     pub fn identifier(&self) -> &str {
-        self.0.splitn(3, ':').nth(2).unwrap_or("")
+        self.parts().1
+    }
+
+    fn parts(&self) -> (MemberType, &str) {
+        Self::parse_parts(&self.0).expect("MemberId construction enforces its format")
+    }
+
+    fn parse_parts(value: &str) -> Result<(MemberType, &str), MemberIdError> {
+        let rest = value
+            .strip_prefix("nexis:")
+            .ok_or(MemberIdError::InvalidPrefix)?;
+        let (kind, identifier) = rest
+            .split_once(':')
+            .ok_or(MemberIdError::InvalidIdentifier)?;
+        let member_type = match kind {
+            "human" => MemberType::Human,
+            "ai" => MemberType::Ai,
+            "agent" => MemberType::Agent,
+            "system" => MemberType::System,
+            _ => return Err(MemberIdError::InvalidType(kind.to_string())),
+        };
+        if identifier.is_empty() {
+            return Err(MemberIdError::InvalidIdentifier);
+        }
+        Ok((member_type, identifier))
+    }
+
+    fn deserialize_validated<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse_parts(&value).map_err(serde::de::Error::custom)?;
+        Ok(value)
     }
 }
 
@@ -75,27 +100,7 @@ impl std::str::FromStr for MemberId {
     type Err = MemberIdError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let prefix = "nexis:";
-        if !s.starts_with(prefix) {
-            return Err(MemberIdError::InvalidPrefix);
-        }
-        let rest = &s[prefix.len()..];
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() < 2 {
-            return Err(MemberIdError::InvalidIdentifier);
-        }
-        let member_type = parts[0];
-        let identifier = parts[1..].join(":");
-
-        match member_type {
-            "human" | "ai" | "agent" | "system" => {}
-            _ => return Err(MemberIdError::InvalidType(member_type.to_string())),
-        }
-
-        if identifier.is_empty() {
-            return Err(MemberIdError::InvalidIdentifier);
-        }
-
+        Self::parse_parts(s)?;
         Ok(Self(s.to_string()))
     }
 }
@@ -375,59 +380,121 @@ pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::json;
     use time::macros::datetime;
 
     use super::{
-        Action, MemberId, MemberIdError, Message, MessageContent, Permissions, UtcTimestamp,
+        Action, MemberId, MemberIdError, MemberType, Message, MessageContent, MessageEnvelope,
+        Permissions, ProtocolMessage, UtcTimestamp,
     };
 
-    #[test]
-    fn member_id_parses_valid_values() {
-        let member = "nexis:human:alice@example.com".parse::<MemberId>().unwrap();
-        assert_eq!(member.member_type().as_str(), "human");
-        assert_eq!(member.identifier(), "alice@example.com");
-        assert_eq!(member.to_string(), "nexis:human:alice@example.com");
+    proptest! {
+        #[test]
+        fn identifiers_preserve_all_segments(
+            kind in prop::sample::select(vec![
+                MemberType::Human, MemberType::Ai, MemberType::Agent, MemberType::System,
+            ]),
+            segments in prop::collection::vec(any::<String>(), 2..6),
+        ) {
+            let suffix = segments.join(":");
+            let wire = format!("nexis:{kind}:{suffix}");
+            let member: MemberId = wire.parse().unwrap();
+            prop_assert_eq!(member.identifier(), suffix.as_str());
+            prop_assert_eq!(member.member_type(), kind.clone());
+            prop_assert_eq!(&member.to_string(), &wire);
+            prop_assert_eq!(MemberId::new(kind, &suffix).unwrap(), member.clone());
+
+            let encoded = serde_json::to_string(&member).unwrap();
+            prop_assert_eq!(&encoded, &serde_json::to_string(&wire).unwrap());
+            prop_assert_eq!(serde_json::from_str::<MemberId>(&encoded).unwrap(), member.clone());
+            prop_assert_eq!(serde_json::from_reader::<_, MemberId>(encoded.as_bytes()).unwrap(), member.clone());
+            prop_assert_eq!(serde_json::from_value::<MemberId>(json!(wire)).unwrap(), member);
+        }
+
+        #[test]
+        fn json_and_text_recognize_the_member_id_grammar(
+            prefix in prop::sample::select(vec!["nexis:", "other:", ""]),
+            kind in prop::sample::select(vec!["human", "ai", "agent", "system", "", "unknown"]),
+            colon in any::<bool>(),
+            suffix in prop_oneof![Just(String::new()), any::<String>()],
+        ) {
+            let wire = format!("{prefix}{kind}{}{suffix}", if colon { ":" } else { "" });
+            let expected = ["nexis:human:", "nexis:ai:", "nexis:agent:", "nexis:system:"]
+                .iter()
+                .any(|start| wire.strip_prefix(start).is_some_and(|id| !id.is_empty()));
+            let encoded = serde_json::to_string(&wire).unwrap();
+            prop_assert_eq!(wire.parse::<MemberId>().is_ok(), expected);
+            prop_assert_eq!(serde_json::from_str::<MemberId>(&encoded).is_ok(), expected);
+            prop_assert_eq!(serde_json::from_reader::<_, MemberId>(encoded.as_bytes()).is_ok(), expected);
+            prop_assert_eq!(serde_json::from_value::<MemberId>(json!(wire)).is_ok(), expected);
+        }
     }
 
     #[test]
-    fn member_id_rejects_invalid_prefix() {
-        let err = "other:human:alice@example.com"
-            .parse::<MemberId>()
-            .unwrap_err();
-        assert_eq!(err, MemberIdError::InvalidPrefix);
+    fn member_id_preserves_public_errors() {
+        for (input, error) in [
+            (
+                "other:human:alice@example.com",
+                MemberIdError::InvalidPrefix,
+            ),
+            ("nexis:human", MemberIdError::InvalidIdentifier),
+            ("nexis:robot", MemberIdError::InvalidIdentifier),
+            (
+                "nexis:robot:",
+                MemberIdError::InvalidType("robot".to_string()),
+            ),
+            (
+                "nexis:robot:alice",
+                MemberIdError::InvalidType("robot".to_string()),
+            ),
+            ("nexis::alice", MemberIdError::InvalidType(String::new())),
+            ("nexis:agent:", MemberIdError::InvalidIdentifier),
+        ] {
+            assert_eq!(input.parse::<MemberId>(), Err(error.clone()));
+            let json_error = serde_json::from_value::<MemberId>(json!(input)).unwrap_err();
+            assert_eq!(json_error.to_string(), error.to_string());
+        }
+        assert_eq!(
+            MemberId::new(MemberType::System, ""),
+            Err(MemberIdError::InvalidIdentifier)
+        );
     }
 
     #[test]
-    fn member_id_rejects_unknown_type() {
-        let err = "nexis:robot:alice".parse::<MemberId>().unwrap_err();
-        assert_eq!(err, MemberIdError::InvalidType("robot".to_string()));
+    fn member_id_decodes_escaped_identifier_bytes() {
+        let member: MemberId =
+            serde_json::from_str(r#""nexis:system: \t\n\u0000雪:team/alice@example.com ""#)
+                .unwrap();
+        assert_eq!(member.identifier(), " \t\n\0雪:team/alice@example.com ");
+        assert_eq!(member.member_type(), MemberType::System);
     }
 
     #[test]
-    fn member_id_rejects_empty_identifier() {
-        let err = "nexis:agent:".parse::<MemberId>().unwrap_err();
-        assert_eq!(err, MemberIdError::InvalidIdentifier);
-    }
+    fn nested_messages_reject_an_invalid_sender() {
+        fn rejects_invalid_sender<T: serde::de::DeserializeOwned>(mut wire: serde_json::Value) {
+            assert!(serde_json::from_value::<T>(wire.clone()).is_ok());
+            for sender in [json!("nexis:human"), serde_json::Value::Null] {
+                wire["sender"] = sender;
+                assert!(serde_json::from_value::<T>(wire.clone()).is_err());
+            }
+        }
 
-    #[test]
-    fn member_id_json_round_trip_as_string() {
-        let original = "nexis:agent:customer-support-v1"
-            .parse::<MemberId>()
-            .unwrap();
-        let encoded = serde_json::to_string(&original).unwrap();
-        assert_eq!(encoded, "\"nexis:agent:customer-support-v1\"");
+        let envelope = json!({
+            "id": "msg_1",
+            "roomId": "room_1",
+            "sender": "nexis:human:team:alice",
+            "content": { "type": "text", "text": "hello" },
+            "createdAt": "2026-02-14T12:00:00Z",
+        });
+        let mut message = envelope.clone();
+        message["protocolVersion"] = json!(super::PROTOCOL_VERSION);
+        let mut protocol = envelope.clone();
+        protocol["type"] = json!("message");
 
-        let decoded: MemberId = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn member_id_preserves_multi_segment_identifier() {
-        let member = "nexis:human:team:alice".parse::<MemberId>().unwrap();
-        assert_eq!(member.member_type().as_str(), "human");
-        assert_eq!(member.identifier(), "team:alice");
-        assert_eq!(member.to_string(), "nexis:human:team:alice");
+        rejects_invalid_sender::<MessageEnvelope>(envelope);
+        rejects_invalid_sender::<Message>(message);
+        rejects_invalid_sender::<ProtocolMessage>(protocol);
     }
 
     #[test]

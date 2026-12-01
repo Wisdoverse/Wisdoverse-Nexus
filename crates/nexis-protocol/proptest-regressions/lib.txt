@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2077393de985a72133a779469ba19268fce3604aa41d0243f08dea03f4ca52e1 # shrinks to prefix = "nexis:", kind = "human", colon = false, suffix = ""
