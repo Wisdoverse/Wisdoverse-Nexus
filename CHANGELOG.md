@@ -44,6 +44,7 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- Context window truncation removes the oldest message prefix in one pass.
 - In-memory rooms now use a per-room index to resolve explicit assistant sources and reply targets. Long room histories retain their original ordering.
 - In-memory room message writes remove expired retry keys in acceptance order.
   Active keys keep their original message ID and 60-minute deadline on replay.
@@ -133,6 +134,7 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The context crate's `metrics` feature records truncation when no summarizer is configured.
 - Rust streaming adapters now end after the first completion or error and stop reading when the caller drops the stream.
   Streaming generation requests require the final provider URL. They do not follow redirects or reconnect to repeat the POST.
 - OpenAI embedding responses now validate the number of vectors, their indices and their widths before returning results.

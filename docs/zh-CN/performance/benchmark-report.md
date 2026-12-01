@@ -11,6 +11,7 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | Gateway 消息吞吐 | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway 路由 | `crates/nexis-gateway/benches/routing.rs` |
 | 上下文摘要 | `crates/nexis-context/benches/context_summarization.rs` |
+| 上下文窗口逐出 | `crates/nexis-context/tests/context_window_benchmark.rs` |
 | Meeting SFU 域 | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
 | Document CRDT 域 | `crates/nexis-doc/benches/crdt_benchmark.rs` |
 | 内存 A2A 发现查询 | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
@@ -31,6 +32,53 @@ cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
+
+## 上下文窗口逐出
+
+默认窗口预留 256 个词元，可用容量为 3,840 个词元。每个合成上下文先写入 3,840 条各占
+一个词元的 ASCII 消息。待写入消息分别占 0、1 或 2,048 个词元，并逐出相应数量的旧消息。
+
+| 逐出消息数 | 优化前 p50（µs） | 优化后 p50（µs） | 配对比值中位数 | 配对比值范围 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 3.910 | 3.500 | 1.15× | 0.97–1.34× |
+| 1 | 9.416 | 9.196 | 1.04× | 0.97–1.40× |
+| 2,048 | 96,469.318 | 35.176 | 3,402.57× | 359.84–8,966.26× |
+
+每组 p50 取自 30 次计时调用。六轮配对各用基线 p50 除以候选 p50，再统计比值的中位数和范围。
+180 次计时调用和 36 次预热均通过校验。[逐次调用计时](/benchmarks/context-window-eviction.csv)
+
+共享虚拟机使用 AMD EPYC 7763 和 12 个虚拟 CPU，运行 Debian 13 和 Linux 6.12.118。
+两版均用 Rust 1.99.0、仓库的 release 配置和 crate 默认功能构建。基准固定在 CPU 3。
+
+虚拟机的一分钟平均负载在测量前为 212，测量后为 193。计时包含调度等待。
+批量逐出的配对比值范围很宽，反映了这组合成调用在共享环境中的波动。数据只适用于该虚拟机上的单次内存 API 调用。
+
+### 逐出结果等价
+
+扫描 `k` 条消息后，累计词元数等于最早 `k` 条旧消息的词元数。原循环此时已移除同一个前缀。
+两种方法读取同一条下一消息的词元数。缺失的词元数按零计算。
+腾出的词元足够或至多剩下一条旧消息时停止。一次移除扫描到的前缀，剩余消息保持原顺序。
+
+测试穷举最多五条消息的序列。每条消息的词元数取缺失、零、一或三。对每个目标词元数（零至 16），
+用逐次删除首条消息的参考实现核对逐出数量和剩余消息。
+
+截断策略允许写入超出窗口容量的消息。有旧消息时会保留最新的一条。
+
+摘要策略在未配置摘要器时截断旧消息，再追加新消息。摘要器失败时，管理器先恢复取出的消息，再截断历史。
+此时返回 `SummarizationFailed`，上下文只保留截断后的旧消息。
+
+旧实现每次逐出都移动剩余消息。新实现扫描前缀，只移动一次剩余消息。
+公开调用仍会计算已有消息的词元总数，并估算待写入消息的词元数。
+
+### 复现上下文窗口对比
+
+在基线和候选工作树构建同一个基准测试。两个工作树使用各自的 Cargo 构建目录。
+选择一个可用 CPU。执行六轮配对，每轮交替先运行的版本。
+构建和运行命令见[英文页面](../../en/performance/benchmark-report.md#reproduce-the-context-window-comparison)。
+
+每次运行对每种情况执行一次预热和五次计时。统计排除第 0 次。计时范围仅含待写入消息的
+`ContextManager::add_message` 调用。数据写入准备和结果核验均在计时之外。
+每次都核对调用结果、保留消息的标识与字段、消息顺序、消息总数和词元总数。
 
 ## 内存房间消息来源查询
 

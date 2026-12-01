@@ -13,6 +13,7 @@ not as a guarantee.
 | Gateway message throughput | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway routing | `crates/nexis-gateway/benches/routing.rs` |
 | Context summarization | `crates/nexis-context/benches/context_summarization.rs` |
+| Context window eviction | `crates/nexis-context/tests/context_window_benchmark.rs` |
 | Meeting SFU domain | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
 | Document CRDT domain | `crates/nexis-doc/benches/crdt_benchmark.rs` |
 | In-memory A2A discovery | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
@@ -33,6 +34,96 @@ cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
+
+## Context window eviction
+
+The default window has 3,840 tokens available after reserving 256. Each
+synthetic context starts with 3,840 one-token ASCII messages. The next message
+has 0, 1, or 2,048 tokens and evicts that many messages.
+
+| Messages evicted | Before p50 (µs) | After p50 (µs) | Median paired ratio | Paired ratio range |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 3.910 | 3.500 | 1.15× | 0.97–1.34× |
+| 1 | 9.416 | 9.196 | 1.04× | 0.97–1.40× |
+| 2,048 | 96,469.318 | 35.176 | 3,402.57× | 359.84–8,966.26× |
+
+Each p50 pools 30 timed calls. For each of six pairs, divide the baseline p50
+by the candidate p50. The table gives the median and range of those ratios.
+All 180 timed calls and 36 warmups passed validation. [Per-call timings](/benchmarks/context-window-eviction.csv)
+
+The shared Debian 13 VM ran Linux 6.12.118 on an AMD EPYC 7763 with 12 virtual
+CPUs. Both builds used Rust 1.99.0, the repository release profile, and default
+crate features. The benchmark ran on CPU 3.
+
+The VM's one-minute load average was 212 before measurement and 193 afterward.
+The timer includes scheduling delays. The wide range for bulk eviction shows
+the variability of these synthetic calls under contention. The results describe
+single in-memory calls to this API on that VM.
+
+### Equivalent eviction
+
+After scanning `k` messages, the token sum equals the weight of the first
+`k` old messages. The previous loop would have removed precisely that prefix.
+Both methods read the same next weight, including zero for a missing token count.
+Both stop when the sum covers the overflow or at most one old message remains.
+One drain removes the counted prefix and preserves the order of the suffix.
+
+The test exhausts sequences of up to five messages with missing, zero, one, or
+three tokens. For targets of zero through 16 tokens, it compares the count and
+the retained suffix with repeated front removal.
+
+The truncation strategy accepts an oversized message and retains the newest
+old message when one exists.
+
+Without a summarizer, the summarize strategy truncates and appends the message.
+On summarizer failure, the manager restores the batch, truncates the history,
+and returns `SummarizationFailed`. The context keeps the retained old suffix.
+
+With `n` old messages and `k` evictions, the previous loop shifted the suffix
+after each removal. The new method scans the prefix and shifts the suffix once.
+The public call still sums existing tokens and estimates the incoming message.
+
+### Reproduce the context window comparison
+
+Build the same benchmark in the baseline and candidate checkouts. Use a
+separate Cargo target directory for each checkout. Select one available CPU.
+Run six pairs and alternate which executable runs first.
+
+```bash
+set -e -o pipefail
+git worktree add --detach ../context-before 39d264f489ad38f36eab2abe2af62e006db9c015
+test_file=crates/nexis-context/tests/context_window_benchmark.rs
+install -D "$test_file" "../context-before/$test_file"
+build_bench() {
+  cargo test --manifest-path "$1/Cargo.toml" --target-dir "$1/target" \
+    --locked --release -j 1 -p nexis-context --test context_window_benchmark \
+    --no-run --message-format json |
+    jq -er 'select(.target.name=="context_window_benchmark" and .executable!=null) | .executable'
+}
+before=$(build_bench ../context-before)
+after=$(build_bench .)
+for pair in {1..6}; do
+  binaries=("$before" "$after")
+  if (( pair % 2 == 0 )); then
+    binaries=("$after" "$before")
+  fi
+  for binary in "${binaries[@]}"; do
+    printf 'pair=%s binary=%s\n' "$pair" "$binary"
+    taskset -c 3 "$binary" --ignored --exact context_window_eviction --nocapture
+  done
+done
+```
+
+Each invocation runs one warmup and five timed samples for each case. Exclude
+trial 0 from the statistics. The timer includes just the incoming
+`ContextManager::add_message` call. Seeding and verification run outside the
+timer. Every sample checks the result, retained message identities and fields,
+their order, the message count, and the total token count.
+
+The measured baseline executable SHA-256 was
+`5aa5d344bc342fe05f325adc687b08d6eadf034946e4347bfcc0718a83be7b1e`.
+The measured candidate executable SHA-256 was
+`cfb6c20444bfeea6fcd3dab69c32a11f49134b6c07f36f73481c18fe8d703db0`.
 
 ## In-memory room message sources
 
