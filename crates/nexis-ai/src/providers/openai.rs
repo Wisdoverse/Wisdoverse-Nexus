@@ -12,7 +12,8 @@ use std::time::Duration;
 use crate::{
     AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
 };
-use futures::StreamExt;
+
+use super::sse::{stream_request, StreamError};
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
@@ -129,9 +130,6 @@ impl AIProvider for OpenAIProvider {
     }
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
-        use futures::stream;
-        use reqwest_eventsource::{Event, EventSource};
-
         let openai_req = ChatCompletionRequest {
             model: self.get_model(&req),
             messages: vec![Message {
@@ -143,57 +141,13 @@ impl AIProvider for OpenAIProvider {
             stream: Some(true),
         };
 
-        let client = self.client.clone();
-        let endpoint = self.endpoint("/chat/completions");
-        let api_key = self.api_key.clone();
-
-        // Create EventSource for SSE streaming
-        let event_source = EventSource::new(
-            client
-                .post(&endpoint)
-                .bearer_auth(&api_key)
+        stream_request(
+            super::stream_client(false)
+                .post(self.endpoint("/chat/completions"))
+                .bearer_auth(&self.api_key)
                 .json(&openai_req),
+            parse_stream_chunk,
         )
-        .map_err(|e| ProviderError::Transport(e.to_string()))?;
-
-        // Convert EventSource to Stream<StreamChunk>
-        let stream = event_source
-            .take_while(|event| {
-                futures::future::ready(
-                    !matches!(event, Ok(Event::Message(ref msg)) if msg.data == "[DONE]"),
-                )
-            })
-            .filter_map(|event| async move {
-                match event {
-                    Ok(Event::Message(msg)) => {
-                        // Parse the chunk
-                        let chunk: Result<ChatCompletionChunk, _> = serde_json::from_str(&msg.data);
-
-                        match chunk {
-                            Ok(chunk) => {
-                                // Extract text from delta
-                                let text = chunk
-                                    .choices
-                                    .first()
-                                    .and_then(|c| c.delta.content.clone())
-                                    .unwrap_or_default();
-
-                                if text.is_empty() {
-                                    None
-                                } else {
-                                    Some(Ok(StreamChunk::Delta { text }))
-                                }
-                            }
-                            Err(e) => Some(Err(ProviderError::Decode(e.to_string()))),
-                        }
-                    }
-                    Ok(Event::Open) => None,
-                    Err(e) => Some(Err(ProviderError::Transport(e.to_string()))),
-                }
-            })
-            .chain(stream::iter(vec![Ok(StreamChunk::Done)]));
-
-        Ok(Box::pin(stream))
     }
 }
 
@@ -254,6 +208,12 @@ struct ChatCompletionChunk {
     created: u64,
     model: String,
     choices: Vec<StreamChoice>,
+    error: Option<StreamError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamErrorEnvelope {
+    error: StreamError,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,6 +233,31 @@ struct Delta {
     content: Option<String>,
 }
 
+pub(super) fn parse_stream_chunk(data: &str) -> Result<Option<StreamChunk>, ProviderError> {
+    if data == "[DONE]" {
+        return Ok(Some(StreamChunk::Done));
+    }
+
+    let chunk: ChatCompletionChunk = match serde_json::from_str(data) {
+        Ok(chunk) => chunk,
+        Err(decode_error) => {
+            let envelope: StreamErrorEnvelope = serde_json::from_str(data)
+                .map_err(|_| ProviderError::Decode(decode_error.to_string()))?;
+            return Err(ProviderError::Message(envelope.error.message));
+        }
+    };
+    if let Some(error) = chunk.error {
+        return Err(ProviderError::Message(error.message));
+    }
+    Ok(chunk
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.delta.content)
+        .filter(|text| !text.is_empty())
+        .map(|text| StreamChunk::Delta { text }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,15 +265,34 @@ mod tests {
     use httpmock::prelude::*;
     use serde_json::json;
 
-    fn network_tests_enabled() -> bool {
-        matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")
-    }
-
     #[test]
     fn provider_creation_explicit() {
         let provider = OpenAIProvider::new("test-key", "https://api.example.com/v1", "gpt-4");
         assert_eq!(provider.name(), "openai");
         assert_eq!(provider.default_model, "gpt-4");
+    }
+
+    #[test]
+    fn stream_error_takes_precedence_over_a_valid_delta() {
+        let mixed = json!({
+            "id": "test", "object": "chat.completion.chunk", "created": 0, "model": "test",
+            "choices": [{ "index": 0, "delta": { "content": "must not leak" } }],
+            "error": { "message": "provider failed" },
+        });
+        assert_eq!(
+            parse_stream_chunk(&mixed.to_string()),
+            Err(ProviderError::Message("provider failed".to_owned()))
+        );
+    }
+
+    #[test]
+    fn stream_parser_rejects_incomplete_payloads() {
+        for data in [r#"{"choices":[]}"#, r#"{"error":{"type":"server_error"}}"#] {
+            assert!(matches!(
+                parse_stream_chunk(data),
+                Err(ProviderError::Decode(_))
+            ));
+        }
     }
 
     #[test]
@@ -395,11 +399,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_calls_openai_api() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start();
 
         let mock = server.mock(|when, then| {
@@ -449,11 +448,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_handles_api_error() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start();
 
         server.mock(|when, then| {
@@ -486,11 +480,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_emits_chunks() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         use futures::StreamExt;
 
         let server = MockServer::start();

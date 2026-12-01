@@ -1,15 +1,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
-use nexis_ai::{
-    AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
-};
+use nexis_ai::{AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream};
 use reqwest::StatusCode;
-use reqwest_eventsource::{Event, RequestBuilderExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 const ANTHROPIC_MESSAGES_PATH: &str = "/v1/messages";
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
@@ -132,84 +126,30 @@ impl AIProvider for AnthropicProvider {
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
         let payload = self.payload(req, true);
-        let request = self
-            .client
+        let request = crate::stream_client()
             .post(self.endpoint())
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", &self.api_version)
             .json(&payload);
 
-        let mut event_source = request
-            .eventsource()
-            .map_err(|err| ProviderError::Transport(err.to_string()))?;
+        crate::stream_request(request, parse_stream_event)
+    }
+}
 
-        let (tx, rx) = mpsc::channel::<Result<StreamChunk, ProviderError>>(32);
-        tokio::spawn(async move {
-            let mut done_sent = false;
-
-            while let Some(event) = event_source.next().await {
-                match event {
-                    Ok(Event::Open) => continue,
-                    Ok(Event::Message(message)) => {
-                        if message.event == "message_stop" {
-                            let _ = tx.send(Ok(StreamChunk::Done)).await;
-                            done_sent = true;
-                            event_source.close();
-                            break;
-                        }
-
-                        if message.event == "error" {
-                            match serde_json::from_str::<AnthropicErrorEnvelope>(&message.data) {
-                                Ok(err) => {
-                                    let _ = tx
-                                        .send(Err(ProviderError::Message(err.error.message)))
-                                        .await;
-                                }
-                                Err(err) => {
-                                    let _ =
-                                        tx.send(Err(ProviderError::Decode(err.to_string()))).await;
-                                }
-                            }
-                            event_source.close();
-                            break;
-                        }
-
-                        if message.event == "content_block_delta" {
-                            let delta =
-                                match serde_json::from_str::<AnthropicStreamDelta>(&message.data) {
-                                    Ok(value) => value,
-                                    Err(err) => {
-                                        let _ = tx
-                                            .send(Err(ProviderError::Decode(err.to_string())))
-                                            .await;
-                                        event_source.close();
-                                        break;
-                                    }
-                                };
-
-                            if let Some(text) = delta.delta.text {
-                                if !text.is_empty() {
-                                    let _ = tx.send(Ok(StreamChunk::Delta { text })).await;
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx
-                            .send(Err(ProviderError::Transport(err.to_string())))
-                            .await;
-                        event_source.close();
-                        break;
-                    }
-                }
-            }
-
-            if !done_sent {
-                let _ = tx.send(Ok(StreamChunk::Done)).await;
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+fn parse_stream_event(event: &str, data: &str) -> Result<(Option<String>, bool), ProviderError> {
+    match event {
+        "message_stop" => Ok((None, true)),
+        "error" => {
+            let error = serde_json::from_str::<AnthropicErrorEnvelope>(data)
+                .map_err(|error| ProviderError::Decode(error.to_string()))?;
+            Err(ProviderError::Message(error.error.message))
+        }
+        "content_block_delta" => {
+            let delta = serde_json::from_str::<AnthropicStreamDelta>(data)
+                .map_err(|error| ProviderError::Decode(error.to_string()))?;
+            Ok((delta.delta.text, false))
+        }
+        _ => Ok((None, false)),
     }
 }
 
@@ -277,10 +217,6 @@ mod tests {
     use nexis_ai::{AIProvider, GenerateRequest, StreamChunk};
     use serde_json::json;
 
-    fn network_tests_enabled() -> bool {
-        matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")
-    }
-
     fn request() -> GenerateRequest {
         GenerateRequest {
             prompt: "Say hello".to_string(),
@@ -293,11 +229,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_calls_anthropic_messages_endpoint() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let mock = server
             .mock_async(|when, then| {
@@ -327,11 +258,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_reads_sse_and_emits_delta_chunks() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let sse = concat!(
             "event: content_block_delta\n",
@@ -374,15 +300,11 @@ mod tests {
             }
         );
         assert_eq!(done, StreamChunk::Done);
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
     async fn generate_maps_non_success_status_to_provider_error() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         server
             .mock_async(|when, then| {

@@ -2151,6 +2151,7 @@ dependencies = [
  "nexis-doc",
  "nexis-meeting",
  "nexis-task",
+ "proptest",
  "reqwest",
  "reqwest-eventsource",
  "serde",
@@ -2326,22 +2327,16 @@ dependencies = [
 name = "nexis-mcp"
 version = "0.2.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "futures",
  "httpmock",
- "mockall",
  "nexis-ai",
- "nexis-protocol",
  "reqwest",
  "reqwest-eventsource",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
- "tokio-test",
- "tracing",
 ]
 
 [[package]]

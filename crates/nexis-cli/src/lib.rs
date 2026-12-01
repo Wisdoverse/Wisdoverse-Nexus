@@ -76,7 +76,7 @@ pub enum Commands {
     TestProvider {
         #[arg(short, long, help = "Provider to test (openai or anthropic)")]
         provider: String,
-        #[arg(short, long, help = "Prompt to send")]
+        #[arg(long, help = "Prompt to send")]
         prompt: String,
         #[arg(short, long, help = "Use streaming")]
         stream: bool,
@@ -855,7 +855,7 @@ mod tests {
         connect_websocket_once, run, AgentCommands, AgentListArgs, AgentRunArgs, Cli, CliClient,
         CliError, Commands,
     };
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use futures::{SinkExt, StreamExt};
     use httpmock::{Method::POST, MockServer};
     use serde_json::json;
@@ -901,6 +901,40 @@ mod tests {
                 assert_eq!(text, "hello");
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_provider_arguments_parse_without_short_flag_collision() {
+        Cli::command().debug_assert();
+
+        for provider_flag in ["-p", "--provider"] {
+            for stream_flag in [None, Some("-s"), Some("--stream")] {
+                for provider_first in [true, false] {
+                    let mut args = vec!["nexis-cli", "test-provider"];
+                    if provider_first {
+                        args.extend([provider_flag, "openai", "--prompt", "hello"]);
+                    } else {
+                        args.extend(["--prompt", "hello", provider_flag, "openai"]);
+                    }
+                    if let Some(flag) = stream_flag {
+                        args.push(flag);
+                    }
+
+                    match Cli::parse_from(args).command {
+                        Commands::TestProvider {
+                            provider,
+                            prompt,
+                            stream,
+                        } => {
+                            assert_eq!(provider, "openai");
+                            assert_eq!(prompt, "hello");
+                            assert_eq!(stream, stream_flag.is_some());
+                        }
+                        other => panic!("unexpected command: {other:?}"),
+                    }
+                }
+            }
         }
     }
 
