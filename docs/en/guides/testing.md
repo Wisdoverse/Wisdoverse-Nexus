@@ -23,6 +23,8 @@ request.
 
 ## Full Local Gate
 
+`cargo test --locked -p nexis-ai -p nexis-mcp` runs the Rust provider contracts against local HTTP servers with synthetic credentials. These tests cover streaming termination, malformed replies, request counts, and embedding dimensions and indices. The room assistant's live-model evaluation has a separate entry point. [Provider contracts](../design/provider-system-design.md) · [Room assistant evaluation](room-agent.md)
+
 Run this for broad changes:
 
 ```bash

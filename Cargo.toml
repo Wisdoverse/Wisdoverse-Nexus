@@ -107,7 +107,7 @@ httpmock = "0.8"
 # Internal crates
 nexis-a2a = { version = "0.2.0", path = "crates/nexis-a2a" }
 nexis-protocol = { version = "0.2.0", path = "crates/nexis-protocol" }
-nexis-ai = { path = "crates/nexis-ai" }
+nexis-ai = { version = "0.2.0", path = "crates/nexis-ai" }
 nexis-vector = { path = "crates/nexis-vector" }
 nexis-context = { path = "crates/nexis-context" }
 nexis-federation = { path = "crates/nexis-federation" }

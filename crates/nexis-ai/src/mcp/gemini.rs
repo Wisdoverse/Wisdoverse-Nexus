@@ -6,7 +6,7 @@ use crate::{
 use async_trait::async_trait;
 use futures::StreamExt;
 use reqwest::StatusCode;
-use reqwest_eventsource::{Event, RequestBuilderExt};
+use reqwest_eventsource::{retry::Never, Event, RequestBuilderExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -27,9 +27,9 @@ fn parse_secure_endpoint(url_str: &str) -> Result<reqwest::Url, ProviderError> {
         "https" => Ok(url),
         "http" => match url.host_str() {
             Some("127.0.0.1") | Some("localhost") | Some("::1") => Ok(url),
-            _ => Err(ProviderError::Transport(format!(
-                "endpoint must use https:// (got {url_str})"
-            ))),
+            _ => Err(ProviderError::Transport(
+                "endpoint must use https:// (got non-loopback http://)".into(),
+            )),
         },
         scheme => Err(ProviderError::Transport(format!(
             "endpoint must use https:// (got scheme {scheme})"
@@ -40,6 +40,7 @@ fn parse_secure_endpoint(url_str: &str) -> Result<reqwest::Url, ProviderError> {
 #[derive(Debug, Clone)]
 pub struct GeminiProvider {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     api_key: String,
     base_url: String,
 }
@@ -48,6 +49,7 @@ impl GeminiProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
             client: Self::build_client(true),
+            stream_client: crate::providers::build_stream_client(true),
             api_key: api_key.into(),
             base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
         }
@@ -63,6 +65,7 @@ impl GeminiProvider {
             || url.starts_with("http://localhost")
             || url.starts_with("http://[::1]");
         self.client = Self::build_client(!allow_loopback_http);
+        self.stream_client = crate::providers::build_stream_client(!allow_loopback_http);
         self.base_url = url;
         self
     }
@@ -209,60 +212,77 @@ impl AIProvider for GeminiProvider {
         let endpoint_str = self.stream_endpoint(&model)?;
         // See `generate`: parse + validate scheme, then pass typed `Url`.
         let endpoint = parse_secure_endpoint(&endpoint_str)?;
-        let request = self.client.post(endpoint).json(&payload);
+        let request = self.stream_client.post(endpoint).json(&payload);
 
         let mut event_source = request
             .eventsource()
             .map_err(|err| ProviderError::Transport(err.to_string()))?;
 
+        event_source.set_retry_policy(Box::new(Never));
+
         let (tx, rx) = mpsc::channel::<Result<StreamChunk, ProviderError>>(32);
         tokio::spawn(async move {
-            let mut done_sent = false;
-
-            while let Some(event) = event_source.next().await {
-                match event {
-                    Ok(Event::Open) => continue,
-                    Ok(Event::Message(message)) => {
-                        let chunk =
-                            match serde_json::from_str::<GeminiGenerateResponse>(&message.data) {
-                                Ok(chunk) => chunk,
-                                Err(err) => {
-                                    let _ =
-                                        tx.send(Err(ProviderError::Decode(err.to_string()))).await;
-                                    event_source.close();
-                                    break;
-                                }
-                            };
-
-                        if let Some(candidate) = chunk.candidates.into_iter().next() {
-                            for part in candidate.content.parts {
-                                if !part.text.is_empty() {
-                                    let _ =
-                                        tx.send(Ok(StreamChunk::Delta { text: part.text })).await;
-                                }
+            let terminal = loop {
+                let event = tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    event = event_source.next() => event,
+                };
+                let message = match event {
+                    Some(Ok(Event::Open)) => continue,
+                    Some(Ok(Event::Message(message))) => message,
+                    Some(Err(err)) => {
+                        let message = match err {
+                            reqwest_eventsource::Error::Transport(err) => {
+                                // The request URL contains the Gemini API key.
+                                err.without_url().to_string()
                             }
-
-                            if candidate.finish_reason.is_some() {
-                                let _ = tx.send(Ok(StreamChunk::Done)).await;
-                                done_sent = true;
-                                event_source.close();
-                                break;
-                            }
-                        }
+                            err => err.to_string(),
+                        };
+                        break Err(ProviderError::Transport(message));
                     }
-                    Err(err) => {
-                        let _ = tx
-                            .send(Err(ProviderError::Transport(err.to_string())))
-                            .await;
-                        event_source.close();
-                        break;
+                    None => {
+                        break Err(ProviderError::Transport(
+                            "SSE ended before completion".into(),
+                        ));
+                    }
+                };
+
+                let chunk = match serde_json::from_str::<GeminiStreamEvent>(&message.data) {
+                    Ok(chunk) => chunk,
+                    Err(err) => break Err(ProviderError::Decode(err.to_string())),
+                };
+                if let Some(error) = chunk.error {
+                    break Err(ProviderError::Message(error.message));
+                }
+                let Some(candidate) = chunk.candidates.into_iter().next() else {
+                    continue;
+                };
+                let parts = match candidate.content.and_then(|content| content.parts) {
+                    Some(parts) => parts,
+                    None if candidate.finish_reason.is_some() => Vec::new(),
+                    None => {
+                        break Err(ProviderError::Decode(
+                            "missing parts in unfinished Gemini candidate".into(),
+                        ));
+                    }
+                };
+                for part in parts {
+                    if !part.text.is_empty()
+                        && tx
+                            .send(Ok(StreamChunk::Delta { text: part.text }))
+                            .await
+                            .is_err()
+                    {
+                        return;
                     }
                 }
-            }
-
-            if !done_sent {
-                let _ = tx.send(Ok(StreamChunk::Done)).await;
-            }
+                if candidate.finish_reason.is_some() {
+                    break Ok(StreamChunk::Done);
+                }
+            };
+            drop(event_source);
+            let _ = tx.send(terminal).await;
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -293,6 +313,25 @@ struct GeminiGenerationConfig {
     max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiStreamEvent {
+    #[serde(default)]
+    candidates: Vec<GeminiStreamCandidate>,
+    error: Option<GeminiErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiStreamCandidate {
+    content: Option<GeminiStreamContent>,
+    #[serde(rename = "finishReason")]
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiStreamContent {
+    parts: Option<Vec<GeminiPart>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -332,10 +371,6 @@ mod tests {
     use httpmock::MockServer;
     use serde_json::json;
 
-    fn network_tests_enabled() -> bool {
-        matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")
-    }
-
     fn request() -> GenerateRequest {
         GenerateRequest {
             prompt: "Say hello".to_string(),
@@ -348,11 +383,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_calls_gemini_generate_content_endpoint() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let mock = server
             .mock_async(|when, then| {
@@ -379,11 +409,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_reads_sse_and_emits_delta_chunks() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let sse = concat!(
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}]}}]}\n\n",
@@ -424,15 +449,11 @@ mod tests {
             }
         );
         assert_eq!(done, StreamChunk::Done);
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
     async fn generate_maps_non_success_status_to_provider_error() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         server
             .mock_async(|when, then| {

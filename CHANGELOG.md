@@ -125,6 +125,11 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Rust streaming adapters now end after the first completion or error and stop reading when the caller drops the stream.
+  Streaming generation requests require the final provider URL. They do not follow redirects or reconnect to repeat the POST.
+- OpenAI embedding responses now validate the number of vectors, their indices and their widths before returning results.
+  Batch vectors follow input order. Known v3 models receive a requested nondefault width.
+- The `test-provider` CLI command accepts `-p` or `--provider` together with `--prompt`.
 - A2A discovery now applies the requested team to both the page and its total count.
   The `nexis-a2a` crate builds independently in the workspace. Existing `nexis_ai::a2a` imports use the same Rust types.
 - Rust protocol messages now reject malformed member IDs during JSON decoding. For example, `nexis:human` lacks an identifier.

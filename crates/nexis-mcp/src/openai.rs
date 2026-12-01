@@ -1,15 +1,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
-use nexis_ai::{
-    AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
-};
+use nexis_ai::{AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream};
 use reqwest::StatusCode;
-use reqwest_eventsource::{Event, RequestBuilderExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 const OPENAI_CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com";
@@ -18,6 +12,7 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini";
 #[derive(Debug, Clone)]
 pub struct OpenAIProvider {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     api_key: String,
     base_url: String,
 }
@@ -29,6 +24,7 @@ impl OpenAIProvider {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .expect("reqwest client should build"),
+            stream_client: crate::build_stream_client(),
             api_key: api_key.into(),
             base_url: DEFAULT_OPENAI_BASE_URL.to_string(),
         }
@@ -125,72 +121,29 @@ impl AIProvider for OpenAIProvider {
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
         let payload = self.payload(req, true);
         let request = self
-            .client
+            .stream_client
             .post(self.endpoint())
             .bearer_auth(&self.api_key)
             .json(&payload);
 
-        let mut event_source = request
-            .eventsource()
-            .map_err(|err| ProviderError::Transport(err.to_string()))?;
+        crate::stream_request(request, parse_stream_event)
+    }
+}
 
-        let (tx, rx) = mpsc::channel::<Result<StreamChunk, ProviderError>>(32);
-        tokio::spawn(async move {
-            let mut done_sent = false;
-
-            while let Some(event) = event_source.next().await {
-                match event {
-                    Ok(Event::Open) => continue,
-                    Ok(Event::Message(message)) => {
-                        if message.data == "[DONE]" {
-                            let _ = tx.send(Ok(StreamChunk::Done)).await;
-                            done_sent = true;
-                            event_source.close();
-                            break;
-                        }
-
-                        let chunk = match serde_json::from_str::<OpenAIChatCompletionChunk>(
-                            &message.data,
-                        ) {
-                            Ok(chunk) => chunk,
-                            Err(err) => {
-                                let _ = tx.send(Err(ProviderError::Decode(err.to_string()))).await;
-                                event_source.close();
-                                break;
-                            }
-                        };
-
-                        if let Some(choice) = chunk.choices.into_iter().next() {
-                            if let Some(text) = choice.delta.content {
-                                if !text.is_empty() {
-                                    let _ = tx.send(Ok(StreamChunk::Delta { text })).await;
-                                }
-                            }
-
-                            if choice.finish_reason.is_some() {
-                                let _ = tx.send(Ok(StreamChunk::Done)).await;
-                                done_sent = true;
-                                event_source.close();
-                                break;
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx
-                            .send(Err(ProviderError::Transport(err.to_string())))
-                            .await;
-                        event_source.close();
-                        break;
-                    }
-                }
-            }
-
-            if !done_sent {
-                let _ = tx.send(Ok(StreamChunk::Done)).await;
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+fn parse_stream_event(_event: &str, data: &str) -> Result<(Option<String>, bool), ProviderError> {
+    if data == "[DONE]" {
+        return Ok((None, true));
+    }
+    let event = serde_json::from_str::<OpenAIStreamEvent>(data)
+        .map_err(|error| ProviderError::Decode(error.to_string()))?;
+    match event {
+        OpenAIStreamEvent::Chunk(chunk) => {
+            let choice = chunk.choices.into_iter().next();
+            Ok(choice.map_or((None, false), |choice| {
+                (choice.delta.content, choice.finish_reason.is_some())
+            }))
+        }
+        OpenAIStreamEvent::Error(error) => Err(ProviderError::Message(error.error.message)),
     }
 }
 
@@ -229,6 +182,13 @@ struct OpenAIResponseMessage {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OpenAIStreamEvent {
+    Error(OpenAIErrorEnvelope),
+    Chunk(OpenAIChatCompletionChunk),
+}
+
+#[derive(Debug, Deserialize)]
 struct OpenAIChatCompletionChunk {
     choices: Vec<OpenAIChunkChoice>,
 }
@@ -263,10 +223,6 @@ mod tests {
     use nexis_ai::{AIProvider, GenerateRequest, StreamChunk};
     use serde_json::json;
 
-    fn network_tests_enabled() -> bool {
-        matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")
-    }
-
     fn request() -> GenerateRequest {
         GenerateRequest {
             prompt: "Say hello".to_string(),
@@ -279,11 +235,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_calls_openai_chat_completions_endpoint() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let mock = server
             .mock_async(|when, then| {
@@ -314,11 +265,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_reads_sse_and_emits_delta_chunks() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         let sse = concat!(
             "data: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n",
@@ -358,15 +304,11 @@ mod tests {
             }
         );
         assert_eq!(done, StreamChunk::Done);
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
     async fn generate_maps_non_success_status_to_provider_error() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start_async().await;
         server
             .mock_async(|when, then| {

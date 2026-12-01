@@ -14,17 +14,11 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 async-trait = { workspace = true }
-tracing = { workspace = true }
-thiserror = { workspace = true }
-anyhow = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
-reqwest-eventsource = "0.6"
+reqwest-eventsource = { workspace = true }
 
-nexis-protocol = { workspace = true }
-nexis-ai = { path = "../nexis-ai" }
+nexis-ai = { workspace = true }
 
 [dev-dependencies]
-tokio-test = "0.4"
-mockall = { workspace = true }
 httpmock = { workspace = true }

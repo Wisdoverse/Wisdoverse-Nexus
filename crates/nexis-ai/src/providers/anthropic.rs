@@ -4,7 +4,6 @@
 //! with support for streaming responses.
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -14,6 +13,8 @@ use crate::{
     AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
 };
 
+use super::sse::{stream_request, StreamError};
+
 const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com/v1";
 const DEFAULT_MODEL: &str = "claude-3-5-sonnet-20241022";
 const API_VERSION: &str = "2023-06-01";
@@ -22,6 +23,7 @@ const API_VERSION: &str = "2023-06-01";
 #[derive(Debug)]
 pub struct AnthropicProvider {
     client: Client,
+    stream_client: Client,
     api_key: String,
     base_url: String,
     default_model: String,
@@ -55,6 +57,7 @@ impl AnthropicProvider {
 
         Self {
             client,
+            stream_client: super::build_stream_client(false),
             api_key: api_key.into(),
             base_url: base_url.into(),
             default_model: default_model.into(),
@@ -129,42 +132,39 @@ struct Usage {
 }
 
 #[derive(Debug, Deserialize)]
-struct StreamEventEnvelope {
-    #[serde(rename = "type")]
-    event_type: String,
-    #[serde(default)]
-    delta: Option<DeltaContent>,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StreamEvent {
+    ContentBlockDelta {
+        delta: Option<DeltaContent>,
+    },
+    MessageStop,
+    Error {
+        error: StreamError,
+    },
+    #[serde(other)]
+    Other,
 }
 
-/// Anthropic Delta Content
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct DeltaContent {
     #[serde(rename = "type")]
     delta_type: String,
-    #[serde(default)]
     text: Option<String>,
 }
 
-fn parse_stream_chunk(data: &str) -> Result<Option<StreamChunk>, ProviderError> {
-    let event: StreamEventEnvelope =
-        serde_json::from_str(data).map_err(|e| ProviderError::Decode(e.to_string()))?;
+pub(super) fn parse_stream_chunk(data: &str) -> Result<Option<StreamChunk>, ProviderError> {
+    let event: StreamEvent =
+        serde_json::from_str(data).map_err(|error| ProviderError::Decode(error.to_string()))?;
 
-    match event.event_type.as_str() {
-        "content_block_delta" => {
-            if let Some(delta) = event.delta {
-                if delta.delta_type == "text_delta" {
-                    if let Some(text) = delta.text {
-                        if !text.is_empty() {
-                            return Ok(Some(StreamChunk::Delta { text }));
-                        }
-                    }
-                }
-            }
-            Ok(None)
-        }
-        "message_stop" => Ok(Some(StreamChunk::Done)),
-        _ => Ok(None),
+    match event {
+        StreamEvent::ContentBlockDelta { delta } => Ok(delta
+            .filter(|delta| delta.delta_type == "text_delta")
+            .and_then(|delta| delta.text)
+            .filter(|text| !text.is_empty())
+            .map(|text| StreamChunk::Delta { text })),
+        StreamEvent::MessageStop => Ok(Some(StreamChunk::Done)),
+        StreamEvent::Error { error } => Err(ProviderError::Message(error.message)),
+        StreamEvent::Other => Ok(None),
     }
 }
 
@@ -235,8 +235,6 @@ impl AIProvider for AnthropicProvider {
     }
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
-        use reqwest_eventsource::{Event, EventSource};
-
         let anthropic_req = MessagesRequest {
             model: self.get_model(&req),
             messages: vec![AnthropicMessage {
@@ -247,33 +245,15 @@ impl AIProvider for AnthropicProvider {
             stream: Some(true),
         };
 
-        let client = self.client.clone();
-        let endpoint = self.endpoint("/messages");
-        let api_key = self.api_key.clone();
-
-        let event_source = EventSource::new(
-            client
-                .post(&endpoint)
-                .header("x-api-key", &api_key)
+        stream_request(
+            self.stream_client
+                .post(self.endpoint("/messages"))
+                .header("x-api-key", &self.api_key)
                 .header("anthropic-version", API_VERSION)
                 .header("content-type", "application/json")
                 .json(&anthropic_req),
+            parse_stream_chunk,
         )
-        .map_err(|e| ProviderError::Transport(e.to_string()))?;
-
-        let stream = event_source.filter_map(|event| async move {
-            match event {
-                Ok(Event::Open) => None,
-                Ok(Event::Message(msg)) => match parse_stream_chunk(&msg.data) {
-                    Ok(Some(chunk)) => Some(Ok(chunk)),
-                    Ok(None) => None,
-                    Err(err) => Some(Err(err)),
-                },
-                Err(e) => Some(Err(ProviderError::Transport(e.to_string()))),
-            }
-        });
-
-        Ok(Box::pin(stream))
     }
 }
 
@@ -284,10 +264,6 @@ mod tests {
     use futures::StreamExt;
     use httpmock::prelude::*;
     use serde_json::json;
-
-    fn network_tests_enabled() -> bool {
-        matches!(std::env::var("NEXIS_RUN_NETWORK_TESTS"), Ok(value) if value == "1")
-    }
 
     #[test]
     fn provider_creation_explicit() {
@@ -307,11 +283,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_calls_anthropic_api() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start();
 
         let mock = server.mock(|when, then| {
@@ -356,11 +327,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_handles_api_error() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start();
 
         server.mock(|when, then| {
@@ -394,11 +360,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_emits_chunks() {
-        if !network_tests_enabled() {
-            eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
-            return;
-        }
-
         let server = MockServer::start();
 
         let mock = server.mock(|when, then| {
@@ -475,6 +436,9 @@ mod tests {
     #[test]
     fn parse_stream_chunk_ignores_non_text_events() {
         let chunk = parse_stream_chunk(r#"{"type":"ping"}"#).unwrap();
+        assert_eq!(chunk, None);
+
+        let chunk = parse_stream_chunk(r#"{"type":"future_event","delta":[1,2]}"#).unwrap();
         assert_eq!(chunk, None);
     }
 }
