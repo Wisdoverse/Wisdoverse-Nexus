@@ -151,6 +151,50 @@ storage intact. QG-06 concerns storage loss and restoration from the scheduled
 backup; record the backup's consistency boundary and actual artifact counts.
 One successful drill or soak does not establish a longer-term availability claim.
 
+### Local room workload
+
+Run the Linux harness from the repository root. It starts one fresh in-memory gateway on loopback.
+It creates ten rooms and ten authenticated WebSocket subscribers per room. It disables model use and external storage.
+Record the exact release build and host allocation with the report.
+
+```bash
+python3 -m venv .cache/qp1-venv
+.cache/qp1-venv/bin/python -m pip install -r tests/smoke/requirements.txt
+CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p nexis-gateway
+.cache/qp1-venv/bin/python -m unittest discover -s tests/smoke -p test_qp1_room_load.py
+.cache/qp1-venv/bin/python tests/smoke/qp1_room_load.py --smoke --gateway-revision "$(git rev-parse HEAD)"
+```
+
+Omit `--smoke` for one 5-minute warm-up and 30-minute measurement.
+Repeat the full measurement three times on the dedicated allocation above.
+Preserve `artifacts/qp1/report.json` after each run. Include the build command, resource limits, host and network details.
+The report records the declared gateway revision and the binary digest. Verify both against the tested release build.
+
+The short smoke uses the same topology with two seconds of warm-up and five seconds of measurement.
+It schedules ten writes, two room lists and two history reads per second.
+The full measurement schedules 50 writes, ten room lists and ten history reads per second.
+The 1 KiB message text includes a unique sequence number.
+The harness starts from empty rooms and retains warm-up writes. History reads include the full room history.
+The full run schedules 105,000 writes, including warm-up. It uses no retries or background deletions.
+
+The schedule uses absolute times and a 160-request in-flight limit.
+It reports late launches and counts each expired or capacity-limited slot in the planned total.
+The report gives HTTP outcomes and status counts, successful p50/p95/p99 latency, and launch delay.
+Read the attempted-request fraction for QG-03 alongside the planned fraction. The planned fraction includes unsent slots and launch delay.
+Use the latency gates above on the HTTP success and WebSocket send-to-recipient samples. Review their denominators before assessing a gate.
+
+Each measurement write has ten planned deliveries, including the sender's subscription.
+The WebSocket report counts on-time and late arrivals, missing deliveries, duplicates, and acknowledgements with a different message ID.
+It retains arrivals from unconfirmed HTTP writes. A valid acknowledgement can arrive after the HTTP deadline.
+The report includes unsent writes and WebSocket disconnects per subscriber.
+The two-second delivery deadline starts at the planned write time. The final drain allows two more seconds after the last deadline.
+A missing delivery has no matching event before the drain ends.
+
+The resource section records gateway resident set size (RSS) and CPU time at one-second intervals during measurement.
+It includes actual sample offsets, the sampled RSS peak, the process lifetime RSS peak, and mean CPU cores.
+The harness records measurements. QP-1 qualification requires all three runs and the configuration above.
+A short smoke does not qualify QP-1 or supply the bounded-working-set evidence for the 24-hour soak.
+
 ### SLI and Error Budget Policy
 
 Gateway SLI = good eligible requests / all eligible requests. Eligible requests
