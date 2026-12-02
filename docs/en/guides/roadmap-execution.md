@@ -130,7 +130,7 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
 | #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
 | #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
-| #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Fixed adapter contract tests |
+| #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Generated text prefixes and three textless completion forms across both public Gemini adapters. Fixed contract tests for distinct public types and connection isolation. |
 
 The Python traces use a controlled clock and an independent source event log.
 The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.

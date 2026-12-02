@@ -19,7 +19,7 @@ fn request() -> GenerateRequest {
 
 async fn chunks(
     make_provider: impl FnOnce(String) -> Box<dyn AIProvider>,
-    body: &'static str,
+    body: &str,
 ) -> Vec<Result<StreamChunk, ProviderError>> {
     let server = MockServer::start_async().await;
     let mock = server
@@ -163,32 +163,52 @@ fn gemini_public_types_allow_distinct_trait_impls() {
 }
 
 #[tokio::test]
-async fn gemini_accepts_finish_only_frames_after_text() {
-    let bodies = [
-        concat!(
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
-            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
-            "data: invalid-json\n\n",
-        ),
-        concat!(
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
-            "data: {\"candidates\":[{\"content\":{},\"finishReason\":\"STOP\"}]}\n\n",
-        ),
-        concat!(
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"last\"}]}}]}\n\n",
-            "data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n",
-        ),
+async fn gemini_textless_completion_preserves_generated_prefixes() {
+    use std::fmt::Write;
+
+    let providers: [(_, ProviderFactory); 2] = [
+        ("nexis-mcp", gemini),
+        ("nexis-ai", |base| {
+            Box::new(nexis_ai::mcp::GeminiProvider::new("test-key").with_base_url(base))
+        }),
     ];
-    for body in bodies {
-        assert_eq!(
-            chunks(gemini, body).await,
-            vec![
+    let terminals = [
+        r#"{"finishReason":"STOP"}"#,
+        r#"{"content":{},"finishReason":"STOP"}"#,
+        r#"{"content":{"parts":[]},"finishReason":"STOP"}"#,
+    ];
+    let tail = r#"data: {"candidates":[{"content":{"parts":[{"text":"after completion"}]}}]}"#;
+    let texts = ["first", "你好🙂", "\"quoted\""];
+    for len in 0..=texts.len() {
+        let texts = &texts[..len];
+        let mut prefix = String::new();
+        for frame in texts.chunks(2) {
+            let parts: Vec<_> = frame
+                .iter()
+                .map(|text| serde_json::json!({"text": text}))
+                .collect();
+            let event = serde_json::json!({"candidates": [{"content": {"parts": parts}}]});
+            writeln!(prefix, "data: {event}\n").unwrap();
+        }
+        let expected: Vec<_> = texts
+            .iter()
+            .map(|text| {
                 Ok(StreamChunk::Delta {
-                    text: "last".into()
-                }),
-                Ok(StreamChunk::Done),
-            ]
-        );
+                    text: (*text).into(),
+                })
+            })
+            .chain(std::iter::once(Ok(StreamChunk::Done)))
+            .collect();
+        for terminal in terminals {
+            let body = format!("{prefix}data: {{\"candidates\":[{terminal}]}}\n\n{tail}\n\n");
+            for (provider, make_provider) in providers {
+                assert_eq!(
+                    chunks(make_provider, &body).await,
+                    expected,
+                    "{provider}: prefix={texts:?}, terminal={terminal}",
+                );
+            }
+        }
     }
 }
 
