@@ -131,6 +131,7 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
 | #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
 | #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Generated text prefixes and three textless completion forms across both public Gemini adapters. Fixed contract tests for distinct public types and connection isolation. |
+| #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
 
 The Python traces use a controlled clock and an independent source event log.
 The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.

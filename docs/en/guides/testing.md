@@ -90,6 +90,13 @@ The Rust Test job runs both checks. Record each model's ordered verdicts in
 model's assumptions. A verdict of `sat` identifies an expected counterexample.
 The results apply only to the encoded assumptions and properties.
 
+The context window model for #166 relates cumulative token release to the
+reference loop's saturating subtraction. It proves prefix equivalence when
+token weights are nonnegative and their running sums fit in Rust `usize`.
+Its counterexample has two 3-token messages in a 4-token window. The policy
+keeps the last old message. The model covers prefix selection. The Rust
+finite enumeration tests the implementation separately.
+
 The billing property test uses a temporary SQLite database. It checks the
 request log and daily usage totals after each generated write or database
 rejection. The implementation and its database behavior have separate test
