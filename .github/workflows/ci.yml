@@ -152,6 +152,11 @@ jobs:
       - name: Build TypeScript SDK
         run: pnpm --filter @wisdoverse/nexus-sdk build
 
+      - name: Check SDK release receipts and tarball consumer
+        run: |
+          node --test scripts/sdk-release.test.mjs
+          node scripts/sdk-release.mjs local
+
       - name: Build documentation site
         run: pnpm --dir docs docs:build
 
@@ -484,6 +489,9 @@ jobs:
           tags: nexis-gateway:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
+
+      - name: Check loaded gateway readiness
+        run: bash scripts/check_gateway_image.sh nexis-gateway:latest
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0

@@ -2,6 +2,11 @@
   "name": "@wisdoverse/nexus-sdk",
   "version": "0.1.0",
   "description": "TypeScript SDK for Wisdoverse Nexus API",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wisdoverse/Wisdoverse-Nexus.git",
+    "directory": "sdk/typescript"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

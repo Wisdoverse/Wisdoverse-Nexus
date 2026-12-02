@@ -334,6 +334,32 @@ Verify a fresh installation of the published image and SDK. A configured
 SBOM/provenance workflow must produce verifiable artifacts before being marked
 complete. Keep signed provenance, artifact identity, and source commit linked.
 
+### Release artifact receipts
+
+The Node CI job builds the SDK and installs its tarball in a fresh consumer.
+The consumer checks the runtime exports and compiles against the installed types.
+The container scan job runs an isolated readiness check against its loaded image.
+Run these checks locally after installing workspace dependencies and loading the gateway image.
+
+```bash
+pnpm --filter @wisdoverse/nexus-sdk build
+node --test scripts/sdk-release.test.mjs
+node scripts/sdk-release.mjs local
+bash scripts/check_gateway_image.sh nexis-gateway:latest
+```
+
+The tag workflow uses the built image name and digest from BuildKit.
+It signs the digest with GitHub artifact attestation and retains the BuildKit reports.
+The release job pulls that digest anonymously and verifies the signer workflow and source commit.
+It then runs the isolated `/ready` check against that same digest.
+Make the GHCR package public for the anonymous pull.
+
+The SDK uses its manifest version. The publish job packs once and publishes that tarball only when npm reports the package or version absent.
+For an existing version, the job requires matching integrity and verified provenance for that version.
+The SDK publish job installs the exact npm version in a fresh consumer and runs `npm audit signatures`.
+It passes the verified integrity and original source to the release job as a receipt.
+Release notes use the two verified receipts. Publication and hosted signature verification remain pending for the first release.
+
 Record gates in a machine-readable report, for example:
 
 ```json

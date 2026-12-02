@@ -333,6 +333,27 @@ CI/测试 URL、审阅者/DRI、例外处理和启用/恢复结果。验证发�
 已配置的 SBOM/provenance 工作流只有实际生成可验证产物后才可标记完成，
 签名 provenance、产物身份和源码提交应相互关联。
 
+### 发布产物回执
+
+Node CI 作业构建 SDK，并在全新消费者目录中安装打包文件。检查运行时导出，并编译使用已安装类型的代码。
+容器扫描作业使用已加载的镜像执行隔离的就绪检查。安装工作区依赖并加载网关镜像后，可在本地运行以下命令。
+
+```bash
+pnpm --filter @wisdoverse/nexus-sdk build
+node --test scripts/sdk-release.test.mjs
+node scripts/sdk-release.mjs local
+bash scripts/check_gateway_image.sh nexis-gateway:latest
+```
+
+标签工作流使用 BuildKit 输出的镜像名和摘要。GitHub 产物证明为摘要签名，BuildKit 报告仍会保留。
+GitHub Release 作业按摘要匿名拉取镜像，核验签名工作流和源码提交，再对同一摘要的镜像执行隔离的 `/ready` 检查。
+匿名拉取要求镜像包在 GHCR 公开。
+
+SDK 使用清单中的版本。发布作业只打包一次，仅在 npm 报告包或版本不存在时发布该归档。
+已有版本必须通过完整性比对及该版本的 provenance 验证。SDK 发布作业在全新消费者目录安装精确 npm 版本，并执行 `npm audit signatures`。
+SDK 发布作业将已核验的完整性及原发布来源通过回执传给 GitHub Release 作业。
+发布说明使用两份已核验的回执。首次正式发布及托管验签仍待执行。
+
 门槛记录使用机器可读报告，例如：
 
 ```json

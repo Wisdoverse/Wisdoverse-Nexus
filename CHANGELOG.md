@@ -45,6 +45,7 @@ versions. Breaking changes must be called out in release notes.
 ### Changed
 
 - Context window truncation removes the oldest message prefix in one pass.
+- GitHub release notes record the signed gateway digest and the verified npm SDK version, integrity, and source.
 - In-memory rooms now use a per-room index to resolve explicit assistant sources and reply targets. Long room histories retain their original ordering.
 - In-memory room message writes remove expired retry keys in acceptance order.
   Active keys keep their original message ID and 60-minute deadline on replay.
