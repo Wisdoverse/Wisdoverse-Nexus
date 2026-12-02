@@ -95,8 +95,8 @@ agent action; require human approval for writes and external side effects.
 
 ### Results and remaining gates
 
-- From `5ffd1ca` to the RD-020 source tree in PR #171, tracked source grew from
-  53,526 to 55,187 physical lines, above the 26,763-line target. The count
+- Tracked source grew from 53,526 physical lines at `5ffd1ca` to 55,187 in PR #171.
+  The two M1 regression properties bring the count to 55,227 lines, above the 26,763-line target. The count
   includes tests, blank lines, and comments in `rs`, `ts`, `tsx`, `js`, `jsx`,
   `mjs`, `py`, `sh`, `sql`, `proto`, `css`, `html`, and `vue` files. Among
   changed production TS and TSX files in `apps/web/src`, `apps/mobile/src`,
@@ -109,8 +109,8 @@ agent action; require human approval for writes and external side effects.
   speedup. The zero- and one-eviction control ranges included parity.
   [Benchmark report](performance/benchmark-report.md)
 - Six SMT models returned 15 verdicts under their stated assumptions. The
-  historical review covers 30 mainline commits and a separate 176-commit
-  archive. Large mixed patches limit attribution to individual fixes, and
+  historical inventory covers 300 distinct commits. It includes 30 mainline commits, 176 archived commits,
+  and 94 topic commits from 24 merged PRs. Large mixed patches limit attribution to individual fixes, and
   unpreserved history falls outside the review. A real-user pilot, a dedicated
   QP-1 run, and signature verification of public release artifacts await
   measured results. [Execution standard](guides/roadmap-execution.md) · [Testing guide](guides/testing.md)
