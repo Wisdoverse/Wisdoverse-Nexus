@@ -50,6 +50,28 @@ curl http://localhost:8080/health
 docker compose down
 ```
 
+### 房间处理器监控
+
+使用 `docker compose -f deploy/docker-compose.yml up -d` 启动开发监控栈。
+该配置加载 `ops/observability/prometheus-alert-rules.yaml`。
+导入仓库中的任一 Grafana 仪表盘，再选择该 Prometheus 实例作为数据源。
+房间处理器不可用比例使用 `nexis_room_handler_unavailable_ratio` 记录规则。
+分子为五分钟内的服务不可用结果，分母为同一组七个处理器的成功与服务不可用结果之和。
+处理器覆盖创建、获取、列出和删除房间、邀请成员、列出消息和发送消息。
+指标排除鉴权和参数错误、外层 HTTP 5xx 指标以及 AI 操作。
+没有纳入统计的完成请求时，指标无数据。
+
+比例超过 5% 并持续 10 分钟时，`NexisRoomHandlerHighUnavailableRatio` 触发。
+每分钟一次创建房间 503、零成功时，修正后的比例为 100%。
+旧查询重复统计两条错误事件，并将分母下限设为每秒一次，显示 3.33%。
+客户端成功率和超时统计见 [QG-03](../guides/roadmap-execution.md#sli-与错误预算策略)。
+
+应用 Compose 变更后，检查已加载规则。
+
+```bash
+curl -fsS http://localhost:9090/api/v1/rules
+```
+
 ## 验证 Node Workspace
 
 ```bash

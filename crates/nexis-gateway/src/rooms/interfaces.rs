@@ -160,6 +160,20 @@ pub fn routes<S>() -> Router<S>
 where
     S: RoomInterfaceState,
 {
+    // Export zero counters before the first scrape so sparse outcomes have a baseline.
+    for operation in [
+        "create_room",
+        "delete_room",
+        "get_room",
+        "invite_member",
+        "list_messages",
+        "list_rooms",
+        "send_message",
+    ] {
+        OPERATION_THROUGHPUT_TOTAL.with_label_values(&[operation]);
+        OPERATION_ERRORS_TOTAL.with_label_values(&[operation, "unavailable"]);
+    }
+
     Router::new()
         .route("/v1/rooms", get(list_rooms::<S>).post(create_room::<S>))
         .route(
@@ -350,9 +364,10 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
+    let operation = "get_room";
     let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
-        Err(error) => return room_command_error_response("get_room", error, started),
+        Err(error) => return room_command_error_response(operation, error, started),
     };
 
     let room = details.room;
@@ -376,6 +391,7 @@ where
         tenant_id: room.tenant_id,
     };
 
+    record_operation_success(operation, started);
     (StatusCode::OK, Json(response)).into_response()
 }
 
@@ -388,9 +404,10 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
+    let operation = "list_messages";
     let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
-        Err(error) => return room_command_error_response("list_messages", error, started),
+        Err(error) => return room_command_error_response(operation, error, started),
     };
     let messages: Vec<_> = details
         .messages
@@ -403,6 +420,7 @@ where
             reply_to: message.reply_to,
         })
         .collect();
+    record_operation_success(operation, started);
     (StatusCode::OK, Json(messages)).into_response()
 }
 
@@ -421,10 +439,10 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
-    if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
-        return room_command_error_response("invite_member", error, started);
-    }
     let operation = "invite_member";
+    if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
+        return room_command_error_response(operation, error, started);
+    }
     let result = match state
         .rooms()
         .invite_member(InviteMemberCommand {
@@ -442,6 +460,7 @@ where
         member_id: result.member_id,
     };
 
+    record_operation_success(operation, started);
     (StatusCode::OK, Json(response)).into_response()
 }
 
@@ -461,13 +480,14 @@ where
     let limit = query.limit.unwrap_or(100).min(1000);
     let offset = query.offset.unwrap_or(0);
     let started = Instant::now();
+    let operation = "list_rooms";
     let result = match state
         .rooms()
         .list_rooms_for(&user.member_id, limit, offset)
         .await
     {
         Ok(result) => result,
-        Err(error) => return room_command_error_response("list_rooms", error, started),
+        Err(error) => return room_command_error_response(operation, error, started),
     };
 
     let rooms = result
@@ -486,6 +506,7 @@ where
         total: result.total,
     };
 
+    record_operation_success(operation, started);
     (StatusCode::OK, Json(response)).into_response()
 }
 
@@ -503,13 +524,14 @@ where
     S: RoomInterfaceState,
 {
     let started = Instant::now();
-    if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
-        return room_command_error_response("delete_room", error, started);
-    }
     let operation = "delete_room";
+    if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
+        return room_command_error_response(operation, error, started);
+    }
     if let Err(error) = state.delete_room_data(&id).await {
         return room_command_error_response(operation, error, started);
     }
 
+    record_operation_success(operation, started);
     (StatusCode::NO_CONTENT, ()).into_response()
 }

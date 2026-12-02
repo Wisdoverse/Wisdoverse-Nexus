@@ -1,4 +1,13 @@
 {
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
   "annotations": {
     "list": []
   },
@@ -229,10 +238,22 @@
       },
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 24 },
       "id": 9,
-      "title": "Error Rate",
+      "title": "Operation Errors per Second",
       "type": "timeseries",
       "targets": [
         { "expr": "rate(nexis_operation_errors_total[1m])", "legendFormat": "{{operation}} - {{error_type}}", "refId": "A" }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "description": "Share of counted room handler completions with a service-unavailable result over 5 minutes. Client timeouts are measured separately for QG-03.",
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
+      "id": 10,
+      "title": "Room Handler Unavailable Ratio",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "nexis_room_handler_unavailable_ratio", "refId": "A" }
       ]
     }
   ],

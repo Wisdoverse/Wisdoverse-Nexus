@@ -14,7 +14,7 @@ perform before production use.
 | `deploy/docker-compose.yml` | Development stack with PostgreSQL, Redis, Prometheus, and Grafana |
 | `deploy/docker-compose.prod.yml` | Production-oriented Compose example |
 | `deploy/helm/nexis-gateway/` | Helm chart for the gateway |
-| `deploy/prometheus.yml` | Prometheus scrape configuration |
+| `deploy/prometheus.yml` | Prometheus scrape and rule configuration |
 | `deploy/grafana/dashboards/` | Grafana dashboard assets |
 
 ## Local Gateway
@@ -111,6 +111,27 @@ Example:
 ```bash
 curl http://localhost:8080/health
 curl http://localhost:8080/metrics
+```
+
+### Room handler monitoring
+
+The development Compose profile loads `ops/observability/prometheus-alert-rules.yaml`.
+Import either Grafana dashboard and select that Prometheus instance as its data source.
+The Room Handler Unavailable Ratio panel uses the recording rule `nexis_room_handler_unavailable_ratio`.
+The rule divides service-unavailable completions by successful plus service-unavailable completions over five minutes.
+It covers create, get, list, and delete room, invite member, list messages, and send message.
+It excludes authentication and validation failures, outer HTTP 5xx metrics, and AI operations.
+A window with zero counted completions has no ratio sample.
+
+`NexisRoomHandlerHighUnavailableRatio` fires after the ratio exceeds 5% for 10 minutes.
+One create-room 503 per minute with zero successes now shows 100%.
+The previous query showed 3.33% because it counted each failure twice and floored the denominator at one request per second.
+Use [QG-03](../guides/roadmap-execution.md#sli-and-error-budget-policy) for the client-observed success objective and timeout accounting.
+
+Check the loaded rules after applying the Compose change.
+
+```bash
+curl -fsS http://localhost:9090/api/v1/rules
 ```
 
 ## Production Checklist

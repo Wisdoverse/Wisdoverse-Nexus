@@ -139,6 +139,8 @@ versions. Breaking changes must be called out in release notes.
 - The context crate's `metrics` feature records truncation when no summarizer is configured.
 - Remove multiple configured AI mentions from the same prompt while preserving the original text between mentions.
 - Register background indexing tasks before dispatch so fast completion clears the pending count.
+- Count successful completions for all seven room handlers. Show their service-unavailable
+  ratio in both Grafana dashboards and load its alert in the development Compose profile.
 - Rust streaming adapters now end after the first completion or error and stop reading when the caller drops the stream.
   Streaming generation requests require the final provider URL. They do not follow redirects or reconnect to repeat the POST.
 - OpenAI embedding responses now validate the number of vectors, their indices and their widths before returning results.
