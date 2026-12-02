@@ -63,11 +63,43 @@ describe('WebSocketClient', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
     Object.defineProperty(globalThis, 'WebSocket', {
       value: originalWebSocket,
       configurable: true,
       writable: true,
     })
+  })
+
+  it('uses the Vite override without reading window', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_WS_URL', 'wss://override.example.test/ws')
+    vi.stubGlobal('window', undefined)
+    const { wsClient } = await import('../wsClient')
+
+    wsClient.connect()
+    expect(MockWebSocket.instances[0].url).toBe('wss://override.example.test/ws')
+    wsClient.dispose()
+  })
+
+  it('derives the browser URL and removes its online and offline listeners', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_WS_URL', undefined)
+    const addEventListener = vi.fn()
+    const removeEventListener = vi.fn()
+    vi.stubGlobal('window', {
+      location: { protocol: 'https:', host: 'gateway.example.test:8443' },
+      addEventListener,
+      removeEventListener,
+    })
+    const { wsClient } = await import('../wsClient')
+
+    wsClient.connect()
+    expect(MockWebSocket.instances[0].url).toBe('wss://gateway.example.test:8443/ws')
+    expect(addEventListener.mock.calls.map(([event]) => event)).toEqual(['online', 'offline'])
+    wsClient.dispose()
+    expect(removeEventListener.mock.calls).toEqual(addEventListener.mock.calls)
   })
 
   it('tracks connection state and reconnects with exponential backoff', () => {

@@ -82,10 +82,18 @@ pnpm --filter @wisdoverse/nexus-mobile typecheck
 pnpm --filter @wisdoverse/nexus-mobile test
 ```
 
-### 共享房间助手
+### 共享客户端核心
 
-在 `packages/room-agent` 修改共享控制器、请求适配器和测试。
-修改后，在 Web 和移动端分别运行 `src/entities/agent-run` 测试。
+在 `packages/client-core` 修改共享房间助手、WebSocket 状态机、消息类型和会话访问工厂。
+各应用管理自己的 WebSocket 地址、网络监听器和会话访问实例。
+修改后分别运行 Web 和移动端测试。
+
+移除了无调用者的移动端会话刷新和生物识别辅助模块。Web 的会话刷新辅助模块仍有测试覆盖。
+
+以 `5870d3e` 为基线，统计本次改动的实时通信、会话和两份已移除辅助模块的 TypeScript 物理行数。
+生产源码从 723 行降至 406 行。相关测试从 151 行增至 243 行。
+合计从 874 行降至 649 行。
+
 移动端的 npm 锁文件支持在仓库检出目录中单独安装。
 在 `apps/mobile` 运行 `npm ci` 验证该安装路径。
 在工作区运行以下命令，验证原生应用打包。
