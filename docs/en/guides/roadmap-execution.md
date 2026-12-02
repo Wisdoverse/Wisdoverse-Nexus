@@ -112,6 +112,50 @@ Before Validated, record:
 - Observed gate values and unresolved risks. Target changes require a versioned
   rationale and fresh evaluation; retain the earlier failure evidence.
 
+## Historical regression coverage
+
+The public history through `5ffd1ca` contains 30 commits. Five subjects and 25 entries in squash commit messages use the Conventional Commit `fix` type.
+These counts include repeated descriptions. For example, the title of PR #150 mentions recovery, and its body lists nine fixes.
+
+| Change | Behavior or scope | Executable evidence |
+| --- | --- | --- |
+| #49, #155 | Member identifiers preserve every segment. JSON and text parsing accept the same grammar. | Protocol properties `identifiers_preserve_all_segments` and `json_and_text_recognize_the_member_id_grammar` |
+| #55 | Gateway JWT and routing compatibility, Gemini HTTPS and parsed URLs, and CLI lint. | Gateway test suite, CodeQL workflow, and strict Clippy |
+| `d41773f`, #63, #108, #111, #119, #150 | Dependency, compiler, lockfile, Expo, and gateway image maintenance. | Locked builds, Expo compatibility checks, and dependency or image audits for affected artifacts |
+| #150 | SDK observation preserves event order and cursors. It paces requests and honors `Retry-After` within the observation budget. | Python generated traces and TypeScript fixed timing and cancellation tests in `scripts/m2_smoke.sh` |
+| #150 | Gateway event and tool limits and scoped rate limits. | Fixed budget and rate-policy tests |
+| #150 | The provider smoke receipt retains terminal status, failure classification, usage, latency, and cleanup evidence. | `scripts/m2_smoke.sh` checks generated terminal receipts with synthetic HTTP responses. The opt-in live-provider smoke checks a configured model. |
+| #150 | PostgreSQL write locks and recovery SQL. The smoke receipt counts each room and member pair once across owners and invitations. | Fixed storage tests and M3 recovery drills. `scripts/m3_smoke.sh` compares generated counts in temporary PostgreSQL tables with a set model. |
+| #150 | Qdrant replay preserves finite vector components from legacy and current records. | Vector property `legacy_and_current_dense_vectors_preserve_finite_components` |
+| #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
+| #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
+| #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
+| #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Generated text prefixes and three textless completion forms across both public Gemini adapters. Fixed contract tests for distinct public types and connection isolation. |
+| #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
+
+The Python traces use a controlled clock and an independent source event log.
+The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.
+The #55 commit subject also reports a gateway suite repair. Review unlabelled repairs individually.
+Run the applicable build, compatibility, and audit gates for configuration and dependency changes.
+The [testing guide](testing.md) gives the commands for the property tests and models.
+
+The archive at `1e20b2d` contains 176 commits and shares no ancestor with the 30 commits
+reachable from `5ffd1ca`. A search of the archive found 46 candidate titles and 13 more
+candidates in commit bodies. Individual changes can describe several fixes or repeat an earlier
+entry. Repairs without these terms need separate review.
+
+The follow-up review inspected `git show --numstat` and a patch view with generated
+files filtered out for each of the remaining 117 commits. It classified 69 as
+new functionality, 35 as tooling or formatting, and 13 as mixed or uncertain.
+It found no additional ordinary functionality repairs. Large mixed patches limit
+what can be attributed to an individual fix, and external history that was not
+retained falls outside the review.
+
+The review for the archived chat mention (`98d2d4c`) and indexing retry (`f3765e2`)
+records generated mention cases and controlled retry outcomes. [PR #170](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/170)
+The manager diff in `ce2c65a` renames the count used for truncation metrics. The prefix
+removal algorithm predates that commit.
+
 ## Qualification Profile QP-1
 
 QP-1 targets the first supported single-node evaluation path. Before running,

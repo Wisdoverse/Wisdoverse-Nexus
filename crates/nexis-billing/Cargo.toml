@@ -17,5 +17,6 @@ tracing = { workspace = true }
 sha2 = "0.11"
 
 [dev-dependencies]
+proptest = { workspace = true }
 tokio-test = { workspace = true }
 tempfile = "3"

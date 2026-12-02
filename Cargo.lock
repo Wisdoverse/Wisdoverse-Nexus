@@ -2168,6 +2168,7 @@ name = "nexis-billing"
 version = "0.2.0"
 dependencies = [
  "nexis-protocol",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",
