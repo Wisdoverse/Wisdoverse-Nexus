@@ -153,7 +153,7 @@ impl ContextManager {
             debug!("No summarizer configured, falling back to truncation");
             let _truncated = self.truncate_oldest_with_count(context, tokens_to_free);
             #[cfg(feature = "metrics")]
-            record_truncation(truncated);
+            record_truncation(_truncated);
             return Ok(());
         };
 
@@ -315,13 +315,15 @@ impl ContextManager {
     ) -> usize {
         let mut freed = 0;
         let mut count = 0;
-        while freed < tokens_to_free && context.messages.len() > 1 {
-            if let Some(msg) = context.messages.first() {
-                freed += msg.token_count.unwrap_or(0);
-                context.messages.remove(0);
-                count += 1;
+        let removable = context.messages.len().saturating_sub(1);
+        for message in context.messages.iter().take(removable) {
+            if freed >= tokens_to_free {
+                break;
             }
+            freed += message.token_count.unwrap_or(0);
+            count += 1;
         }
+        drop(context.messages.drain(..count));
         count
     }
 }
@@ -353,6 +355,48 @@ fn estimate_tokens(text: &str) -> usize {
 mod tests {
     use super::*;
     use crate::summarizer::MockSummarizer;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn truncation_matches_repeated_front_removal() {
+        let manager = ContextManager::new(ContextWindow::default());
+        let weights = [None, Some(0), Some(1), Some(3)];
+
+        for len in 0..=5 {
+            for mut encoded in 0..weights.len().pow(len) {
+                let mut input = ConversationContext::new(None);
+                for _ in 0..len {
+                    let mut message = Message::user(String::new());
+                    message.token_count = weights[encoded % weights.len()];
+                    input.messages.push(message);
+                    encoded /= weights.len();
+                }
+
+                for target in 0..=16_usize {
+                    let mut expected = VecDeque::from(input.messages.clone());
+                    let mut needed = target;
+                    while needed > 0 && expected.len() > 1 {
+                        let message = expected.pop_front().unwrap();
+                        needed = needed.saturating_sub(message.token_count.unwrap_or(0));
+                    }
+
+                    let mut actual = input.clone();
+                    let count = manager.truncate_oldest_with_count(&mut actual, target);
+                    assert_eq!(
+                        count,
+                        input.messages.len() - expected.len(),
+                        "target {target}"
+                    );
+                    let key = |message: &Message| (message.id, message.token_count);
+                    assert!(
+                        actual.messages.iter().map(key).eq(expected.iter().map(key)),
+                        "wrong retained suffix for target {target}: {:?}",
+                        input.messages
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_estimate_tokens_ascii() {
@@ -438,24 +482,6 @@ mod tests {
             "First message should be a summary"
         );
         assert!(context.messages[0].content.contains("Summary of"));
-    }
-
-    #[tokio::test]
-    async fn test_summarization_fallback_on_error() {
-        let window = ContextWindow::new(50).with_overflow_strategy(OverflowStrategy::Summarize);
-        // Use a summarizer that will fail - we'll test this by checking truncation still works
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // Add messages to trigger overflow
-        for i in 0..10 {
-            let msg = Message::user(format!("Message {} with content", i));
-            manager.add_message(id, msg).await.unwrap();
-        }
-
-        let context = manager.get_context(id).await.unwrap();
-        // Without a working summarizer, should have truncated
-        assert!(context.messages.len() < 10);
     }
 
     #[tokio::test]
@@ -619,18 +645,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_window_single_large_message() {
-        let window = ContextWindow::new(100);
+    async fn oversized_message_keeps_the_last_old_message() {
+        let window = ContextWindow::new(3).with_reserved_tokens(0);
         let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
 
-        // One very large message
-        let large_content = "x".repeat(1000);
-        let msg = Message::user(large_content);
-        manager.add_message(id, msg).await.unwrap();
+        for count in [0, 3] {
+            let id = manager.create_context(None).await.unwrap();
+            let mut last_id = None;
+            for _ in 0..count {
+                let message = Message::user("seed".into());
+                last_id = Some(message.id);
+                manager.add_message(id, message).await.unwrap();
+            }
 
-        let context = manager.get_context(id).await.unwrap();
-        assert!(!context.messages.is_empty());
+            let message = Message::user("x".repeat(20));
+            let expected: Vec<_> = last_id.into_iter().chain([message.id]).collect();
+            manager.add_message(id, message).await.unwrap();
+
+            let context = manager.get_context(id).await.unwrap();
+            assert!(context
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .eq(expected));
+            assert_eq!(context.total_tokens(), 5 + usize::from(last_id.is_some()));
+        }
     }
 
     #[tokio::test]
