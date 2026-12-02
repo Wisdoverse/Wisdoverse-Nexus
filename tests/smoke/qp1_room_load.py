@@ -165,7 +165,7 @@ class Workload:
         self.subscribers.append(Subscriber(room, member, ws, array("d", [0]) * slots, [None] * slots))
 
     async def observe(self, sub):
-        try:
+        with suppress(websockets.ConnectionClosed):
             async for raw in sub.ws:
                 observed = self.clock()
                 if observed > self.start + self.total + DEADLINE + DRAIN:
@@ -197,8 +197,6 @@ class Workload:
                 else:
                     sub.arrivals[slot] = observed
                     sub.message_ids[slot] = self.event_ids.setdefault(message_id, message_id)
-        except websockets.ConnectionClosed:
-            pass
         sub.disconnected = True
 
     async def request(self, kind, index, due, result):
