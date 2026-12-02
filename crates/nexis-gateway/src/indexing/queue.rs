@@ -1,6 +1,6 @@
 //! Background task queue for async indexing operations
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ pub struct QueueStats {
 pub struct IndexingQueue {
     sender: mpsc::Sender<IndexTask>,
     stats: Arc<Mutex<QueueStats>>,
-    pending_tasks: Arc<Mutex<HashMap<Uuid, IndexTask>>>,
+    pending_tasks: Arc<Mutex<HashSet<Uuid>>>,
 }
 
 impl IndexingQueue {
@@ -95,7 +95,7 @@ impl IndexingQueue {
     pub fn new(service: Arc<dyn IndexingService>, buffer_size: usize) -> Self {
         let (sender, mut receiver) = mpsc::channel::<IndexTask>(buffer_size);
         let stats = Arc::new(Mutex::new(QueueStats::default()));
-        let pending_tasks = Arc::new(Mutex::new(HashMap::new()));
+        let pending_tasks = Arc::new(Mutex::new(HashSet::new()));
 
         let stats_clone = stats.clone();
         let pending_clone = pending_tasks.clone();
@@ -124,15 +124,13 @@ impl IndexingQueue {
                             stats.retries += 1;
                             drop(stats);
 
-                            if let Err(e) = sender_clone.send(task.clone()).await {
-                                error!(task_id = %task.id, error = %e, "Failed to re-queue task for retry");
-                                let mut pending = pending_clone.lock().await;
-                                pending.remove(&task.id);
+                            let task_id = task.id;
+                            if let Err(e) = sender_clone.send(task).await {
+                                error!(%task_id, error = %e, "Failed to re-queue task for retry");
                                 let mut stats = stats_clone.lock().await;
                                 stats.failed += 1;
-                            } else {
                                 let mut pending = pending_clone.lock().await;
-                                pending.insert(task.id, task);
+                                pending.remove(&task_id);
                             }
                         } else {
                             error!(task_id = %task.id, "Task failed after max retries");
@@ -163,14 +161,15 @@ impl IndexingQueue {
 
     /// Enqueue a task for background processing
     pub async fn enqueue(&self, task: IndexTask) -> Result<(), IndexingError> {
-        let task_id = task.id;
-        self.sender
-            .send(task.clone())
+        let permit = self
+            .sender
+            .reserve()
             .await
             .map_err(|_| IndexingError::InvalidMessage("Queue channel closed".to_string()))?;
 
-        let mut pending = self.pending_tasks.lock().await;
-        pending.insert(task_id, task);
+        // Register the task before the worker can complete it.
+        self.pending_tasks.lock().await.insert(task.id);
+        permit.send(task);
 
         Ok(())
     }
@@ -249,7 +248,122 @@ impl Default for SyncIndexingQueue {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use nexis_vector::prelude::SearchResult;
+
     use super::*;
+    use crate::indexing::service::IndexingResult;
+
+    struct ScriptedIndexer {
+        failures_before_success: u64,
+        calls: AtomicU64,
+    }
+
+    #[async_trait::async_trait]
+    impl IndexingService for ScriptedIndexer {
+        async fn index_message(
+            &self,
+            _message: &str,
+            _room_id: Uuid,
+            _metadata: serde_json::Value,
+        ) -> IndexingResult<Uuid> {
+            let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            if call < self.failures_before_success {
+                return Err(IndexingError::EmbeddingError(
+                    "scripted failure".to_string(),
+                ));
+            }
+            Ok(Uuid::nil())
+        }
+
+        async fn search(&self, _query: &str, _limit: usize) -> IndexingResult<Vec<SearchResult>> {
+            unreachable!("queue should only index messages")
+        }
+
+        async fn search_in_room(
+            &self,
+            _query: &str,
+            _room_id: Uuid,
+            _limit: usize,
+        ) -> IndexingResult<Vec<SearchResult>> {
+            unreachable!("queue should only index messages")
+        }
+    }
+
+    #[tokio::test]
+    async fn enqueue_registers_pending_before_publishing() {
+        use std::future::{poll_fn, Future};
+        use std::pin::pin;
+        use std::task::Poll;
+
+        let (sender, mut receiver) = mpsc::channel(1);
+        let queue = IndexingQueue {
+            sender,
+            stats: Arc::new(Mutex::new(QueueStats::default())),
+            pending_tasks: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let task = IndexTask::new(
+            "Test message".to_string(),
+            Uuid::nil(),
+            serde_json::json!({}),
+        );
+        let task_id = task.id;
+        let pending = queue.pending_tasks.lock().await;
+        let mut enqueue = pin!(queue.enqueue(task));
+
+        assert!(poll_fn(|cx| Poll::Ready(enqueue.as_mut().poll(cx).is_pending())).await);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        drop(pending);
+        enqueue.await.unwrap();
+        assert_eq!(receiver.try_recv().unwrap().id, task_id);
+        assert_eq!(queue.stats().await.pending, 1);
+    }
+
+    #[tokio::test]
+    async fn background_queue_retries_and_records_terminal_stats() {
+        for (failures, calls, completed, failed) in [(1, 2, 1, 0), (3, 3, 0, 1)] {
+            let service = Arc::new(ScriptedIndexer {
+                failures_before_success: failures,
+                calls: AtomicU64::new(0),
+            });
+            let queue = IndexingQueue::new(service.clone(), 4);
+            queue
+                .enqueue(
+                    IndexTask::new(
+                        "Test message".to_string(),
+                        Uuid::nil(),
+                        serde_json::json!({}),
+                    )
+                    .with_max_retries(3),
+                )
+                .await
+                .unwrap();
+
+            let stats = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let stats = queue.stats().await;
+                    if stats.completed + stats.failed > 0 {
+                        break stats;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("scripted indexing did not reach a terminal state");
+
+            assert_eq!(service.calls.load(Ordering::Relaxed), calls);
+            assert_eq!(stats.completed, completed);
+            assert_eq!(stats.failed, failed);
+            assert_eq!(stats.retries, calls - 1);
+            assert_eq!(stats.pending, 0);
+        }
+    }
 
     #[test]
     fn index_task_creation() {
