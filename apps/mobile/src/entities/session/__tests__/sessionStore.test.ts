@@ -11,6 +11,13 @@ import { authApi } from '../../../shared/api/authApi'
 
 const session = { token: 'synthetic-token', memberId: 'synthetic-member', expiresAt: Date.now() + 60000 }
 
+const restoreSchedules: { callers: number[] }[] = []
+let schedulesOfLength: number[][] = [[]]
+for (let rounds = 1; rounds <= 3; rounds++) {
+  schedulesOfLength = schedulesOfLength.flatMap((schedule) => [1, 2, 3].map((count) => [...schedule, count]))
+  restoreSchedules.push(...schedulesOfLength.map((callers) => ({ callers })))
+}
+
 describe('mobile session lifecycle', () => {
   beforeEach(async () => {
     vi.resetAllMocks()
@@ -44,25 +51,47 @@ describe('mobile session lifecycle', () => {
     expect(useAuthStore.getState()).toMatchObject({ isHydrated: true, isAuthenticated: false, token: null })
   })
 
-  it('preserves the saved credential on a network failure and lets the user retry', async () => {
-    vi.mocked(tokenStorage.getToken).mockResolvedValue(session.token)
-    vi.mocked(authApi.authenticate).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(session)
-    await useAuthStore.getState().restoreSession()
-    expect(tokenStorage.clearToken).not.toHaveBeenCalled()
-    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, isHydrated: true })
-    expect(useAuthStore.getState().restorationError).toContain('retry')
-    await useAuthStore.getState().restoreSession()
-    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, restorationError: null })
-  })
-
-  it('coalesces concurrent restoration requests', async () => {
+  it.each(restoreSchedules)('retries and coalesces restoration with callers $callers', async ({ callers }) => {
     vi.mocked(tokenStorage.getToken).mockResolvedValue(session.token)
     vi.mocked(authApi.authenticate).mockResolvedValue(session)
-    const first = useAuthStore.getState().restoreSession()
-    const second = useAuthStore.getState().restoreSession()
-    expect(first).toBe(second)
-    await first
-    expect(authApi.authenticate).toHaveBeenCalledOnce()
+    const { restoreSession } = useAuthStore.getState()
+
+    for (const [round, count] of callers.entries()) {
+      const offline = round < callers.length - 1
+      let finishValidation!: () => void
+      const validation = new Promise<void>((resolve) => { finishValidation = resolve })
+      const validationStarted = new Promise<void>((resolve) => {
+        vi.mocked(authApi.authenticate).mockImplementationOnce(async () => {
+          resolve()
+          await validation
+          if (offline) throw new Error('offline')
+          return session
+        })
+      })
+
+      const first = restoreSession()
+      const pending = [first]
+      if (count >= 2) pending.push(restoreSession())
+      await Promise.race([validationStarted, first])
+      if (count === 3) pending.push(restoreSession())
+      const restoring = useAuthStore.getState()
+      finishValidation()
+      await Promise.all(pending)
+
+      for (const operation of pending) expect(operation).toBe(first)
+      expect(tokenStorage.getToken).toHaveBeenCalledTimes(round + 1)
+      expect(authApi.authenticate).toHaveBeenCalledTimes(round + 1)
+      expect(authApi.authenticate).toHaveBeenNthCalledWith(round + 1, session.token)
+      expect(tokenStorage.clearToken).not.toHaveBeenCalled()
+      expect(restoring).toMatchObject({ isAuthenticated: false, isHydrated: false, restorationError: null })
+      const restored = useAuthStore.getState()
+      if (offline) {
+        expect(restored).toMatchObject({ isAuthenticated: false, isHydrated: true, token: null, memberId: null })
+        expect(restored.restorationError).toContain('retry')
+      } else {
+        expect(restored).toMatchObject({ ...session, isAuthenticated: true, isHydrated: true, restorationError: null })
+      }
+    }
   })
 
   it('ignores a restoration response arriving after logout', async () => {

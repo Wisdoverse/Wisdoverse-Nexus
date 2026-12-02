@@ -122,6 +122,8 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #49, #155 | Member identifiers preserve every segment. JSON and text parsing accept the same grammar. | Protocol properties `identifiers_preserve_all_segments` and `json_and_text_recognize_the_member_id_grammar` |
 | #55 | Gateway JWT and routing compatibility, Gemini HTTPS and parsed URLs, and CLI lint. | Gateway test suite, CodeQL workflow, and strict Clippy |
 | `d41773f`, #63, #108, #111, #119, #150 | Dependency, compiler, lockfile, Expo, and gateway image maintenance. | Locked builds, Expo compatibility checks, and dependency or image audits for affected artifacts |
+| #110, `105e294` | Concurrent callers share one credential read and validation per attempt. A later attempt restores the saved session after transient network failures. | The mobile session test checks 39 generated schedules with simulated authentication. |
+| #110, `105e294` | During graceful shutdown, each accepted HTTP request receives its complete response. | `shutdown_delivers_all_accepted_http_responses` releases one to four loopback requests individually and checks each response. |
 | #150 | SDK observation preserves event order and cursors. It paces requests and honors `Retry-After` within the observation budget. | Python generated traces and TypeScript fixed timing and cancellation tests in `scripts/m2_smoke.sh` |
 | #150 | Gateway event and tool limits and scoped rate limits. | Fixed budget and rate-policy tests |
 | #150 | The provider smoke receipt retains terminal status, failure classification, usage, latency, and cleanup evidence. | `scripts/m2_smoke.sh` checks generated terminal receipts with synthetic HTTP responses. The opt-in live-provider smoke checks a configured model. |
@@ -133,6 +135,9 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Generated text prefixes and three textless completion forms across both public Gemini adapters. Fixed contract tests for distinct public types and connection isolation. |
 | #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
 
+Run the mobile session property with `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts`.
+Run the gateway shutdown property with `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses`.
+
 The Python traces use a controlled clock and an independent source event log.
 The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.
 The #55 commit subject also reports a gateway suite repair. Review unlabelled repairs individually.
@@ -143,6 +148,11 @@ The archive at `1e20b2d` contains 176 commits and shares no ancestor with the 30
 reachable from `5ffd1ca`. A search of the archive found 46 candidate titles and 13 more
 candidates in commit bodies. Individual changes can describe several fixes or repeat an earlier
 entry. Repairs without these terms need separate review.
+
+The inventory covers 300 distinct commits. These include the 30 baseline commits, 176 archived commits, and 94 topic commits from 24 merged PRs.
+The GitHub REST API supplied 79 topic commits from 21 PRs. Git supplied the heads of PRs #110, #111, and #112.
+Their histories contained 13, five, and two commits, respectively. All five from #111 also occurred in #110, leaving 15 additional commits.
+Each head had the same Git tree as its corresponding squash commit on the main branch.
 
 The follow-up review inspected `git show --numstat` and a patch view with generated
 files filtered out for each of the remaining 117 commits. It classified 69 as

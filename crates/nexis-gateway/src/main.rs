@@ -264,58 +264,69 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn shutdown_waits_for_an_accepted_http_request() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (started_tx, mut started_rx) = tokio::sync::mpsc::channel(1);
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let release = std::sync::Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
-        let app = Router::new().route(
-            "/slow",
-            axum::routing::get(move || {
-                let started = started_tx.clone();
-                let release = release.clone();
-                async move {
-                    started.send(()).await.unwrap();
-                    let receiver = release.lock().await.take().unwrap();
-                    receiver.await.unwrap();
-                    "accepted response"
+    async fn shutdown_delivers_all_accepted_http_responses() {
+        use axum::extract::Path;
+        use std::collections::BTreeMap;
+        use tokio::sync::{mpsc, oneshot};
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for batch_size in 1..=4 {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let (started_tx, mut started_rx) = mpsc::channel(batch_size);
+                let app = Router::new().route(
+                    "/slow/{id}",
+                    axum::routing::get(move |Path(id): Path<usize>| {
+                        let started = started_tx.clone();
+                        async move {
+                            let (release_tx, release_rx) = oneshot::channel();
+                            started.send((id, release_tx)).await.unwrap();
+                            release_rx.await.unwrap();
+                            format!("accepted response {id}")
+                        }
+                    }),
+                );
+                let (shutdown_tx, shutdown_rx) = oneshot::channel();
+                let (observed_tx, observed_rx) = oneshot::channel();
+                let server = tokio::spawn(serve(listener, app, async {
+                    shutdown_rx.await.unwrap();
+                    observed_tx.send(()).unwrap();
+                }));
+                let requests: Vec<_> = (0..batch_size)
+                    .map(|id| {
+                        let request = client.get(format!("http://{addr}/slow/{id}"));
+                        tokio::spawn(async move {
+                            let response = request.send().await.unwrap();
+                            assert_eq!(response.status(), reqwest::StatusCode::OK);
+                            response.text().await.unwrap()
+                        })
+                    })
+                    .collect();
+
+                let mut releases = BTreeMap::new();
+                for _ in 0..batch_size {
+                    let (id, release) = started_rx.recv().await.unwrap();
+                    assert!(
+                        releases.insert(id, release).is_none(),
+                        "request {id} was accepted twice"
+                    );
                 }
-            }),
-        );
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let (observed_tx, observed_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(serve(listener, app, async {
-            shutdown_rx.await.unwrap();
-            observed_tx.send(()).unwrap();
-        }));
-        let request = tokio::spawn(async move {
-            reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap()
-                .get(format!("http://{addr}/slow"))
-                .send()
-                .await
-                .unwrap()
-                .text()
-                .await
-                .unwrap()
-        });
-        tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+                shutdown_tx.send(()).unwrap();
+                observed_rx.await.unwrap();
+
+                for (id, request) in requests.into_iter().enumerate() {
+                    assert!(
+                        !server.is_finished(),
+                        "shutdown dropped pending response {id}"
+                    );
+                    releases.remove(&id).unwrap().send(()).unwrap();
+                    assert_eq!(request.await.unwrap(), format!("accepted response {id}"));
+                }
+                server.await.unwrap().unwrap();
+            })
             .await
-            .unwrap()
-            .unwrap();
-        shutdown_tx.send(()).unwrap();
-        observed_rx.await.unwrap();
-        tokio::task::yield_now().await;
-        assert!(!server.is_finished());
-        release_tx.send(()).unwrap();
-        assert_eq!(request.await.unwrap(), "accepted response");
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+            .unwrap_or_else(|_| panic!("shutdown did not finish for {batch_size} requests"));
+        }
     }
 }
