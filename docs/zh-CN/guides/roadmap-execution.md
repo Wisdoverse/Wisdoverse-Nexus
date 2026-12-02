@@ -180,6 +180,47 @@ bash scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
 每次重放后检查保留状态、游标、重试键和提供商调用。
 单独验收生产回执的完整性、覆盖范围及获授权的重放流程。
 
+### 本地房间负载
+
+在 Linux 的仓库根目录运行工具。工具会在回环地址启动一个全新的内存网关。
+工具创建十个房间，每个房间有十个已认证的 WebSocket 订阅者。模型和外部存储均关闭。
+在报告中记录实际构建和主机资源配置。
+
+```bash
+python3 -m venv .cache/qp1-venv
+.cache/qp1-venv/bin/python -m pip install -r tests/smoke/requirements.txt
+CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p nexis-gateway
+.cache/qp1-venv/bin/python -m unittest discover -s tests/smoke -p test_qp1_room_load.py
+.cache/qp1-venv/bin/python tests/smoke/qp1_room_load.py --smoke --gateway-revision "$(git rev-parse HEAD)"
+```
+
+M3 Durable Room Recovery CI 作业也会运行这组计数自检。
+
+去掉 `--smoke`，执行一轮 5 分钟预热和 30 分钟测量。
+在上述独占配置上执行三轮，每次保存 `artifacts/qp1/report.json`。
+记录构建命令、资源限制和主机网络条件。用实际构建核对报告声明的网关提交和二进制摘要。
+
+短测量保留相同拓扑，预热两秒、测量五秒。
+每秒计划十次写入、两次房间列表读取和两次房间历史读取。
+正式测量每秒计划 50 次写入、十次房间列表读取和十次房间历史读取。
+每条 1 KiB 消息包含唯一序号。测量从空房间开始，保留预热消息，读取完整房间历史。
+完整运行计划写入 105,000 条消息，包含预热。运行期间无重试或后台删除。
+
+请求采用绝对时间排程，至多有 160 个并发请求。
+报告保留迟发、过期未发和触及并发上限的请求。
+HTTP 报告包含结果计数、状态码、成功请求 p50/p95/p99 和启动延迟。
+评估 QG-03 时同时检查实际发起和计划请求的分母。计划请求口径包含未发与启动延迟。
+按上表评估 HTTP 成功延迟和 WebSocket 发送至接收延迟，并核对样本分母。
+
+每条计划写入对应十次订阅者送达，包含发送者的订阅。
+WebSocket 报告逐订阅者记录按时送达、迟送、缺失、重复、确认 ID 不匹配、未发和断连。
+HTTP 写入未确认时仍保留已观测的送达结果。有效确认也可能在 HTTP 时限后到达。
+送达时限为计划写入后两秒。最后一个时限之后继续观察两秒。
+观察截止前无匹配事件的送达归为缺失。
+
+资源报告每秒采集网关常驻内存和 CPU 时间，同时保留实际采样偏移、RSS 峰值和平均 CPU 核数。
+QP-1 资格需要完成三轮测试并满足上述配置。短测量和 24 小时有界工作集持续运行分别验收。
+
 ### SLI 与错误预算策略
 
 网关 SLI = 良好有效请求数 / 全部有效请求数。
