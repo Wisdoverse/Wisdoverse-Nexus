@@ -93,6 +93,28 @@ stronger artifact, recovery, pilot, and operational evidence. Use the
 roadmap work item template to track blockers and outcomes. Authorize every
 agent action; require human approval for writes and external side effects.
 
+### Results and remaining gates
+
+- From `5ffd1ca` to the RD-020 source tree in PR #171, tracked source grew from
+  53,526 to 55,187 physical lines, above the 26,763-line target. The count
+  includes tests, blank lines, and comments in `rs`, `ts`, `tsx`, `js`, `jsx`,
+  `mjs`, `py`, `sh`, `sql`, `proto`, `css`, `html`, and `vue` files. Among
+  changed production TS and TSX files in `apps/web/src`, `apps/mobile/src`,
+  and `packages/client-core`, the count fell from 1,443 to 835 (42.1%). This
+  count excludes `tests` and `__tests__`. [RD-020](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/171)
+- In a synthetic room with 100,000 messages, an authenticated read of an
+  assistant run citing the last 20 showed a 103.22× median paired p50 speedup
+  (99.69× using pooled p50 values). Evicting 2,048 messages from a synthetic
+  window of 3,840 one-token messages showed a 3,402.57× median paired p50
+  speedup. The zero- and one-eviction control ranges included parity.
+  [Benchmark report](performance/benchmark-report.md)
+- Six SMT models returned 15 verdicts under their stated assumptions. The
+  historical review covers 30 mainline commits and a separate 176-commit
+  archive. Large mixed patches limit attribution to individual fixes, and
+  unpreserved history falls outside the review. A real-user pilot, a dedicated
+  QP-1 run, and signature verification of public release artifacts await
+  measured results. [Execution standard](guides/roadmap-execution.md) · [Testing guide](guides/testing.md)
+
 ## Milestone Acceptance
 
 ### M1 / P0: Core Collaboration Workflow
