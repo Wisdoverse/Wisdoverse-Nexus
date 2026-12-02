@@ -10,6 +10,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- Extended the PostgreSQL assistant recovery drill to verify confirmed erasures
+  after restoring an older backup. See the [recovery guide](docs/en/guides/durable-rooms.md#reconcile-confirmed-erasures).
+
 - Added an atomic PostgreSQL backup command for the single-writer Compose profile.
   The recovery drill verifies the saved prefix of acknowledged writes after simulated storage loss.
   See [back up and restore](docs/en/guides/durable-rooms.md#back-up-and-restore).

@@ -5,6 +5,7 @@ import asyncio
 from collections import Counter
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -102,6 +103,17 @@ class Database:
 
     def counts(self):
         return json.loads(self.sql(COUNTS_SQL))
+
+    def dump(self):
+        archive = self.execute("pg_dump", "-Fc", "--no-owner", "--no-privileges", "-U", "nexis", "-d", "nexis")
+        assert archive.startswith(b"PGDMP")
+        return archive
+
+    def load_archive(self, archive):
+        self.create()
+        assert self.sql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == "0"
+        self.execute("pg_restore", "--no-owner", "--no-privileges", "--exit-on-error",
+                     "--single-transaction", "-U", "nexis", "-d", "nexis", data=archive)
 
     def remove(self):
         if self.container:
@@ -388,7 +400,7 @@ class Fixture:
         room = (await owner.create_room(CreateRoomData("Synthetic durable assistant room"))).id
         for actor in ("peer", "revoked", "author"):
             await owner.invite_member(room, f"m3-agent-{actor}")
-        source = (await owner.send_message(room, "Synthetic owner context")).id
+        source = (await owner.send_message(room, "Synthetic owner context", client_message_id="owner-source")).id
         self.room, self.source = room, source
         assert (await owner.agent_capabilities(room))["enabled"]
         await self.complete(self.case("owner-completed", "owner", room, source))
@@ -470,7 +482,7 @@ class Fixture:
              outage_seconds=outage_seconds, recovery_seconds=elapsed(start),
              readiness=503, liveness=200, agent_requests=503, privacy_export=503)
 
-    async def privacy(self, report):
+    async def privacy(self, database, receipt_path, report):
         revoked = self.case("revoked", "revoked", self.room, self.source, hold=True)
         await self.invoke(revoked)
         await self.partial(revoked)
@@ -482,15 +494,25 @@ class Fixture:
         await self.call("POST", revoked.path, "revoked", status=403, body=revoked.command)
         self.erased.append((revoked, 404))
 
-        source = (await self.clients["author"].send_message(self.room, "Synthetic erasure context")).id
-        derived = self.case("erased-derived-result", "owner", self.room, source)
-        await self.complete(derived, retain=False)
-        active = self.case("erased-active-source", "owner", self.room, source, hold=True)
+        self.author_message = await self.clients["author"].send_message(
+            self.room, "Synthetic erasure context", client_message_id="author-source",
+        )
+        self.derived = self.case("erased-derived-result", "owner", self.room, self.author_message.id)
+        self.derived_result = await self.complete(self.derived, retain=False)
+        older_archive = database.dump()
+        archive_completed_at = now()
+
+        active = self.case("erased-active-source", "owner", self.room, self.author_message.id, hold=True)
         await self.invoke(active)
         await self.partial(active)
-        await self.erase_subject("author", 2)
+        deletion = await self.erase_subject("author", 2)
+        assert deletion["deleted_items"] == {"messages": 1, "rooms_created": 0, "agent_runs": 2}
+        assert datetime.fromisoformat(archive_completed_at) < datetime.fromisoformat(deletion["deleted_at"])
+        receipt_path.write_text(
+            json.dumps({"subject": "m3-agent-author", "confirmation": deletion}), encoding="utf-8",
+        )
         await self.release(active)
-        self.erased.extend(((derived, 404), (active, 404)))
+        self.erased.extend(((self.derived, 404), (active, 404)))
 
         room = (await self.clients["owner"].create_room(CreateRoomData("Disposable synthetic room"))).id
         source = (await self.clients["owner"].send_message(room, "Synthetic room deletion context")).id
@@ -505,11 +527,13 @@ class Fixture:
         await self.verify_rights()
         mark(report, "Erasure and room deletion removed results and fenced late provider frames",
              erased_runs=len(self.erased))
+        return older_archive
 
     async def erase_subject(self, actor, count):
         deletion = await self.clients[actor].delete_data()
         assert deletion["status"] == "deleted"
         assert deletion["deleted_items"]["agent_runs"] == count
+        return deletion
 
     async def verify_rights(self):
         for actor, client in self.clients.items():
@@ -550,6 +574,56 @@ class Fixture:
             assert await self.invoke(case) == expected, "Replay changed the retained result"
         assert self.model.counts() == before, "A retained run dispatched another model request"
 
+    async def reconcile_erasure(self, database, receipt_path, counts):
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        subject = receipt["subject"]
+        confirmation = receipt["confirmation"]
+        assert subject == "m3-agent-author" and confirmation["status"] == "deleted"
+        actor = subject.removeprefix("m3-agent-")
+        assert confirmation["deleted_items"] == {"messages": 1, "rooms_created": 0, "agent_runs": 2}
+        author = self.clients[actor]
+        owner = self.clients["owner"]
+        calls = self.model.counts()
+        author_keys = "SELECT count(*) FROM room_message_retries WHERE sender_id = 'm3-agent-author'"
+        assert database.sql(author_keys) == "1"
+        assert self.erased_replays(database) == 1
+        assert self.author_message in await author.get_messages(self.room)
+        messages = (await author.export_data())["messages"]
+        assert [(message["id"], message["content"]) for message in messages] == [
+            (self.author_message.id, self.author_message.text),
+        ]
+        assert await self.read(self.derived, actor) == self.derived_result
+        cursor = await self.terminal_cursor(self.derived, self.derived_result)
+        assert await self.invoke(self.derived) == self.derived_result
+        await self.call("GET", self.derived.run_path, "outsider", status=403)
+
+        replay_counts = []
+        for runs, messages in ((1, 1), (0, 0)):
+            deletion = await self.erase_subject(actor, runs)
+            assert deletion["deleted_items"] == {"messages": messages, "rooms_created": 0, "agent_runs": runs}
+            replay_counts.append(deletion["deleted_items"])
+            assert (await author.export_data())["messages"] == []
+            await self.call("GET", f"/v1/rooms/{self.room}/messages", actor, status=403)
+            await self.call("GET", self.derived.run_path, actor, status=403)
+            await self.call("GET", f"{self.derived.run_path}/events?after={cursor}", status=404)
+            await self.call("POST", self.derived.path, actor, status=403, body=self.derived.command)
+            await self.verify_rights()
+            await self.verify_retained()
+            history = await owner.get_messages(self.room)
+            assert [(message.id, message.sender, message.text) for message in history] == [
+                (self.source, "m3-agent-owner", "Synthetic owner context"),
+                (self.author_message.id, "[deleted]", "[Content removed per GDPR request]"),
+            ]
+            retained_source = await owner.send_message(self.room, "Synthetic owner context",
+                                                       client_message_id="owner-source")
+            assert retained_source.id == self.source, "Retained message retry changed identity"
+            assert database.sql(author_keys) == "0"
+            assert {**database.counts(), "erased_replay_keys": self.erased_replays(database)} == counts
+            assert self.model.counts() == calls, "Erasure reconciliation dispatched a model request"
+
+        return {"source_confirmed_at": confirmation["deleted_at"], "restored_terminal_cursor": cursor,
+                "replay_deleted_items": replay_counts, "provider_dispatches": 0}
+
 
 async def exercise(report, binary, temporary):
     source = Database()
@@ -559,6 +633,7 @@ async def exercise(report, binary, temporary):
     gateway = Gateway(binary, temporary, secret, model, source)
     restored_gateway = Gateway(binary, temporary, secret, model, restore)
     fixture = Fixture(secret, model)
+    receipt_path = temporary / "erasure-confirmation.json"
     try:
         report["stage"] = "start isolated PostgreSQL and gateway"
         source.create()
@@ -571,7 +646,7 @@ async def exercise(report, binary, temporary):
             report["stage"] = "database outage and recovery"
             await fixture.outage(source, gateway, report)
             report["stage"] = "authorization and erasure"
-            await fixture.privacy(report)
+            older_archive = await fixture.privacy(source, receipt_path, report)
             await fixture.verify_retained()
 
         report["stage"] = "capture post-erasure snapshot"
@@ -583,8 +658,7 @@ async def exercise(report, binary, temporary):
         calls = model.counts()
         assert len(calls) == 9 and set(calls.values()) == {1} and model.errors == 0
         start = time.monotonic()
-        dump = source.execute("pg_dump", "-Fc", "--no-owner", "--no-privileges", "-U", "nexis", "-d", "nexis")
-        assert dump.startswith(b"PGDMP")
+        dump = source.dump()
         report["backup"] = {"bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest(),
                             "duration_seconds": elapsed(start), "boundary": "After verified erasure",
                             "scheduled_rpo": "NOT_RUN"}
@@ -593,10 +667,7 @@ async def exercise(report, binary, temporary):
         start = time.monotonic()
         gateway.stop()
         source.remove()
-        restore.create()
-        assert restore.sql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == "0"
-        restore.execute("pg_restore", "--no-owner", "--no-privileges", "--exit-on-error",
-                        "--single-transaction", "-U", "nexis", "-d", "nexis", data=dump)
+        restore.load_archive(dump)
         restored = report["restore"] = {"counts": restore.counts(), "target_started_empty": True}
         restored["counts"]["erased_replay_keys"] = fixture.erased_replays(restore)
         assert restored["counts"] == counts
@@ -610,6 +681,27 @@ async def exercise(report, binary, temporary):
         restored["storage_loss_to_verified_seconds"] = elapsed(start)
         mark(report, "Restored authorized runs and cursors without erased state or model redispatch",
              retained_runs=counts["runs"], source_links=counts["sources"])
+
+        report["stage"] = "restore the older snapshot and reconcile confirmed erasure"
+        post_erasure_container = restore.container
+        restored_gateway.stop()
+        restore.remove()
+        restore.load_archive(older_archive)
+        assert restore.container != post_erasure_container
+        await restored_gateway.start()
+        async with AsyncExitStack() as stack:
+            await fixture.connect(stack, restored_gateway.base)
+            replay = await fixture.reconcile_erasure(restore, receipt_path, counts)
+        restored_gateway.stop()
+        assert model.counts() == calls
+        report["erasure_replay"] = {
+            "target_started_empty": True,
+            "older_archive_bytes": len(older_archive),
+            "older_archive_sha256": hashlib.sha256(older_archive).hexdigest(),
+            **replay,
+        }
+        mark(report, "Replayed confirmed erasure twice after restoring a pre-erasure backup",
+             retained_runs=counts["runs"])
     finally:
         failed = []
         for name, cleanup in (
