@@ -143,6 +143,13 @@ reachable from `5ffd1ca`. A search of the archive found 46 candidate titles and 
 candidates in commit bodies. Individual changes can describe several fixes or repeat an earlier
 entry. Repairs without these terms need separate review.
 
+The follow-up review inspected `git show --numstat` and a patch view with generated
+files filtered out for each of the remaining 117 commits. It classified 69 as
+new functionality, 35 as tooling or formatting, and 13 as mixed or uncertain.
+It found no additional ordinary functionality repairs. Large mixed patches limit
+what can be attributed to an individual fix, and external history that was not
+retained falls outside the review.
+
 The review for the archived chat mention (`98d2d4c`) and indexing retry (`f3765e2`)
 records generated mention cases and controlled retry outcomes. [PR #170](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/170)
 The manager diff in `ce2c65a` renames the count used for truncation metrics. The prefix
