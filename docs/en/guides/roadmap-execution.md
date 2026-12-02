@@ -36,6 +36,16 @@ RD-001–RD-004 implementation is **merged**, with passed automated evidence in
 RD-009 implements a [single-writer PostgreSQL profile](durable-rooms.md) for rooms and retained assistant runs. Its drills cover acknowledged effects, interrupted runs and restore into empty storage. They also exercise scoped export and erasure toward RD-010 and RD-011. The [backup command and drill](durable-rooms.md#back-up-and-restore) verify a local recovery point between two acknowledged writes.
 Multi-tenant isolation, additional indexes, deployed backup schedule validation, capacity and release gates remain open.
 
+The `nexis-doc` domain library applies Yrs V1 updates and exports full state, including pending edits and deletions.
+It accepts legacy empty snapshots and retains the older client identifier range with `small-client`.
+The Yrs 0.28.2 integration replays pending changes once in the same write transaction.
+The usual ordered path applies the update once.
+Remove this compatibility step after a released Yrs version passes the cross-client regression. [Upstream pending-update fix](https://github.com/y-crdt/y-crdt/pull/780)
+
+Inspect state before retrying an application error. Yrs can change state before it returns an error.
+The library tests cover the codec and replica state. Observer registration remains a placeholder.
+RD-014 still requires service authorization, durable revisions, and the collaboration workflow.
+
 Human DRI and
 acceptance-reviewer assignments remain unrecorded; responsibility names below
 are proposed roles, not completed governance assignments. A maintainer assigns one publicly identified directly responsible

@@ -1,7 +1,10 @@
 //! Yrs-backed CRDT document wrapper.
 
-use crate::error::DocResult;
-use yrs::Doc;
+use crate::error::{DocError, DocResult};
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, GetString, ReadTxn, StateVector, Transact, Update, WriteTxn};
+
+const CONTENT: &str = "content";
 
 /// Placeholder token returned by `observe_changes`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -15,13 +18,17 @@ pub struct CRDTDocument {
 
 impl Clone for CRDTDocument {
     fn clone(&self) -> Self {
-        Self::new()
+        let clone = Self::new();
+        clone
+            .apply_update(&self.encode_update())
+            .expect("internally encoded document state must apply");
+        clone
     }
 }
 
 impl PartialEq for CRDTDocument {
     fn eq(&self, other: &Self) -> bool {
-        self.encode_update() == other.encode_update()
+        std::ptr::eq(self, other) || self.encode_update() == other.encode_update()
     }
 }
 
@@ -31,33 +38,55 @@ impl CRDTDocument {
     /// Creates a new empty CRDT document.
     #[must_use]
     pub fn new() -> Self {
-        Self { doc: Doc::new() }
+        let doc = Doc::new();
+        doc.get_or_insert_text(CONTENT);
+        Self { doc }
     }
 
     /// Returns the current textual content.
     #[must_use]
     pub fn get_content(&self) -> String {
-        let _ = &self.doc;
-        String::new()
+        let txn = self.doc.transact();
+        txn.get_text(CONTENT)
+            .map_or_else(String::new, |text| text.get_string(&txn))
     }
 
-    /// Applies a remote binary update.
+    /// Applies a remote Yrs V1 update. An empty byte slice is a legacy no-op.
     pub fn apply_update(&self, update: &[u8]) -> DocResult<()> {
-        let _ = (&self.doc, update);
+        if update.is_empty() {
+            return Ok(());
+        }
+        let update = Update::decode_v1(update)
+            .map_err(|error| DocError::InvalidCrdtUpdate(error.to_string()))?;
+        let mut txn = self.doc.transact_mut();
+        txn.apply_update(update)
+            .map_err(|error| DocError::InvalidCrdtUpdate(error.to_string()))?;
+
+        // shortcut: retry pending dependencies once until a Yrs release passes the #780 regression.
+        if let Some(pending) = txn.prune_pending() {
+            txn.apply_update(pending)
+                .map_err(|error| DocError::InvalidCrdtUpdate(error.to_string()))?;
+        }
         Ok(())
     }
 
-    /// Encodes a full-state update for synchronization.
+    /// Encodes the full Yrs V1 state, including pending updates and deletions.
     #[must_use]
     pub fn encode_update(&self) -> Vec<u8> {
-        let _ = &self.doc;
-        Vec::new()
+        let encoded = self
+            .doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        if encoded == Update::EMPTY_V1 {
+            Vec::new()
+        } else {
+            encoded
+        }
     }
 
     /// Stub for future observer registration.
     #[must_use]
     pub fn observe_changes(&self) -> SubscriptionToken {
-        let _ = &self.doc;
         SubscriptionToken
     }
 }
@@ -71,53 +100,167 @@ impl Default for CRDTDocument {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use yrs::Text;
 
-    use super::{CRDTDocument, SubscriptionToken};
+    use super::*;
 
-    #[test]
-    fn new_document_has_empty_state() {
-        let doc = CRDTDocument::new();
-        assert_eq!(doc.get_content(), "");
-        assert_eq!(doc.encode_update(), Vec::<u8>::new());
+    // Yrs 0.25 V1 update for client 1 inserting "x" into "content".
+    const LEGACY_V1: &[u8] = &[
+        1, 1, 1, 0, 4, 1, 7, b'c', b'o', b'n', b't', b'e', b'n', b't', 1, b'x', 0,
+    ];
+
+    fn insert(doc: &Doc, index: u32, value: &str) -> Vec<u8> {
+        let text = doc.get_or_insert_text(CONTENT);
+        let mut txn = doc.transact_mut();
+        text.insert(&mut txn, index, value);
+        txn.encode_update_v1()
+    }
+
+    fn apply_reference(doc: &Doc, update: &[u8]) {
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(update).unwrap())
+            .unwrap();
+    }
+
+    fn reference_text(updates: &[&[u8]]) -> String {
+        let doc = Doc::new();
+        let text = doc.get_or_insert_text(CONTENT);
+        for update in updates {
+            apply_reference(&doc, update);
+        }
+        let txn = doc.transact();
+        text.get_string(&txn)
     }
 
     #[test]
-    fn apply_update_is_stable_for_current_stub_behavior() {
+    fn empty_updates_preserve_legacy_empty_snapshots() {
         let doc = CRDTDocument::new();
-        let initial = doc.encode_update();
-
-        doc.apply_update(&[1, 2, 3, 4])
-            .expect("stub apply_update should not fail");
-
-        assert_eq!(doc.encode_update(), initial);
+        doc.apply_update(&[]).unwrap();
+        doc.apply_update(Update::EMPTY_V1).unwrap();
         assert_eq!(doc.get_content(), "");
+        assert!(doc.encode_update().is_empty());
+        assert_eq!(doc.observe_changes(), SubscriptionToken);
     }
 
     #[test]
-    fn clone_and_observer_token_match_default_state() {
+    fn legacy_update_round_trips_as_visible_content() {
         let doc = CRDTDocument::new();
-        let cloned = doc.clone();
-        let token = doc.observe_changes();
+        doc.apply_update(LEGACY_V1).unwrap();
+        doc.apply_update(&[]).unwrap();
+        doc.apply_update(Update::EMPTY_V1).unwrap();
+        assert_eq!(doc.get_content(), "x");
+        assert_eq!(reference_text(&[&doc.encode_update()]), "x");
 
-        assert_eq!(cloned, doc);
-        assert_eq!(token, SubscriptionToken);
+        let clone = doc.clone();
+        let writer = Doc::with_client_id(1);
+        assert_eq!(insert(&writer, 0, "x"), LEGACY_V1);
+        clone.apply_update(&insert(&writer, 1, "é")).unwrap();
+        assert_eq!(clone.get_content(), "xé");
+        assert_eq!(doc.get_content(), "x");
+        assert_ne!(clone, doc);
+        let same = &doc;
+        assert_eq!(&doc, same);
+    }
+
+    #[test]
+    fn cross_client_dependencies_integrate_after_reordering() {
+        let a = Doc::with_client_id(1);
+        let b = Doc::with_client_id(2);
+        let x = insert(&b, 0, "x");
+        let y = insert(&a, 0, "y");
+        apply_reference(&b, &y);
+        let word = insert(&b, 0, "word ");
+        apply_reference(&a, &x);
+        apply_reference(&a, &word);
+        let next = insert(&a, 5, "next ");
+
+        let expected = reference_text(&[&x, &y, &word, &next]);
+        assert_eq!(expected, "word next yx");
+        let reordered = CRDTDocument::new();
+        for update in [&next, &word, &x, &y] {
+            reordered.apply_update(update).unwrap();
+        }
+        assert_eq!(reordered.get_content(), expected);
+        assert!(!reordered.doc.transact().has_missing_updates());
+    }
+
+    #[test]
+    fn snapshot_and_clone_preserve_an_insert_waiting_for_a_predecessor() {
+        let writer = Doc::with_client_id(1);
+        let predecessor = insert(&writer, 0, "x");
+        let dependent = insert(&writer, 1, "文");
+        let partial = CRDTDocument::new();
+        partial.apply_update(&dependent).unwrap();
+        assert_eq!(partial.get_content(), "");
+        let saved = partial.encode_update();
+        assert!(!saved.is_empty());
+
+        let restored = CRDTDocument::new();
+        restored.apply_update(&saved).unwrap();
+        let clone = partial.clone();
+        assert_eq!(partial, clone);
+        for replica in [&restored, &clone] {
+            replica.apply_update(&predecessor).unwrap();
+            assert_eq!(replica.get_content(), "x文");
+            assert!(!replica.doc.transact().has_missing_updates());
+        }
+        assert_eq!(partial.get_content(), "");
+        assert_eq!(partial.encode_update(), saved);
+        partial.apply_update(&predecessor).unwrap();
+        assert_eq!(partial, restored);
+    }
+
+    #[test]
+    fn snapshot_preserves_a_delete_waiting_for_its_insert() {
+        let writer = Doc::with_client_id(1);
+        let insertion = insert(&writer, 0, "x");
+        let deletion = {
+            let text = writer.get_or_insert_text(CONTENT);
+            let mut txn = writer.transact_mut();
+            text.remove_range(&mut txn, 0, 1);
+            txn.encode_update_v1()
+        };
+        let partial = CRDTDocument::new();
+        partial.apply_update(&deletion).unwrap();
+        assert_eq!(partial.get_content(), "");
+        let saved = partial.encode_update();
+        assert!(!saved.is_empty());
+
+        let restored = CRDTDocument::new();
+        restored.apply_update(&saved).unwrap();
+        assert!(restored.doc.transact().has_missing_updates());
+        restored.apply_update(&insertion).unwrap();
+        assert_eq!(restored.get_content(), "");
+        assert!(!restored.doc.transact().has_missing_updates());
+        assert!(!restored.encode_update().is_empty());
     }
 
     proptest! {
         #[test]
-        fn merge_operations_keep_encoded_state_stable(updates in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..64), 0..32)) {
-            let left = CRDTDocument::new();
-            let right = CRDTDocument::new();
-
-            for update in &updates {
-                left.apply_update(update).expect("applying random update should be infallible in stub implementation");
+        fn valid_peer_updates_converge_and_export_to_an_independent_replica(
+            left in "[a-zé文🧪]{1,12}",
+            right in "[a-zé文🧪]{1,12}",
+        ) {
+            let left = insert(&Doc::with_client_id(1), 0, &left);
+            let right = insert(&Doc::with_client_id(2), 0, &right);
+            let expected = reference_text(&[&left, &right]);
+            let first = CRDTDocument::new();
+            for update in [&left, &right, &left] {
+                first.apply_update(update).unwrap();
             }
-            for update in updates.iter().rev() {
-                right.apply_update(update).expect("applying random update should be infallible in stub implementation");
+            let second = CRDTDocument::new();
+            for update in [&right, &left, &right] {
+                second.apply_update(update).unwrap();
             }
-
-            prop_assert_eq!(left.encode_update(), right.encode_update());
-            prop_assert_eq!(left.get_content(), right.get_content());
+            prop_assert_eq!(first.get_content(), expected.as_str());
+            prop_assert_eq!(second.get_content(), expected.as_str());
+            let saved = first.encode_update();
+            let replicated = second.encode_update();
+            prop_assert_eq!(reference_text(&[&replicated]), expected.as_str());
+            let third = CRDTDocument::new();
+            third.apply_update(&saved).unwrap();
+            prop_assert_eq!(third.get_content(), expected.as_str());
+            prop_assert_eq!(reference_text(&[&saved]), expected.as_str());
         }
     }
 }
