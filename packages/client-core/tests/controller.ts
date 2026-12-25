@@ -1,3 +1,5 @@
+export { testAgentSmoke } from "./agent-smoke";
+
 import type {
   AgentCapabilities,
   AgentRun,

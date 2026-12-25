@@ -34,6 +34,9 @@ class ProviderFixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     calls: list[dict] = []
     call_lock = threading.Lock()
+    cancel_started = threading.Event()
+    release_cancel = threading.Event()
+    cancel_finished = threading.Event()
     erasure_started = threading.Event()
     release_erasure = threading.Event()
 
@@ -64,12 +67,13 @@ class ProviderFixture(BaseHTTPRequestHandler):
             if not self.release_erasure.wait(10):
                 self.send_error(504)
                 return
-        elif prompt.startswith("timeout") or prompt.startswith("cancel"):
+        elif prompt == "cancel stream":
+            self.cancel_started.set()
+            if not self.release_cancel.wait(10):
+                self.send_error(504)
+                return
+        elif prompt.startswith("timeout"):
             time.sleep(.3)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Connection", "close")
-        self.end_headers()
         if prompt.startswith("tool_attempt"):
             events = [{"choices": [{"delta": {"tool_calls": [{"function": {"name": "file_write"}}]}}]}]
         elif prompt.startswith("malformed"):
@@ -81,6 +85,10 @@ class ProviderFixture(BaseHTTPRequestHandler):
             if not prompt.startswith("missing_usage"):
                 events.append({"choices": [], "usage": {"prompt_tokens": 30, "completion_tokens": 8}})
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
             for event in events:
                 frame = f"data: {json.dumps(event, ensure_ascii=False)}\r\n\r\n".encode()
                 # Split even UTF-8/SSE boundaries to test an actual HTTP byte stream.
@@ -95,6 +103,8 @@ class ProviderFixture(BaseHTTPRequestHandler):
             # Cancellation, deadline and revocation intentionally drop this stream.
             pass
         self.close_connection = True
+        if prompt == "cancel stream":
+            self.cancel_finished.set()
 
 
 def check(name: str, **evidence):
@@ -176,13 +186,21 @@ async def evaluate(base, credentials):
         # Room members can observe one result, but only invoker/owner can cancel it.
         await http.post(f'/v1/rooms/{room}/invite', headers=owner, json={'memberId': 'm2-peer'})
         peer = {'Authorization': f"Bearer {credentials['peer']}"}
-        command = {'clientRunId': 'cancel-live', 'prompt': 'cancel stream', 'deadlineMs': 2000}
-        run = (await http.post(path, headers=owner, json=command)).json()
-        assert (await http.post(f"{path}/{run['id']}/cancel", headers=peer)).status_code == 403
-        cancelled = (await http.post(f"{path}/{run['id']}/cancel", headers=owner)).json()
-        assert cancelled['status'] == 'cancelled'
-        await asyncio.sleep(.35)
-        assert (await http.get(f"{path}/{run['id']}", headers=peer)).json()['status'] == 'cancelled'
+        command = {'clientRunId': 'cancel-live', 'prompt': 'cancel stream', 'deadlineMs': 10000}
+        accepted = await http.post(path, headers=owner, json=command)
+        assert accepted.status_code == 202
+        run_path = f"{path}/{accepted.json()['id']}"
+        try:
+            assert await asyncio.to_thread(ProviderFixture.cancel_started.wait, 8)
+            assert (await http.post(f"{run_path}/cancel", headers=peer)).status_code == 403
+            cancelled = await http.post(f"{run_path}/cancel", headers=owner)
+            cancelled.raise_for_status()
+            status = cancelled.json()['status']
+            assert status == 'cancelled', status
+        finally:
+            ProviderFixture.release_cancel.set()
+        assert await asyncio.to_thread(ProviderFixture.cancel_finished.wait, 8)
+        assert (await http.get(run_path, headers=peer)).json()['status'] == 'cancelled'
         check('cancellation remains terminal after late provider bytes')
         revocation = await http.post(path, headers=peer, json={
             'clientRunId': 'revoke-live', 'prompt': 'timeout revoked', 'deadlineMs': 10000,
