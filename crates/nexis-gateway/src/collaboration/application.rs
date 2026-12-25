@@ -20,7 +20,6 @@ impl CollaborationApplication {
         self,
         command: CreateMeetingRoomCommand,
     ) -> Result<CreateMeetingRoomResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_meeting::MeetingRoom> = None;
         let name = validate_required_text("name", &command.name, MAX_NAME_LEN)?;
 
         Ok(CreateMeetingRoomResult {
@@ -33,7 +32,6 @@ impl CollaborationApplication {
         self,
         command: MeetingParticipantCommand,
     ) -> Result<MeetingParticipantResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_meeting::Participant> = None;
         meeting_participant_result(command)
     }
 
@@ -41,7 +39,6 @@ impl CollaborationApplication {
         self,
         command: MeetingParticipantCommand,
     ) -> Result<MeetingParticipantResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_meeting::Participant> = None;
         meeting_participant_result(command)
     }
 
@@ -49,7 +46,6 @@ impl CollaborationApplication {
         self,
         command: CreateDocumentCommand,
     ) -> Result<CreateDocumentResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_doc::Document> = None;
         let title = validate_required_text("title", &command.title, MAX_TITLE_LEN)?;
 
         Ok(CreateDocumentResult {
@@ -62,7 +58,6 @@ impl CollaborationApplication {
         self,
         command: SyncDocumentCommand,
     ) -> Result<DocumentContentResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_doc::CRDTOperation> = None;
         let document_id =
             validate_identifier("document_id", &command.document_id, MAX_IDENTIFIER_LEN)?;
         let content = validate_required_text("content", &command.content, MAX_CONTENT_LEN)?;
@@ -77,7 +72,6 @@ impl CollaborationApplication {
         self,
         command: GetDocumentContentCommand,
     ) -> Result<DocumentContentResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_doc::DocSnapshot> = None;
         let document_id =
             validate_identifier("document_id", &command.document_id, MAX_IDENTIFIER_LEN)?;
 
@@ -91,7 +85,6 @@ impl CollaborationApplication {
         self,
         command: CreateTaskCommand,
     ) -> Result<CreateTaskResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_task::Task> = None;
         let title = validate_required_text("title", &command.title, MAX_TITLE_LEN)?;
 
         Ok(CreateTaskResult {
@@ -104,7 +97,6 @@ impl CollaborationApplication {
         self,
         command: AssignTaskCommand,
     ) -> Result<TaskAssignmentResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_task::Assignment> = None;
         let task_id = validate_identifier("task_id", &command.task_id, MAX_IDENTIFIER_LEN)?;
         let assignee_id =
             validate_identifier("assignee_id", &command.assignee_id, MAX_IDENTIFIER_LEN)?;
@@ -119,7 +111,6 @@ impl CollaborationApplication {
         self,
         command: CompleteTaskCommand,
     ) -> Result<CompleteTaskResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_task::TaskStatus> = None;
         let task_id = validate_identifier("task_id", &command.task_id, MAX_IDENTIFIER_LEN)?;
 
         Ok(CompleteTaskResult {
@@ -132,10 +123,8 @@ impl CollaborationApplication {
         self,
         command: CreateCalendarEventCommand,
     ) -> Result<CreateCalendarEventResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_calendar::CalendarEvent> = None;
         let title = validate_required_text("title", &command.title, MAX_TITLE_LEN)?;
         validate_time_window(command.starts_at, command.ends_at)?;
-        let _time_range = nexis_calendar::TimeRange::new(command.starts_at, command.ends_at);
 
         Ok(CreateCalendarEventResult {
             event_id: format!("event_{}", Uuid::new_v4().simple()),
@@ -147,7 +136,6 @@ impl CollaborationApplication {
         self,
         command: ConflictCheckCommand,
     ) -> Result<ConflictCheckResult, CollaborationApplicationError> {
-        let _domain_type_marker: Option<nexis_calendar::Conflict> = None;
         validate_time_window(command.starts_at, command.ends_at)?;
 
         Ok(ConflictCheckResult {
