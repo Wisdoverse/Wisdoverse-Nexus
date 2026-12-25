@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_and_subscribe_track_updates_state() {
+    fn publisher_leaves_without_removing_the_subscriber() {
         let mut room = SfuRoom::new(SfuConfig {
             max_participants: 4,
             video_codec: "vp8".to_owned(),
@@ -163,6 +163,7 @@ mod tests {
 
         let publisher = room.join_room();
         let subscriber = room.join_room();
+        assert_eq!(room.participants().len(), 2);
         let payload = vec![1_u8, 2_u8, 3_u8];
 
         room.publish_track(publisher, MediaTrack::Video, payload.clone());
@@ -172,6 +173,13 @@ mod tests {
             room.latest_payload(publisher, MediaTrack::Video),
             Some(payload)
         );
+        assert!(room.is_subscribed(subscriber, MediaTrack::Video));
+
+        room.leave_room(publisher);
+
+        assert!(!room.participants().contains(&publisher));
+        assert_eq!(room.latest_payload(publisher, MediaTrack::Video), None);
+        assert!(room.participants().contains(&subscriber));
         assert!(room.is_subscribed(subscriber, MediaTrack::Video));
     }
 

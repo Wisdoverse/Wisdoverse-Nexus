@@ -99,7 +99,9 @@ impl Default for CRDTDocument {
 
 #[cfg(test)]
 mod tests {
+    use crate::{DocMetadata, DocVersion, Document};
     use proptest::prelude::*;
+    use uuid::Uuid;
     use yrs::Text;
 
     use super::*;
@@ -120,6 +122,49 @@ mod tests {
         doc.transact_mut()
             .apply_update(Update::decode_v1(update).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn replica_preserves_the_content_of_a_new_document_revision() {
+        let writer = Doc::with_client_id(1);
+        let crdt = CRDTDocument::new();
+        crdt.apply_update(&insert(&writer, 0, "Draft")).unwrap();
+        assert_eq!(crdt.get_content(), "Draft");
+        crdt.apply_update(&insert(&writer, 5, " + action items"))
+            .unwrap();
+
+        let created_at = "2026-01-15T09:00:00Z".parse().unwrap();
+        let updated_at = "2026-01-15T10:00:00Z".parse().unwrap();
+        let author = Uuid::from_u128(1);
+        let document = Document {
+            metadata: DocMetadata {
+                id: Uuid::from_u128(2),
+                tenant_id: Uuid::from_u128(3),
+                title: "Sprint notes".to_string(),
+                created_by: author,
+                created_at,
+                updated_at,
+            },
+            content: crdt.get_content(),
+            current_version: DocVersion {
+                version: 2,
+                created_at: updated_at,
+                created_by: author,
+                checksum: None,
+            },
+            crdt_doc: Some(crdt),
+        };
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let restored: Document = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.current_version.version, 2);
+        assert_eq!(restored.metadata.updated_at, updated_at);
+        assert_eq!(restored.content, "Draft + action items");
+
+        let replica = CRDTDocument::new();
+        replica
+            .apply_update(&document.crdt_doc.unwrap().encode_update())
+            .unwrap();
+        assert_eq!(replica.get_content(), restored.content);
     }
 
     fn reference_text(updates: &[&[u8]]) -> String {

@@ -159,6 +159,25 @@ mod tests {
 
         task.complete().expect("complete should succeed");
         assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.assigned_to, Some(user_id));
+        assert_eq!(task.block_reason, None);
+    }
+
+    #[test]
+    fn resuming_blocked_task_clears_reason_without_side_effects() {
+        let mut task = make_task(TaskStatus::Created);
+        task.assign_to(Uuid::new_v4()).unwrap();
+        task.start().unwrap();
+        task.block("Waiting on review").unwrap();
+        assert_eq!(task.status, TaskStatus::Blocked);
+        assert_eq!(task.block_reason.as_deref(), Some("Waiting on review"));
+
+        let resumed = task.start().unwrap();
+        assert_eq!(resumed.from, TaskStatus::Blocked);
+        assert_eq!(resumed.to, TaskStatus::InProgress);
+        assert!(resumed.side_effects.is_empty());
+        assert_eq!(task.status, TaskStatus::InProgress);
+        assert_eq!(task.block_reason, None);
     }
 
     #[test]

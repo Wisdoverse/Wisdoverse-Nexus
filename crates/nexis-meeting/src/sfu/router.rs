@@ -30,28 +30,46 @@ impl MediaRouter for DefaultMediaRouter {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use uuid::Uuid;
 
-    use crate::sfu::MediaTrack;
+    use crate::sfu::{MediaTrack, SfuConfig, SfuRoom};
 
     use super::{DefaultMediaRouter, MediaRouter};
 
     #[test]
-    fn route_media_excludes_sender_and_returns_other_participants() {
-        let sender = Uuid::new_v4();
-        let recipient_a = Uuid::new_v4();
-        let recipient_b = Uuid::new_v4();
-
-        let recipients = DefaultMediaRouter::route_media(
-            sender,
+    fn route_media_returns_other_participants_with_mixed_subscriptions() {
+        let mut room = SfuRoom::new(SfuConfig {
+            max_participants: 4,
+            video_codec: "vp9".into(),
+            audio_codec: "opus".into(),
+        });
+        let sender = room.join_room();
+        let expected = [
+            MediaTrack::Audio,
             MediaTrack::Video,
-            &[sender, recipient_a, recipient_b],
-        );
+            MediaTrack::ScreenShare,
+        ]
+        .map(|track| {
+            let participant = room.join_room();
+            room.subscribe_track(participant, track);
+            participant
+        });
+        let payload = vec![9, 8, 7];
+        room.publish_track(sender, MediaTrack::Video, payload.clone());
+        let participants = room.participants().iter().copied().collect::<Vec<_>>();
 
-        assert_eq!(recipients.len(), 2);
-        assert!(recipients.contains(&recipient_a));
-        assert!(recipients.contains(&recipient_b));
-        assert!(!recipients.contains(&sender));
+        let recipients = DefaultMediaRouter::route_media(sender, MediaTrack::Video, &participants);
+
+        assert_eq!(recipients.len(), expected.len());
+        assert_eq!(
+            recipients.into_iter().collect::<HashSet<_>>(),
+            HashSet::from(expected)
+        );
+        assert_eq!(
+            room.latest_payload(sender, MediaTrack::Video),
+            Some(payload)
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ request.
 | Layer | Paths | Purpose |
 | --- | --- | --- |
 | Rust unit tests | `crates/*/src/**` | Module-level behavior |
-| Rust integration tests | `crates/*/tests/**`, `tests/**` | Gateway, protocol, and cross-crate behavior |
+| Rust integration tests | `crates/*/tests/**` | Gateway, protocol, and cross-crate behavior |
 | Rust benchmarks | `crates/*/benches/**` | Performance investigation, not merge gates |
 | Mobile tests | `apps/mobile/src/**/__tests__/**` | Store and app behavior covered by Vitest |
 | Web unit tests | `apps/web/src/**/__tests__/**` | Stores and WebSocket client behavior |
@@ -74,6 +74,40 @@ cargo test -p nexis-protocol
 
 The gateway integration tests build requests against `build_routes()` and use
 test JWT secrets. Keep examples aligned with the current `/v1/*` route contract.
+
+### Provider and collaboration regression tests
+
+Run the offline checks from the repository root.
+
+```bash
+cargo test --locked -p nexis-ai -p nexis-doc -p nexis-calendar -p nexis-task -p nexis-meeting
+cargo test --locked -p nexis-gateway --lib router::tests
+cargo test --locked -p nexis-gateway --test boundary_conditions --test ws_integration_test
+cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
+```
+
+| Behavior | Pass criteria |
+| --- | --- |
+| OpenAI completion | The registry selects OpenAI and sends the expected bearer header to the local mock. The provider decodes content, model, and finish reason. |
+| Document collaboration | A replica reads the revised CRDT content. The saved document retains its version. The sync provider returns the latest bytes and length for each document. |
+| Calendar conflicts | Partial overlaps report the exact interval. The test for four weekly occurrences finds a conflict only in the third occurrence. |
+| Task workflow | A task keeps its assignee when it completes. Resuming a blocked task clears its block reason and produces no side effects. |
+| Meeting media | The video payload remains available until the publisher leaves. The subscriber stays in the room. Routing excludes the sender across mixed subscriptions. |
+| Gateway HTTP | The health check returns 200. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
+| Gateway WebSocket | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
+| Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
+
+### Live OpenAI provider checks
+
+Set an approved `OPENAI_API_KEY` in your local environment. Set
+`OPENAI_DEFAULT_MODEL` if you need to select a different Chat Completions model.
+
+```bash
+env -u OPENAI_API_BASE cargo test --locked -p nexis-ai --test integration_openai -- --ignored
+```
+
+These two tests call OpenAI. The completion test checks for `Hello` and the selected model or one of its snapshots.
+The streaming test checks for the digits `1` and `5` and requires a final `StreamChunk::Done`.
 
 ## Invariant Checks
 

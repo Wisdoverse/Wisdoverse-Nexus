@@ -196,8 +196,13 @@ mod tests {
     #[test]
     fn tenant_guard_rejects_cross_tenant() {
         let guard = TenantGuard::new(TenantContext::new("tenant_123"));
-        let result = guard.check_access("tenant_456");
-        assert!(result.is_err());
+        let error = guard
+            .check_access("tenant_456")
+            .expect_err("cross-tenant access");
+        assert_eq!(
+            error.to_string(),
+            "Cross-tenant access denied: user 'tenant_123' cannot access resource in 'tenant_456'"
+        );
     }
 
     #[test]

@@ -262,8 +262,10 @@ pub(super) fn parse_stream_chunk(data: &str) -> Result<Option<StreamChunk>, Prov
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::StreamChunk;
+    use crate::{ProviderRegistry, StreamChunk};
     use httpmock::prelude::*;
     use serde_json::json;
 
@@ -400,12 +402,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_calls_openai_api() {
+    async fn default_openai_provider_sends_bearer_and_decodes_completion() {
         let server = MockServer::start();
 
         let mock = server.mock(|when, then| {
             when.method(POST)
-                .path("/chat/completions")
+                .path("/v1/chat/completions")
                 .header("Authorization", "Bearer test-key");
             then.status(200)
                 .header("content-type", "application/json")
@@ -430,7 +432,11 @@ mod tests {
                 }));
         });
 
-        let provider = OpenAIProvider::new("test-key", server.base_url(), "gpt-4");
+        let provider = OpenAIProvider::new("test-key", server.url("/v1"), "gpt-4");
+        let registry = ProviderRegistry::new();
+        registry.register("openai", Arc::new(provider)).await;
+        let provider = registry.get_default().await.expect("default provider");
+        assert_eq!(provider.name(), "openai");
 
         let req = GenerateRequest {
             prompt: "Hello".to_string(),
