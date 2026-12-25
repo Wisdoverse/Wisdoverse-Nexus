@@ -79,10 +79,6 @@ nexis-protocol = { workspace = true }
 nexis-ai = { workspace = true }
 nexis-context = { path = "../nexis-context" }
 nexis-vector = { workspace = true }
-nexis-meeting = { workspace = true }
-nexis-doc = { workspace = true }
-nexis-task = { workspace = true }
-nexis-calendar = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
