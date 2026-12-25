@@ -63,6 +63,9 @@ Cargo 从 `crates/nexis-gateway/src/main.rs` 构建网关二进制文件。
 | `nexis-memory` | 长期记忆存储 |
 | `nexis-ai` | AI 提供商抽象和协作能力 |
 
+`nexis-calendar`、`nexis-doc` 和 `nexis-memory` 各自的默认构建均不包含 Tokio 和 Tracing。
+`nexis-memory` 的 `sqlx` 特性通过 SQLx 引入这两个依赖。
+
 ## 协作预览接口
 
 网关在 `/v1/collaboration/*` 下提供会议、文档、任务和日历的预览接口。
