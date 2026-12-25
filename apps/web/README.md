@@ -29,8 +29,9 @@ pnpm --filter @wisdoverse/nexus-web build
 
 | Path | Purpose |
 | --- | --- |
+| `index.html`, `src/main.tsx` | Vite entry page and React bootstrap |
+| `src/app/` | Router and providers |
 | `src/pages/` | Route-level views |
-| `src/components/` | Reusable UI components |
 | `src/features/` | Feature modules |
-| `src/app/` | Application shell and layout |
-| `src/shared/` | Shared API, styles, UI, and WebSocket helpers |
+| `src/widgets/app-shell/` | Application shell and navigation |
+| `src/shared/` | Shared API, styles, and WebSocket helpers |

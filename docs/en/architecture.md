@@ -45,6 +45,14 @@ Domain crates
   nexis-skills
 ```
 
+Vite uses `apps/web/index.html` as the Web app entry point.
+The page loads `apps/web/src/main.tsx` to mount the app router.
+
+Cargo builds the gateway binary from `crates/nexis-gateway/src/main.rs`.
+The gateway library declares its modules in `crates/nexis-gateway/src/lib.rs`.
+The gateway library's `src/agent_runs/interfaces.rs` module defines the room
+Model Context Protocol (MCP) route.
+
 ## Core Areas
 
 | Area | Current repository paths | Responsibility |
