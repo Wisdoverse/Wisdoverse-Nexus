@@ -176,7 +176,14 @@ jobs:
       - name: Validate single-instance cloud deployment assets
         run: python scripts/check_m1_deployment.py
       - name: Test room handler availability rules
-        run: docker run --rm --network none --entrypoint /bin/promtool -v "$PWD/ops/observability:/rules:ro" prom/prometheus:v2.48.0 test rules /rules/prometheus-alert-rules.test.yaml
+        run: |
+          cases=$(mktemp -d)
+          trap 'rm -rf "$cases"' EXIT
+          cp ops/observability/prometheus-alert-rules{,.test}.yaml "$cases/"
+          python ops/observability/generate-room-availability-tests.py > "$cases/generated.test.yaml"
+          docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint /bin/promtool \
+            -v "$cases:/rules:ro" prom/prometheus:v2.48.0 test rules \
+            /rules/prometheus-alert-rules.test.yaml /rules/generated.test.yaml
 
   collaboration-smoke:
     name: M1 Live Gateway Contracts

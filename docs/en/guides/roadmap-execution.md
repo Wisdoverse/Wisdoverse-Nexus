@@ -134,6 +134,14 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #157 | A stream ends at its first terminal result. A successful embedding batch fills each input position once. | Rust stream and embedding properties, adapter tests, and two Z3 models |
 | #157 | Gemini adapter type separation, textless completion, and provider connection isolation. | Generated text prefixes and three textless completion forms across both public Gemini adapters. Fixed contract tests for distinct public types and connection isolation. |
 | #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
+| #169 | Room handler availability counts successful and unavailable completions. Zero counted traffic produces no ratio. | Promtool 2.48.0 runs 64 generated counter cases and five existing fixed cases. |
+| #171 | Registry lookup returns the exact requested version or confirms its absence. Invalid replies and temporary failures stop the lookup. | The SDK release tests check 52 generated version maps and 17 invalid or failed responses. |
+
+The #169 cases cover all seven counted room operations, ignored traffic, and ratios around the 5% alert threshold.
+Removing the positive-denominator guard in a temporary rule copy produced NaN in two fixed and 15 generated zero-traffic cases.
+The #171 cases use synthetic responses and cover every insertion position among one to eight other versions.
+Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
+The registry cases require no live npm service.
 
 Run the mobile session property with `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts`.
 Run the gateway shutdown property with `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses`.
