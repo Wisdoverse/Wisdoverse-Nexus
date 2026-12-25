@@ -46,6 +46,8 @@ versions. Breaking changes must be called out in release notes.
 
 - Cargo now discovers the collaboration and provider regression checks.
   The testing guide documents the separate opt-in OpenAI checks.
+- In-memory room authorization and listings look up invited members directly.
+  Invitations and member erasure use the same per-room membership sets.
 - Context window truncation removes the oldest message prefix in one pass.
 - GitHub release notes record the signed gateway digest and the verified npm SDK version, integrity, and source.
 - In-memory rooms now use a per-room index to resolve explicit assistant sources and reply targets. Long room histories retain their original ordering.

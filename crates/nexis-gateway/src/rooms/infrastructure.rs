@@ -1,6 +1,6 @@
 //! Infrastructure adapters for room and message storage.
 
-use std::collections::{hash_map::RandomState, HashMap};
+use std::collections::{hash_map::RandomState, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use super::domain::{Room, StoredMessage};
 pub struct InMemoryRoomRepository {
     rooms: Arc<RwLock<HashMap<String, Room>>>,
     room_messages: Arc<RwLock<HashMap<String, RoomHistory>>>,
-    room_members: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    room_members: Arc<RwLock<HashMap<String, HashSet<String>>>>,
     retries: Arc<Mutex<RetryLedger>>,
     write_gate: Arc<Semaphore>,
     encryption: Option<DataEncryption>,
@@ -131,7 +131,7 @@ impl RoomRepository for InMemoryRoomRepository {
             .read()
             .await
             .get(room_id)
-            .is_some_and(|members| members.iter().any(|member| member == member_id)))
+            .is_some_and(|members| members.contains(member_id)))
     }
     async fn active_room_count(&self) -> usize {
         self.rooms.read().await.len()
@@ -276,10 +276,10 @@ impl RoomRepository for InMemoryRoomRepository {
 
         let _permit = self.acquire_write().await?;
         let mut members = self.room_members.write().await;
-        let room_members = members.entry(room_id.clone()).or_default();
-        if !room_members.contains(&member_id) {
-            room_members.push(member_id.clone());
-        }
+        members
+            .entry(room_id.clone())
+            .or_default()
+            .insert(member_id.clone());
 
         Ok(InviteMemberResult { room_id, member_id })
     }
@@ -298,7 +298,7 @@ impl RoomRepository for InMemoryRoomRepository {
                 room.creator_id.as_deref() == Some(member_id)
                     || members
                         .get(&room.id)
-                        .is_some_and(|members| members.iter().any(|member| member == member_id))
+                        .is_some_and(|members| members.contains(member_id))
             })
         });
         let total = visible_rooms.clone().count();
@@ -309,7 +309,7 @@ impl RoomRepository for InMemoryRoomRepository {
                 id: room.id.clone(),
                 name: room.name.clone(),
                 topic: room.topic.clone(),
-                member_count: members.get(&room.id).map(Vec::len),
+                member_count: members.get(&room.id).map(HashSet::len),
             })
             .collect();
 
@@ -395,9 +395,7 @@ impl RoomRepository for InMemoryRoomRepository {
         {
             let mut room_members = self.room_members.write().await;
             for members in room_members.values_mut() {
-                if let Some(position) = members.iter().position(|member| member == member_id) {
-                    members.remove(position);
-                }
+                members.remove(member_id);
             }
         }
 
@@ -441,8 +439,170 @@ impl RoomRepository for InMemoryRoomRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rooms::{CreateRoomCommand, SendMessageCommand};
+    use crate::rooms::{CreateRoomCommand, InviteMemberCommand, SendMessageCommand};
     use proptest::prelude::*;
+
+    const ROOM_IDS: [&str; 3] = ["room-a", "room-b", "room-c"];
+    const MEMBER_IDS: [&str; 4] = ["member-a", "member-b", "member-c", "member-d"];
+
+    #[derive(Debug)]
+    enum MembershipOperation {
+        Create(usize, Option<usize>),
+        Invite(usize, usize),
+        Erase(usize),
+        Delete(usize),
+    }
+
+    fn membership_operation() -> impl Strategy<Value = MembershipOperation> {
+        use MembershipOperation::*;
+        prop_oneof![
+            1 => (0..ROOM_IDS.len(), prop::option::of(0..MEMBER_IDS.len()))
+                .prop_map(|(room, owner)| Create(room, owner)),
+            3 => (0..ROOM_IDS.len(), 0..MEMBER_IDS.len())
+                .prop_map(|(room, member)| Invite(room, member)),
+            1 => (0..MEMBER_IDS.len()).prop_map(Erase),
+            1 => (0..ROOM_IDS.len()).prop_map(Delete),
+        ]
+    }
+
+    #[derive(Default)]
+    struct MembershipModel {
+        creator: Option<&'static str>,
+        invited: Option<Vec<&'static str>>,
+    }
+
+    async fn assert_memberships(
+        application: &RoomApplication,
+        model: &HashMap<&str, MembershipModel>,
+    ) {
+        for member in std::iter::once(None).chain(MEMBER_IDS.map(Some)) {
+            let mut visible = HashMap::new();
+            for room in ROOM_IDS {
+                let expected = model.get(room).ok_or(RoomCommandError::RoomNotFound);
+                let owner = expected.as_ref().is_ok_and(|state| state.creator == member);
+                let allowed = expected.and_then(|state| {
+                    if member.is_none_or(|member| {
+                        owner
+                            || state
+                                .invited
+                                .as_ref()
+                                .is_some_and(|ids| ids.contains(&member))
+                    }) {
+                        visible.insert(room, state.invited.as_ref().map(Vec::len));
+                        Ok(())
+                    } else {
+                        Err(RoomCommandError::Forbidden)
+                    }
+                });
+                if let Some(member) = member {
+                    assert_eq!(application.authorize(room, member, false).await, allowed);
+                    let owner_only = if model.contains_key(room) && !owner {
+                        Err(RoomCommandError::Forbidden)
+                    } else {
+                        allowed.clone()
+                    };
+                    assert_eq!(application.authorize(room, member, true).await, owner_only);
+                    assert_eq!(
+                        application.get_room_for(room, member).await.map(|_| ()),
+                        allowed
+                    );
+                } else {
+                    assert_eq!(application.get_room(room).await.map(|_| ()), allowed);
+                }
+            }
+            let actual = match member {
+                Some(member) => application.list_rooms_for(member, ROOM_IDS.len(), 0).await,
+                None => application.list_rooms(ROOM_IDS.len(), 0).await,
+            }
+            .unwrap();
+            assert_eq!(actual.total, visible.len());
+            assert_eq!(actual.rooms.len(), visible.len());
+            assert_eq!(
+                actual
+                    .rooms
+                    .iter()
+                    .map(|room| (room.id.as_str(), room.member_count))
+                    .collect::<HashMap<_, _>>(),
+                visible
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn invitations_erasure_and_room_lifecycle_match_scan_model(
+            operations in prop::collection::vec(membership_operation(), 0..96)
+        ) {
+            use MembershipOperation::*;
+            let required = [
+                Create(0, Some(0)), Create(1, Some(1)), Invite(0, 2), Invite(0, 2),
+                Invite(1, 2), Erase(2), Erase(2), Invite(0, 0), Invite(1, 0),
+                Erase(0), Create(0, Some(2)), Invite(1, 2), Delete(1), Delete(1),
+                Create(1, None), Invite(2, 0),
+            ];
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+                let repository = InMemoryRoomRepository::without_encryption();
+                let application = RoomApplication::new(Arc::new(repository.clone()));
+                let mut model = HashMap::<_, MembershipModel>::new();
+                for operation in required.into_iter().chain(operations) {
+                    match operation {
+                        Create(room, owner) => {
+                            let id = ROOM_IDS[room];
+                            let creator = owner.map(|owner| MEMBER_IDS[owner]);
+                            repository.create_room(Room {
+                                id: id.into(), name: id.into(), creator_id: creator.map(str::to_owned),
+                                topic: None,
+                                #[cfg(feature = "multi-tenant")]
+                                tenant_id: None,
+                            }).await.unwrap();
+                            model.entry(id).or_default().creator = creator;
+                        }
+                        Invite(room, member) => {
+                            let (room, member) = (ROOM_IDS[room], MEMBER_IDS[member]);
+                            let actual = application.invite_member(InviteMemberCommand {
+                                room_id: room.into(), member_id: member.into(),
+                            }).await.map(|result| (result.room_id, result.member_id));
+                            let expected = model.get_mut(room).map(|state| {
+                                let ids = state.invited.get_or_insert_default();
+                                if !ids.contains(&member) {
+                                    ids.push(member);
+                                }
+                                (room.to_owned(), member.to_owned())
+                            }).ok_or(RoomCommandError::RoomNotFound);
+                            assert_eq!(actual, expected);
+                        }
+                        Erase(member) => {
+                            let member = MEMBER_IDS[member];
+                            let mut removed: Vec<_> = model.iter()
+                                .filter(|(_, room)| room.creator == Some(member))
+                                .map(|(id, _)| id.to_string()).collect();
+                            removed.sort_unstable();
+                            model.retain(|_, room| room.creator != Some(member));
+                            for room in model.values_mut() {
+                                if let Some(ids) = &mut room.invited {
+                                    ids.retain(|id| *id != member);
+                                }
+                            }
+                            let result = application.delete_member_data(member).await.unwrap();
+                            assert_eq!(result.messages, 0);
+                            assert_eq!(result.rooms_created, removed.len() as i64);
+                            let AgentRunDeletion::Pending { mut removed_rooms } = result.agent_runs else {
+                                panic!("expected pending room cleanup");
+                            };
+                            removed_rooms.sort_unstable();
+                            assert_eq!(removed_rooms, removed);
+                        }
+                        Delete(room) => {
+                            let id = ROOM_IDS[room];
+                            let expected = model.remove(id).map(|_| ()).ok_or(RoomCommandError::RoomNotFound);
+                            assert_eq!(application.delete_room(id).await, expected);
+                        }
+                    }
+                    assert_memberships(&application, &model).await;
+                }
+            });
+        }
+    }
 
     async fn create_room_for_history_test(repository: &InMemoryRoomRepository, id: String) {
         repository

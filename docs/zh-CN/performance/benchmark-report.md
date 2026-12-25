@@ -10,6 +10,7 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | Gateway WebSocket 连接 | `crates/nexis-gateway/benches/websocket_connections.rs` |
 | Gateway 消息吞吐 | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway 路由 | `crates/nexis-gateway/benches/routing.rs` |
+| 内存房间授权 | `crates/nexis-gateway/benches/room_membership.rs` |
 | 上下文摘要 | `crates/nexis-context/benches/context_summarization.rs` |
 | 上下文窗口逐出 | `crates/nexis-context/tests/context_window_benchmark.rs` |
 | Meeting SFU 域 | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
@@ -28,6 +29,7 @@ cargo bench --workspace
 cargo bench -p nexis-gateway --bench websocket_connections
 cargo bench -p nexis-gateway --bench message_throughput
 cargo bench -p nexis-gateway --bench routing
+cargo bench --locked -p nexis-gateway --bench room_membership
 cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
@@ -158,6 +160,51 @@ Z3 4.13.3 验证了上述蕴含式，也验证了原位续期的反例。设有�
 主机运行 Debian 13 和 Linux 6.12.118，配备 AMD EPYC 7763 和 62.8 GiB 内存。两版使用 Rust 1.99.0、仓库 release 配置和默认网关功能，关闭加密。仓库测试绑定 CPU 11，HTTP 客户端和网关共用 CPU 10、11。复现时将候选版的 Rust 基准文件复制到基线的相同位置，再在两个检出目录运行同一组命令。[完整命令](../../en/performance/benchmark-report.md#reproduce-the-comparison)
 
 所有房间合计最多保留 10,000 个有效键。若每秒提交 50 个不同的键，200 秒便会用满。多客户端 QP-1 负载与 PostgreSQL 性能仍待单独测量。[路线图验收配置](../guides/roadmap-execution.md)
+
+## 内存房间授权
+
+有 32,768 项邀请时，末位成员授权的批次均值中位数从 542.751 微秒/次降至 0.481 微秒/次。
+有 4,096 或 32,768 项邀请时，末位、缺失和混合负载均更快。
+两版的创建者、首位和小房间对照结果范围重叠。
+
+表中给出修改前后的批次均值中位数，单位为微秒/次。两版在六轮配对测试中交替先运行。
+
+| 邀请数 | 创建者 | 首位 | 末位 | 缺失 | 混合 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.527 至 0.585 | 0.920 至 0.635 | 0.550 至 0.580 | 0.943 至 0.954 | 0.775 至 0.726 |
+| 32 | 0.543 至 0.202 | 1.500 至 0.353 | 1.277 至 0.976 | 0.860 至 0.406 | 0.671 至 0.346 |
+| 4,096 | 0.265 至 0.529 | 1.009 至 0.544 | 55.755 至 0.726 | 78.650 至 1.488 | 36.058 至 1.669 |
+| 32,768 | 0.293 至 0.387 | 0.496 至 0.486 | 542.751 至 0.481 | 742.358 至 1.672 | 277.640 至 1.927 |
+
+有 32,768 项邀请时，末位授权的批次均值从 479.879 至 821.209 微秒降至 0.296 至 2.178 微秒。
+六轮配对加速比为 295.34 至 1,823.82 倍。1,966,080 次计时调用的授权结果均符合预期。[配对耗时和结果计数](/benchmarks/room-membership.csv)
+
+两版均用 Rust 1.99.0、仓库的 bench 配置和默认网关功能构建。
+共享虚拟机采用 AMD EPYC 7763 和 12 个虚拟 CPU，运行 Debian 13 和 Linux 6.12.121。
+两版均绑定 CPU 8。虚拟机的一分钟平均负载在配对前为 65.98，结束后为 57.81。计时包含调度等待。
+
+每个样本在 Tokio 单线程运行时上计时 8,192 次 `RoomApplication::authorize` 调用。
+网关接收 HTTP 消息及投递 WebSocket 事件时调用此方法。
+计时前创建房间、邀请合成成员，并校验创建者的房间列表。
+
+计时包含选择成员、执行授权和核对结果。创建者和已邀请成员必须通过授权。
+缺失成员必须收到 `Forbidden`。混合负载按固定步长访问成员 ID。
+计时范围仅涵盖内存服务的串行授权调用。
+
+旧向量为首位成员检查一个元素，为末位或缺失成员检查全部元素。
+有 32,768 名成员时，末位和缺失两组各执行 268,435,456 次相等性检查。
+新集合每次为非创建者执行一次成员查找，期望成本不随邀请人数增长。
+两版均跳过创建者的成员查找。
+
+两版的成员表起初为空。按串行操作推导，邀请只添加一次成员 ID。
+擦除从各房间移除该 ID，并删除由该成员创建的房间。删除房间同时移除对应的成员集合。
+没有成员集合的房间省略成员数。擦除最后一项邀请后保留空集合，并报告零。
+两版在同样的锁保护下查找成员和读取人数。生成测试用顺序扫描模型核对串行操作。
+
+从含有该 benchmark 提交的检出目录运行复现命令。两个临时检出从同一个已发布基线开始。
+两版都接收基准源码和对应的 Cargo 注册。候选版再应用成员存储补丁。
+两版分别使用独立的 Cargo 构建目录，并绑定到当前 shell 可用的第一个 CPU。
+[完整复现命令](../../en/performance/benchmark-report.md#reproduce-room-membership-authorization)
 
 ## 内存 A2A 发现查询
 
