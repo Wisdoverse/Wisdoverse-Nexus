@@ -95,25 +95,115 @@ agent action; require human approval for writes and external side effects.
 
 ### Results and remaining gates
 
-- Tracked source grew from 53,526 physical lines at `5ffd1ca` to 55,187 in PR #171.
-  The two M1 regression properties bring the count to 55,227 lines, above the 26,763-line target. The count
-  includes tests, blank lines, and comments in `rs`, `ts`, `tsx`, `js`, `jsx`,
-  `mjs`, `py`, `sh`, `sql`, `proto`, `css`, `html`, and `vue` files. Among
-  changed production TS and TSX files in `apps/web/src`, `apps/mobile/src`,
-  and `packages/client-core`, the count fell from 1,443 to 835 (42.1%). This
-  count excludes `tests` and `__tests__`. [RD-020](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/171)
-- In a synthetic room with 100,000 messages, an authenticated read of an
-  assistant run citing the last 20 showed a 103.22× median paired p50 speedup
-  (99.69× using pooled p50 values). Evicting 2,048 messages from a synthetic
-  window of 3,840 one-token messages showed a 3,402.57× median paired p50
-  speedup. The zero- and one-eviction control ranges included parity.
+Across the 13 tracked file extensions below, the refactor tree has **55,125 lines**, 102 fewer than before the refactor. The 26,763-line target remains open.
+
+| Source snapshot | Lines | Files |
+| --- | ---: | ---: |
+| Original baseline `5ffd1ca` | 53,526 | 410 |
+| Before the refactor `acf2de3` | 55,227 | 427 |
+| Refactor Git tree `8d7628df8ef92427ecb75f4c3cb1ed7c7f789176` | 55,125 | 408 |
+
+The count includes test files, blank lines, and comments in tracked text files
+with the extensions below. Run the command from a Git clone that contains the
+refactor tree.
+
+```sh
+revision=8d7628df8ef92427ecb75f4c3cb1ed7c7f789176
+git grep -I -c -e '^' "$revision" -- '*.rs' '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' \
+  '*.py' '*.sh' '*.sql' '*.proto' '*.css' '*.html' '*.vue' |
+  awk -F: '{lines += $NF} END {print lines, NR}'
+```
+
+Adding `.cjs` and `.smt2` increases the count from 55,599 lines in 436 files to 55,655 lines in 418 files (+56 lines).
+Add `'*.cjs' '*.smt2'` before the pipe to reproduce the supplemental count.
+Set `revision=acf2de3` to count the pre-refactor snapshot.
+
+PR #171 recorded 55,187 source lines in the same inventory. Its separate
+client comparison found a 42.1% reduction, from 1,443 to 835 lines, in changed
+production TS and TSX files. That comparison covers `apps/web/src`,
+`apps/mobile/src`, and `packages/client-core` and excludes `tests` and `__tests__`.
+[Earlier client results](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/171)
+
+- In a synthetic room with 100,000 messages, the benchmark timed an authenticated
+  read of an assistant run citing the last 20 messages. The median paired p50
+  speedup was 103.22×. The ratio from pooled p50 values was 99.69×.
+- Evicting 2,048 of 3,840 one-token messages showed a 3,402.57× median paired p50
+  speedup. The control ranges for zero and one eviction included parity.
   [Benchmark report](performance/benchmark-report.md)
-- Six SMT models returned 15 verdicts under their stated assumptions. The
-  historical inventory covers 300 distinct commits. It includes 30 mainline commits, 176 archived commits,
-  and 94 topic commits from 24 merged PRs. Large mixed patches limit attribution to individual fixes, and
-  unpreserved history falls outside the review. A real-user pilot, a dedicated
-  QP-1 run, and signature verification of public release artifacts await
-  measured results. [Execution standard](guides/roadmap-execution.md) · [Testing guide](guides/testing.md)
+- A local in-memory benchmark on a shared host measured last-member authorization
+  with 32,768 invitees. The median of six speedup ratios from paired batch
+  means was 1,328.96×. Each batch made 8,192 calls. The timing ranges
+  overlapped for small rooms and for the creator fast path.
+  The 100× end-to-end target remains unverified.
+  [Room membership samples](/benchmarks/room-membership.csv)
+- Seven satisfiability modulo theories (SMT) models returned 12 `unsat` and six
+  `sat` verdicts under their stated assumptions. The queue model proves counter
+  conservation for serialized updates and representable counts. Submitting the
+  same ID twice exposes the old pending-count error. Four focused Rust cases
+  failed with the old queue. All twelve passed after the repair.
+- The original historical inventory covers 300 distinct commits. It includes
+  30 mainline commits, 176 archived commits, and 94 topic commits from 24
+  merged pull requests. The next 14 mainline commits through `acf2de3` include
+  five `fix` titles. The evidence includes generated behavior tests, lockfile
+  audits, and release workflow checks. Thirteen earlier mixed commits have
+  uncertain attribution. Unpreserved history and unmodeled behavior fall
+  outside the review.
+  [Historical regression coverage](guides/roadmap-execution.md#historical-regression-coverage)
+
+The shared-host room workflow measured candidate tree
+`9fa0a577c31def426cabdfeb7640abf3e3cf954c` (source commit `0499b2b`).
+It completed 5 of 12 trials under the planned
+population rule (baseline 3 of 6, candidate 2 of 6). Only pair 6 met the rule
+in both runs. Within two seconds of the scheduled time, the baseline and
+candidate completed 377/420 and 299/420 planned HTTP requests. WebSocket
+deliveries met the deadline for 2,748/3,000 and 2,140/3,000 planned deliveries.
+The subscribers received 2,850 and 2,440 deliveries in total, respectively.
+The candidate had fewer on-time results in this run. One shared environment
+cannot establish the cause. The full-population comparison gate failed, so
+the results give no overall p50 speedup or evidence for the 100× target.
+
+The six pairs alternated build order and used identical synthetic load.
+The unchanged `tests/smoke/qp1_room_load.py` smoke run used ten rooms with
+ten subscribers each. Both builds used `cargo test --locked --workspace`,
+Rust 1.99.0, and default features. The baseline uses the updated lockfiles.
+The dedicated QP-1 qualification remains open.
+[All 12 first-round room workflow samples](/benchmarks/room-workflow.csv)
+
+A second round used the same baseline tree
+`1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f` and the final candidate tree
+`8d7628df8ef92427ecb75f4c3cb1ed7c7f789176`. The two candidate binaries had
+different SHA-256 digests. Three of 12 trials met the full-population rule
+(baseline 1 of 6, final candidate 2 of 6). Only pair 1 met it in both runs.
+The baseline and final candidate completed 247/420 and 308/420 planned HTTP
+requests within two seconds of schedule. They delivered 1,874/3,000 and
+2,192/3,000 planned WebSocket messages on time. Subscribers received 2,390 and
+2,630 messages in total. The second round also missed the full-population gate.
+Both rounds are reported separately without an overall p50 speedup.
+[All 12 second-round room workflow samples](/benchmarks/room-workflow-final.csv)
+
+The M1 multi-tenant regression test uses a synthetic token and first checks
+that the session GET returns HTTP 200. Eight inputs cover seven REST operations,
+including room creation with and without `tenant_id`. Each returns HTTP 503
+and `UNSUPPORTED_MODE`. The WebSocket upgrade returns HTTP 503.
+
+The first standard M1 run passed 19 groups before the Web test reached its
+one-second Vitest limit for observing the client state `connected`. The client
+sets that state on receipt of `room_joined`. The run captured no handshake frames. A direct rerun
+passed all 21 groups with the same command, time limits, and development
+gateway SHA. The first M2 run passed one group before the second scenario’s
+terminal-state poll reached its three-second limit while waiting for an HTTP
+response. The unchanged rerun passed 158 of 158 checks with 117 synthetic
+provider calls. The performance comparison used separate workspace test builds.
+
+Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The rate-limit properties exercise thresholds and keys at the domain boundary. HTTP throttling remains unverified by these properties.
+[Historical change](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/150)
+
+Three gates still need evidence. The human pilot requires at least five
+volunteers and 50 scoped workflow attempts. Qualification Profile QP-1 requires a pinned revision,
+three 30-minute trials and a 24-hour soak with an exclusive 2 vCPU and 4 GiB
+gateway allocation. The public release gate requires signature verification of
+the published artifacts. [Execution standard](guides/roadmap-execution.md) ·
+[Testing guide](guides/testing.md)
 
 ## Milestone Acceptance
 

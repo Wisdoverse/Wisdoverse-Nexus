@@ -1,0 +1,13 @@
+pair,slot,build,git_tree,full_population,http_planned,http_attempted,http_on_time,ws_planned,ws_arrived,ws_on_time,http_p50_ms,ws_p50_ms
+1,1,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,False,70,70,49,500,430,388,37.856,36.356
+1,2,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,False,70,69,0,500,180,0,1433.683,1890.901
+2,1,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,False,70,70,67,500,470,470,305.206,312.007
+2,2,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,True,70,70,70,500,500,500,215.705,194.36
+3,1,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,False,70,70,49,500,420,360,251.941,239.685
+3,2,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,False,70,70,57,500,460,410,136.918,157.252
+4,1,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,False,70,70,35,500,330,260,143.356,127.418
+4,2,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,True,70,70,70,500,500,500,426.871,389.184
+5,1,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,False,70,70,69,500,500,500,400.496,363.15
+5,2,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,True,70,70,70,500,500,500,101.025,90.808
+6,1,candidate,9fa0a577c31def426cabdfeb7640abf3e3cf954c,True,70,70,70,500,500,500,67.361,58.349
+6,2,baseline,1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f,True,70,70,70,500,500,500,117.403,112.944
