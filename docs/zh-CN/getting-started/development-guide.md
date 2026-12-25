@@ -78,6 +78,38 @@ JSON 时间戳沿用 `Z` 和原有小数精度，计费与向量记录沿用 `+0
 cargo test --locked -p nexis-gateway --lib -- ai::domain::tests indexing::queue::tests
 ```
 
+#### 提供方与协作回归检查
+
+在仓库根目录运行离线检查。
+
+```bash
+cargo test --locked -p nexis-ai -p nexis-doc -p nexis-calendar -p nexis-task -p nexis-meeting
+cargo test --locked -p nexis-gateway --lib router::tests
+cargo test --locked -p nexis-gateway --test boundary_conditions --test ws_integration_test
+cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
+```
+
+本地模拟服务检查默认 OpenAI 提供方的 Bearer 请求头和响应字段。
+文档测试检查副本内容、版本和最新同步数据。日历测试核对精确的重叠时段和冲突所在周次。
+任务测试检查完成状态，以及恢复阻塞任务时清除原因且无副作用。
+会议测试检查发布者离开后清理媒体、保留订阅者，以及不同订阅类型下的路由结果。
+
+网关检查健康状态、发送后的消息读取，以及十个并发认证请求均返回 HTTP 201 和不同的房间 ID。
+WebSocket 使用认证协议取代旧的文本回显。测试检查认证前拒绝房间操作、认证后的心跳应答和无效消息。
+启用 `multi-tenant` 后，测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
+
+#### OpenAI 实时检查
+
+在本地环境中设置获准使用的 `OPENAI_API_KEY`。
+如需选择其他 Chat Completions 模型，请设置 `OPENAI_DEFAULT_MODEL`。
+
+```bash
+env -u OPENAI_API_BASE cargo test --locked -p nexis-ai --test integration_openai -- --ignored
+```
+
+这两项测试会调用 OpenAI。普通响应须包含 `Hello` 并报告所选模型或其快照。
+流式测试检查数字 `1` 和 `5`，并要求最后收到 `StreamChunk::Done`。
+
 ### Web 应用
 
 ```bash

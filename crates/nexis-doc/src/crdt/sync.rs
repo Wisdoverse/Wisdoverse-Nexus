@@ -54,3 +54,23 @@ impl DocumentSync for InMemorySyncProvider {
         self.states.get(&doc_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn most_recent_update_is_visible_for_the_same_document() {
+        let mut sync = InMemorySyncProvider::new();
+        let doc = DocId::from_u128(1);
+        let other_doc = DocId::from_u128(2);
+        sync.push_update(doc, vec![1, 2, 3]);
+        sync.push_update(other_doc, vec![8]);
+        sync.push_update(doc, vec![4, 5, 6, 7]);
+
+        assert_eq!(sync.pull_update(doc), Some(vec![4, 5, 6, 7]));
+        assert_eq!(sync.state(doc).unwrap().last_update_len, 4);
+        assert_eq!(sync.pull_update(other_doc), Some(vec![8]));
+        assert_eq!(sync.state(other_doc).unwrap().last_update_len, 1);
+    }
+}

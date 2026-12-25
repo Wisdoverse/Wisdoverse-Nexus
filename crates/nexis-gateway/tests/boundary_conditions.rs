@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use nexis_gateway::build_routes;
@@ -28,7 +30,7 @@ fn auth_header() -> String {
     format!("Bearer {token}")
 }
 
-async fn create_room(app: &axum::Router, auth: &str) -> String {
+async fn create_room(app: &axum::Router, auth: &str, name: &str) -> String {
     let response = app
         .clone()
         .oneshot(
@@ -39,7 +41,7 @@ async fn create_room(app: &axum::Router, auth: &str) -> String {
                 .header("authorization", auth)
                 .body(Body::from(
                     serde_json::json!({
-                        "name": "boundary-room",
+                        "name": name,
                         "topic": "boundary-tests",
                     })
                     .to_string(),
@@ -60,8 +62,30 @@ async fn create_room(app: &axum::Router, auth: &str) -> String {
 
     payload["id"]
         .as_str()
+        .filter(|id| !id.is_empty())
         .expect("room id should exist")
         .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_room_creates_return_distinct_ids() {
+    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
+    let app = build_routes();
+    let auth = auth_header();
+    let requests = (0..10)
+        .map(|index| {
+            let (app, auth) = (app.clone(), auth.clone());
+            tokio::spawn(async move {
+                create_room(&app, &auth, &format!("boundary-room-{index}")).await
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut ids = HashSet::new();
+    for request in requests {
+        assert!(ids.insert(request.await.expect("room creation task")));
+    }
+    assert_eq!(ids.len(), 10);
 }
 
 #[tokio::test]
@@ -71,7 +95,7 @@ async fn rejects_oversized_messages() {
 
     let app = build_routes();
     let auth = auth_header();
-    let room_id = create_room(&app, &auth).await;
+    let room_id = create_room(&app, &auth, "boundary-room").await;
 
     let oversized_text = "x".repeat(32 * 1024 + 1);
     let response = app
@@ -104,7 +128,7 @@ async fn supports_concurrent_message_writes() {
 
     let app = build_routes();
     let auth = auth_header();
-    let room_id = create_room(&app, &auth).await;
+    let room_id = create_room(&app, &auth, "boundary-room").await;
 
     let workers = (0..64usize)
         .map(|idx| {
@@ -176,7 +200,7 @@ async fn recovers_after_bad_request_and_accepts_next_message() {
 
     let app = build_routes();
     let auth = auth_header();
-    let room_id = create_room(&app, &auth).await;
+    let room_id = create_room(&app, &auth, "boundary-room").await;
 
     let invalid_response = app
         .clone()

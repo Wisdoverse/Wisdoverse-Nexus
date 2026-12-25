@@ -108,6 +108,8 @@ mod tests {
         let first = workflow
             .transition(TaskStatus::Created, TaskStatus::Assigned)
             .expect("created -> assigned should be valid");
+        assert_eq!(first.from, TaskStatus::Created);
+        assert_eq!(first.to, TaskStatus::Assigned);
         assert_eq!(
             first.side_effects,
             vec![TransitionSideEffect::NotifyAssignment]
