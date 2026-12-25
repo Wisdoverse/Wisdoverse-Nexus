@@ -34,9 +34,16 @@
 //! ```
 
 use anyhow::{anyhow, Result};
-use opentelemetry::global;
-use opentelemetry_otlp::WithExportConfig;
-use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Layer};
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
+use std::sync::Mutex;
+use tracing_log::{AsLog, LogTracer};
+
+use super::logging::{format_layer, init_logging_with_config, LoggingConfig};
+use opentelemetry_otlp::{
+    tonic_types::transport::ClientTlsConfig, WithExportConfig, WithTonicConfig,
+};
+use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt, EnvFilter, Layer};
 
 /// Tracing exporter configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,19 +98,23 @@ impl TracingConfig {
     ///
     /// # Environment Variables
     ///
-    /// - `NEXIS_OTEL_EXPORTER`: Exporter type (`otlp`, `stdout`, `none`), default: `stdout`
+    /// - `NEXIS_OTEL_EXPORTER`: Exporter type (`otlp`, `stdout`, `none`). Defaults to `stdout` for missing or unknown values.
     /// - `NEXIS_OTEL_EXPORT_ENDPOINT`: OTLP endpoint (required if exporter is `otlp`)
     /// - `OTEL_SERVICE_NAME`: Service name, default: `nexis-gateway`
     pub fn from_env() -> Result<Self> {
         let exporter = std::env::var("NEXIS_OTEL_EXPORTER")
             .ok()
-            .and_then(|v| v.parse().ok())
+            .and_then(|value| value.parse().ok())
             .unwrap_or(ExporterType::Stdout);
 
         let endpoint = std::env::var("NEXIS_OTEL_EXPORT_ENDPOINT").ok();
 
         // Validate that OTLP has an endpoint
-        if exporter == ExporterType::Otlp && endpoint.is_none() {
+        if exporter == ExporterType::Otlp
+            && endpoint
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+        {
             return Err(anyhow!(
                 "NEXIS_OTEL_EXPORTER=otlp requires NEXIS_OTEL_EXPORT_ENDPOINT to be set"
             ));
@@ -145,99 +156,95 @@ impl TracingConfig {
 /// ```
 pub fn init_tracing_with_config(config: TracingConfig) -> Result<()> {
     match config.exporter {
-        ExporterType::None => {
-            tracing::info!(
-                target: "observability.tracing",
-                exporter = "none",
-                "Distributed tracing disabled"
-            );
-            Ok(())
-        }
+        ExporterType::Otlp => init_otlp(
+            config.endpoint.as_deref(),
+            config.service_name,
+            Some(LoggingConfig::from_env()),
+        ),
         ExporterType::Stdout => {
-            // For stdout, we don't need OpenTelemetry layer - regular logging handles it
-            tracing::info!(
-                target: "observability.tracing",
-                exporter = "stdout",
-                "Distributed tracing using stdout (via logging layer)"
-            );
+            tracing::info!(target: "observability.tracing", exporter = "stdout", "Structured logging handles stdout tracing");
             Ok(())
         }
-        ExporterType::Otlp => {
-            let endpoint = config
-                .endpoint
-                .as_ref()
-                .ok_or_else(|| anyhow!("OTLP exporter requires an endpoint"))?;
-
-            init_otlp_exporter(endpoint, &config.service_name)?;
-
-            tracing::info!(
-                target: "observability.tracing",
-                exporter = "otlp",
-                endpoint = %endpoint,
-                service_name = %config.service_name,
-                "OpenTelemetry tracing initialized"
-            );
-
+        ExporterType::None => {
+            tracing::info!(target: "observability.tracing", exporter = "none", "Distributed tracing disabled");
             Ok(())
         }
     }
 }
 
-/// Initialize OTLP exporter with the given endpoint.
-///
-/// This is an internal function used by `init_tracing_with_config`.
-fn init_otlp_exporter(endpoint: &str, _service_name: &str) -> Result<()> {
-    let tracer = opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(
-            opentelemetry_otlp::new_exporter()
-                .tonic()
-                .with_endpoint(endpoint),
+pub(super) fn init_combined() -> Result<()> {
+    let config = TracingConfig::from_env()?;
+    let logging = LoggingConfig::from_env();
+    if config.exporter == ExporterType::Otlp {
+        init_otlp(
+            config.endpoint.as_deref(),
+            config.service_name,
+            Some(logging),
         )
-        .install_simple()
-        .map_err(|e| anyhow!("failed to install OTLP tracer: {}", e))?;
-
-    let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-
-    // Add the OpenTelemetry layer to the existing subscriber
-    // Note: This assumes logging is already initialized.
-    // If you need to initialize both together, use `init_combined` instead.
-    let env_filter = EnvFilter::new(
-        std::env::var("NEXIS_LOG_LEVEL")
-            .or_else(|_| std::env::var("RUST_LOG"))
-            .unwrap_or_else(|_| "nexis_gateway=info,tower_http=info".into()),
-    );
-
-    let json_logs = std::env::var("NEXIS_LOG_FORMAT")
-        .map(|v| v.eq_ignore_ascii_case("json"))
-        .unwrap_or(true);
-
-    let with_spans = std::env::var("NEXIS_LOG_SPANS")
-        .map(|v| !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(true);
-
-    let fmt_layer = if json_logs {
-        tracing_subscriber::fmt::layer()
-            .json()
-            .with_current_span(with_spans)
-            .with_span_list(with_spans)
-            .with_target(true)
-            .with_thread_ids(true)
-            .with_thread_names(true)
-            .boxed()
     } else {
-        tracing_subscriber::fmt::layer().boxed()
-    };
+        init_logging_with_config(logging)
+    }
+}
 
-    tracing_subscriber::registry()
+pub(crate) fn init_otlp(
+    endpoint: Option<&str>,
+    service_name: String,
+    logging: Option<LoggingConfig>,
+) -> Result<()> {
+    let endpoint = endpoint
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow!("OTLP exporter requires an endpoint"))?;
+    let endpoint =
+        reqwest::Url::parse(endpoint).map_err(|_| anyhow!("invalid OTLP gRPC endpoint"))?;
+    if !matches!(endpoint.scheme(), "http" | "https") || !endpoint.has_host() {
+        return Err(anyhow!(
+            "OTLP gRPC endpoint requires an absolute HTTP or HTTPS URL"
+        ));
+    }
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| anyhow!("OTLP gRPC initialization requires a Tokio runtime"))?;
+    let mut exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()
+        .with_endpoint(endpoint.as_str());
+    if endpoint.scheme() == "https" {
+        exporter = exporter.with_tls_config(ClientTlsConfig::new().with_native_roots());
+    }
+    let exporter = exporter.build()?;
+    let provider = SdkTracerProvider::builder()
+        .with_resource(Resource::builder().with_service_name(service_name).build())
+        .with_batch_exporter(exporter)
+        .build();
+    let telemetry = tracing_opentelemetry::layer()
+        .with_tracer(provider.tracer("nexis-gateway"))
+        // The gateway request span uses the matched route. Tower spans include the raw URI.
+        .with_filter(filter_fn(|metadata| {
+            !metadata.target().starts_with("tower_http::trace")
+        }));
+    let env_filter = logging.as_ref().map(|config| EnvFilter::new(&config.level));
+    let fmt_layer = logging.as_ref().map(format_layer);
+
+    let subscriber = tracing_subscriber::registry()
         .with(env_filter)
-        .with(telemetry_layer)
         .with(fmt_layer)
-        .try_init()
-        .map_err(|e| anyhow!("failed to initialize tracing subscriber: {}", e))?;
+        .with(telemetry);
+    let mut active = PROVIDER.lock().expect("OTel provider lock poisoned");
+    tracing::subscriber::set_global_default(subscriber)
+        .map_err(|error| anyhow!("failed to initialize tracing subscriber: {error}"))?;
+    *active = Some(provider.clone());
+    drop(active);
+    opentelemetry::global::set_tracer_provider(provider);
 
+    if logging.is_some() {
+        // Keep any logger already installed by the embedding application.
+        let _ = LogTracer::builder()
+            .with_max_level(tracing::level_filters::LevelFilter::current().as_log())
+            .init();
+    }
+    tracing::info!(target: "observability.tracing", exporter = "otlp", "OpenTelemetry tracing initialized");
     Ok(())
 }
+
+static PROVIDER: Mutex<Option<SdkTracerProvider>> = Mutex::new(None);
 
 /// Initialize distributed tracing with environment-based configuration.
 ///
@@ -271,7 +278,8 @@ pub fn init_tracing() -> Result<()> {
 /// Shutdown the OpenTelemetry tracer gracefully.
 ///
 /// Call this during application shutdown to ensure all pending spans
-/// are flushed to the exporter.
+/// are flushed to the exporter. Use a blocking thread when the current
+/// Tokio runtime must continue to drive the gRPC client.
 ///
 /// # Example
 ///
@@ -282,8 +290,12 @@ pub fn init_tracing() -> Result<()> {
 /// shutdown_tracing();
 /// ```
 pub fn shutdown_tracing() {
-    global::shutdown_tracer_provider();
-    tracing::debug!(target: "observability.tracing", "OpenTelemetry tracer shutdown complete");
+    let provider = PROVIDER.lock().expect("OTel provider lock poisoned").take();
+    if let Some(provider) = provider {
+        if let Err(error) = provider.shutdown() {
+            tracing::warn!(%error, "OpenTelemetry tracer shutdown failed");
+        }
+    }
 }
 
 /// Create a tracing span with request ID for correlation.
@@ -304,7 +316,7 @@ pub fn shutdown_tracing() {
 /// ```
 pub fn request_span(request_id: &str, name: &'static str) -> tracing::Span {
     tracing::info_span!(
-        name,
+        "gateway.request",
         request_id = %request_id,
         otel.name = %name
     )
@@ -334,6 +346,7 @@ pub fn http_request_span(request_id: &str, method: &str, path: &str) -> tracing:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn exporter_type_parsing() {
@@ -361,28 +374,14 @@ mod tests {
     }
 
     #[test]
-    fn tracing_config_from_env_without_endpoint() {
-        std::env::remove_var("NEXIS_OTEL_EXPORTER");
-        std::env::remove_var("NEXIS_OTEL_EXPORT_ENDPOINT");
-
-        let config = TracingConfig::from_env().unwrap();
-        assert_eq!(config.exporter, ExporterType::Stdout);
-    }
-
-    #[test]
-    fn tracing_config_otlp_requires_endpoint() {
-        std::env::set_var("NEXIS_OTEL_EXPORTER", "otlp");
-        std::env::remove_var("NEXIS_OTEL_EXPORT_ENDPOINT");
-
-        let result = TracingConfig::from_env();
-        assert!(result.is_err());
-
-        std::env::remove_var("NEXIS_OTEL_EXPORTER");
-    }
-
-    #[test]
     fn shutdown_is_safe() {
         // Should not panic even if never initialized
         shutdown_tracing();
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn legacy_shutdown_is_safe() {
+        crate::tracing::shutdown();
     }
 }

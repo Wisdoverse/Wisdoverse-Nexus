@@ -231,3 +231,20 @@ pnpm --filter @wisdoverse/nexus-mobile exec expo install --check
 - [贡献指南](../development/contributing.md)
 - [架构概览](../architecture/index.md)
 - [路线图](../roadmap.md)
+
+## 导出 OpenTelemetry 追踪
+
+默认构建使用结构化日志。启用 `otel` Cargo 特性后，网关可以通过 OTLP/gRPC 导出追踪。
+如果 `NEXIS_OTEL_EXPORTER` 的值无法识别，网关会使用默认的标准输出日志。
+远程接收器请使用 HTTPS。网关使用系统信任库校验证书。网关也会校验接收器的主机名。
+以下命令使用本机 4317 端口：
+
+```bash
+NEXIS_OTEL_EXPORTER=otlp \
+NEXIS_OTEL_EXPORT_ENDPOINT=http://localhost:4317 \
+cargo run --locked -p nexis-gateway --features otel
+```
+
+用 `OTEL_SERVICE_NAME` 设置服务名。默认值为 `nexis-gateway`。
+网关会导出 HTTP 方法、匹配的路由和关联 ID。
+网关接收 SIGTERM 或 Ctrl+C 后，会先等待已接收的 HTTP 请求完成，再刷新待导出的追踪。

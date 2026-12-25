@@ -97,6 +97,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --verbose
 
+      - name: Test gateway OTLP export
+        run: cargo test --locked -p nexis-gateway --features otel --test otel_integration
+
   # ============================================================================
   # Rust Documentation
   # ============================================================================
