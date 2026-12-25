@@ -105,8 +105,8 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | `d41773f`、#63、#108、#111、#119、#150 | 依赖、编译器、锁文件、Expo 与网关镜像维护。 | 锁定构建、Expo 兼容性检查、受影响依赖或镜像的审计 |
 | #110、`105e294` | 每轮恢复只读取和验证一次已保存的凭据。暂时离线后，重试成功即可恢复原会话。 | 移动端会话测试用模拟认证检查 39 个生成的调用序列。 |
 | #110、`105e294` | 网关正常关停时，每个已接纳的 HTTP 请求都能收到完整响应。 | `shutdown_delivers_all_accepted_http_responses` 逐个放行并核对 1 至 4 个本机请求。 |
-| #150 | SDK 观察保留事件顺序和游标，控制轮询节拍，并在观察时限内遵守 `Retry-After`。 | `scripts/m2_smoke.sh` 运行 Python 生成场景和 TypeScript 固定时序及取消测试。 |
-| #112、#150 | 网关事件和工具限额，以及按主体限流。 | 生成测试 `event_budget_reserves_the_final_cursor` 检查终止游标、字节限额和终止状态。固定测试覆盖工具和限流策略。 |
+| #150 | SDK 观察保留事件顺序和游标，控制轮询节拍，并在观察时限内遵守 `Retry-After`。 | `scripts/m2_smoke.sh` 运行 Python 生成场景和 40 个 TypeScript 模拟时钟场景。TypeScript 测试也保留固定时序及取消用例。 |
+| #112、#150 | 网关事件和工具限额，以及协作领域的限流策略。 | `event_budget_reserves_the_final_cursor` 检查终止游标、字节限额和终止状态。生成的助手运行分别检查启用和省略 `room_history` 时的工具调用计数。协作领域测试检查限流阈值和键标识。固定 HTTP 测试直接调用该策略。 |
 | #150 | 提供商冒烟回执保留终止状态、失败分类、用量、延迟和清理结果。 | `scripts/m2_smoke.sh` 用合成 HTTP 响应检查生成场景的回执。真实提供商冒烟需显式启用，用于检查已配置的模型。 |
 | #150 | PostgreSQL 写锁和恢复 SQL。冒烟回执合并所有者与受邀者，每个房间和成员的组合只计一次。 | 固定存储测试和 M3 恢复演练。`scripts/m3_smoke.sh` 在 PostgreSQL 临时表中生成数据，并与集合模型对比计数。 |
 | #150 | 重放新旧 Qdrant 记录时保留向量的有限分量。 | 向量性质测试 `legacy_and_current_dense_vectors_preserve_finite_components` |
