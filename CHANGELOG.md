@@ -140,6 +140,8 @@ versions. Breaking changes must be called out in release notes.
 - The context crate's `metrics` feature records truncation when no summarizer is configured.
 - Remove multiple configured AI mentions from the same prompt while preserving the original text between mentions.
 - Register background indexing tasks before dispatch so fast completion clears the pending count.
+- Finish background indexing retries when the queue is full. Count repeated task IDs as separate submissions.
+  Drain accepted work when the queue is dropped.
 - Count successful completions for all seven room handlers. Show their service-unavailable
   ratio in both Grafana dashboards and load its alert in the development Compose profile.
 - Rust streaming adapters now end after the first completion or error and stop reading when the caller drops the stream.
