@@ -148,6 +148,8 @@ GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回
 每次入队增加一项已接收任务和一项待处理任务。重试不改变这两个计数。
 每个终止结果将一项待处理任务计为已完成或已失败。
 
+[队列计数模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/index_queue_accounting.smt2)使用无界计数器检查这些串行更新，并给出旧版 ID 集合的反例。
+
 只要工作协程持续运行且每次索引尝试均返回，每项已接收任务最终都会完成或失败。
 尝试次数上限约束队列已满时的原地重试次数。
 运行 `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` 可检查这些场景和生产者退出后的重试顺序。
