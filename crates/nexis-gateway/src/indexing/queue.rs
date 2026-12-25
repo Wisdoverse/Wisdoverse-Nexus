@@ -1,6 +1,6 @@
 //! Background task queue for async indexing operations
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ impl IndexTask {
 
     /// Increment retry count
     pub fn increment_attempt(&mut self) {
-        self.attempts += 1;
+        self.attempts = self.attempts.saturating_add(1);
     }
 
     /// Check if task can be retried
@@ -83,80 +83,82 @@ pub struct QueueStats {
     pub retries: u64,
 }
 
+struct QueuedTask {
+    task: IndexTask,
+    // Accepted work can rejoin the queue after the last producer leaves.
+    retry_sender: mpsc::Sender<QueuedTask>,
+}
+
 /// Background task queue for indexing
 pub struct IndexingQueue {
-    sender: mpsc::Sender<IndexTask>,
+    sender: mpsc::Sender<QueuedTask>,
     stats: Arc<Mutex<QueueStats>>,
-    pending_tasks: Arc<Mutex<HashSet<Uuid>>>,
 }
 
 impl IndexingQueue {
     /// Create a new indexing queue with the given service
     pub fn new(service: Arc<dyn IndexingService>, buffer_size: usize) -> Self {
-        let (sender, mut receiver) = mpsc::channel::<IndexTask>(buffer_size);
+        let (sender, mut receiver) = mpsc::channel::<QueuedTask>(buffer_size);
         let stats = Arc::new(Mutex::new(QueueStats::default()));
-        let pending_tasks = Arc::new(Mutex::new(HashSet::new()));
-
-        let stats_clone = stats.clone();
-        let pending_clone = pending_tasks.clone();
-        let sender_clone = sender.clone();
+        let worker_stats = stats.clone();
 
         tokio::spawn(async move {
-            while let Some(mut task) = receiver.recv().await {
-                debug!(task_id = %task.id, attempt = task.attempts, "Processing indexing task");
+            while let Some(QueuedTask {
+                mut task,
+                retry_sender,
+            }) = receiver.recv().await
+            {
+                loop {
+                    debug!(task_id = %task.id, attempt = task.attempts, "Processing indexing task");
 
-                match service
-                    .index_message(&task.message, task.room_id, task.metadata.clone())
-                    .await
-                {
-                    Ok(doc_id) => {
-                        info!(task_id = %task.id, doc_id = %doc_id, "Indexing task completed");
-                        let mut stats = stats_clone.lock().await;
-                        stats.completed += 1;
-                        let mut pending = pending_clone.lock().await;
-                        pending.remove(&task.id);
-                    }
-                    Err(IndexingError::EmbeddingError(e)) => {
-                        warn!(task_id = %task.id, error = %e, "Embedding error, will retry");
-                        task.increment_attempt();
-                        if task.can_retry() {
-                            let mut stats = stats_clone.lock().await;
-                            stats.retries += 1;
-                            drop(stats);
-
-                            let task_id = task.id;
-                            if let Err(e) = sender_clone.send(task).await {
-                                error!(%task_id, error = %e, "Failed to re-queue task for retry");
-                                let mut stats = stats_clone.lock().await;
-                                stats.failed += 1;
-                                let mut pending = pending_clone.lock().await;
-                                pending.remove(&task_id);
-                            }
-                        } else {
-                            error!(task_id = %task.id, "Task failed after max retries");
-                            let mut stats = stats_clone.lock().await;
-                            stats.failed += 1;
-                            let mut pending = pending_clone.lock().await;
-                            pending.remove(&task.id);
+                    let completed = match service
+                        .index_message(&task.message, task.room_id, task.metadata.clone())
+                        .await
+                    {
+                        Ok(doc_id) => {
+                            info!(task_id = %task.id, doc_id = %doc_id, "Indexing task completed");
+                            true
                         }
-                    }
-                    Err(e) => {
-                        error!(task_id = %task.id, error = %e, "Indexing task failed");
-                        let mut stats = stats_clone.lock().await;
+                        Err(IndexingError::EmbeddingError(e)) => {
+                            warn!(task_id = %task.id, error = %e, "Embedding error, will retry");
+                            task.increment_attempt();
+                            if task.can_retry() {
+                                worker_stats.lock().await.retries += 1;
+
+                                if let Ok(permit) = retry_sender.try_reserve() {
+                                    permit.send(QueuedTask {
+                                        task,
+                                        retry_sender: retry_sender.clone(),
+                                    });
+                                    break;
+                                }
+
+                                // The only receiver cannot wait for space in its own queue.
+                                continue;
+                            }
+                            error!(task_id = %task.id, "Task failed after max retries");
+                            false
+                        }
+                        Err(e) => {
+                            error!(task_id = %task.id, error = %e, "Indexing task failed");
+                            false
+                        }
+                    };
+
+                    let mut stats = worker_stats.lock().await;
+                    if completed {
+                        stats.completed += 1;
+                    } else {
                         stats.failed += 1;
-                        let mut pending = pending_clone.lock().await;
-                        pending.remove(&task.id);
                     }
+                    stats.pending -= 1;
+                    break;
                 }
             }
             debug!("Indexing queue processor stopped");
         });
 
-        Self {
-            sender,
-            stats,
-            pending_tasks,
-        }
+        Self { sender, stats }
     }
 
     /// Enqueue a task for background processing
@@ -168,8 +170,11 @@ impl IndexingQueue {
             .map_err(|_| IndexingError::InvalidMessage("Queue channel closed".to_string()))?;
 
         // Register the task before the worker can complete it.
-        self.pending_tasks.lock().await.insert(task.id);
-        permit.send(task);
+        self.stats.lock().await.pending += 1;
+        permit.send(QueuedTask {
+            task,
+            retry_sender: self.sender.clone(),
+        });
 
         Ok(())
     }
@@ -189,25 +194,20 @@ impl IndexingQueue {
 
     /// Get queue statistics
     pub async fn stats(&self) -> QueueStats {
-        let stats = self.stats.lock().await.clone();
-        let pending = self.pending_tasks.lock().await.len();
-        QueueStats { pending, ..stats }
+        self.stats.lock().await.clone()
     }
 }
 
 /// Synchronous task queue for non-async contexts
+#[derive(Default)]
 pub struct SyncIndexingQueue {
-    tasks: Arc<Mutex<VecDeque<IndexTask>>>,
-    stats: Arc<Mutex<QueueStats>>,
+    tasks: Mutex<VecDeque<IndexTask>>,
 }
 
 impl SyncIndexingQueue {
     /// Create a new synchronous queue
     pub fn new() -> Self {
-        Self {
-            tasks: Arc::new(Mutex::new(VecDeque::new())),
-            stats: Arc::new(Mutex::new(QueueStats::default())),
-        }
+        Self::default()
     }
 
     /// Push a task to the queue
@@ -234,15 +234,10 @@ impl SyncIndexingQueue {
 
     /// Get statistics
     pub async fn stats(&self) -> QueueStats {
-        let stats = self.stats.lock().await.clone();
-        let pending = self.tasks.lock().await.len();
-        QueueStats { pending, ..stats }
-    }
-}
-
-impl Default for SyncIndexingQueue {
-    fn default() -> Self {
-        Self::new()
+        QueueStats {
+            pending: self.len().await,
+            ..QueueStats::default()
+        }
     }
 }
 
@@ -252,24 +247,32 @@ mod tests {
     use std::time::Duration;
 
     use nexis_vector::prelude::SearchResult;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::indexing::service::IndexingResult;
 
     struct ScriptedIndexer {
         failures_before_success: u64,
+        paused_calls: u64,
         calls: AtomicU64,
+        resume: Arc<Notify>,
+        messages: mpsc::UnboundedSender<String>,
     }
 
     #[async_trait::async_trait]
     impl IndexingService for ScriptedIndexer {
         async fn index_message(
             &self,
-            _message: &str,
+            message: &str,
             _room_id: Uuid,
             _metadata: serde_json::Value,
         ) -> IndexingResult<Uuid> {
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            let _ = self.messages.send(message.to_owned());
+            if call < self.paused_calls {
+                self.resume.notified().await;
+            }
             if call < self.failures_before_success {
                 return Err(IndexingError::EmbeddingError(
                     "scripted failure".to_string(),
@@ -302,7 +305,6 @@ mod tests {
         let queue = IndexingQueue {
             sender,
             stats: Arc::new(Mutex::new(QueueStats::default())),
-            pending_tasks: Arc::new(Mutex::new(HashSet::new())),
         };
         let task = IndexTask::new(
             "Test message".to_string(),
@@ -310,7 +312,7 @@ mod tests {
             serde_json::json!({}),
         );
         let task_id = task.id;
-        let pending = queue.pending_tasks.lock().await;
+        let stats = queue.stats.lock().await;
         let mut enqueue = pin!(queue.enqueue(task));
 
         assert!(poll_fn(|cx| Poll::Ready(enqueue.as_mut().poll(cx).is_pending())).await);
@@ -319,50 +321,184 @@ mod tests {
             Err(mpsc::error::TryRecvError::Empty)
         ));
 
-        drop(pending);
+        drop(stats);
         enqueue.await.unwrap();
-        assert_eq!(receiver.try_recv().unwrap().id, task_id);
+        assert_eq!(receiver.try_recv().unwrap().task.id, task_id);
         assert_eq!(queue.stats().await.pending, 1);
+    }
+
+    fn scripted_queue(
+        capacity: usize,
+        failures_before_success: u64,
+        paused_calls: u64,
+    ) -> (IndexingQueue, Arc<Notify>, mpsc::UnboundedReceiver<String>) {
+        let (messages, received) = mpsc::unbounded_channel();
+        let resume = Arc::new(Notify::new());
+        let service = Arc::new(ScriptedIndexer {
+            failures_before_success,
+            paused_calls,
+            calls: AtomicU64::new(0),
+            resume: resume.clone(),
+            messages,
+        });
+        (IndexingQueue::new(service, capacity), resume, received)
+    }
+
+    async fn next_message(received: &mut mpsc::UnboundedReceiver<String>) -> Option<String> {
+        tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("the indexing worker stopped making progress")
+    }
+
+    async fn enqueue_first_and_second(
+        queue: &IndexingQueue,
+        received: &mut mpsc::UnboundedReceiver<String>,
+    ) {
+        queue
+            .index_message("first".to_string(), Uuid::nil(), serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(next_message(received).await.as_deref(), Some("first"));
+        queue
+            .index_message("second".to_string(), Uuid::nil(), serde_json::json!({}))
+            .await
+            .unwrap();
+    }
+
+    async fn terminal_stats(queue: &IndexingQueue, tasks: u64) -> QueueStats {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let stats = queue.stats().await;
+                if stats.completed + stats.failed >= tasks {
+                    return stats;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("scripted indexing did not reach a terminal state")
     }
 
     #[tokio::test]
     async fn background_queue_retries_and_records_terminal_stats() {
-        for (failures, calls, completed, failed) in [(1, 2, 1, 0), (3, 3, 0, 1)] {
-            let service = Arc::new(ScriptedIndexer {
-                failures_before_success: failures,
-                calls: AtomicU64::new(0),
-            });
-            let queue = IndexingQueue::new(service.clone(), 4);
-            queue
-                .enqueue(
-                    IndexTask::new(
-                        "Test message".to_string(),
-                        Uuid::nil(),
-                        serde_json::json!({}),
+        for max_retries in 0..=4 {
+            for failures in 0..=5 {
+                let (queue, _, mut received) = scripted_queue(4, failures, 0);
+                queue
+                    .enqueue(
+                        IndexTask::new(
+                            "Test message".to_string(),
+                            Uuid::nil(),
+                            serde_json::json!({}),
+                        )
+                        .with_max_retries(max_retries),
                     )
-                    .with_max_retries(3),
-                )
-                .await
-                .unwrap();
+                    .await
+                    .unwrap();
 
-            let stats = tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let stats = queue.stats().await;
-                    if stats.completed + stats.failed > 0 {
-                        break stats;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("scripted indexing did not reach a terminal state");
-
-            assert_eq!(service.calls.load(Ordering::Relaxed), calls);
-            assert_eq!(stats.completed, completed);
-            assert_eq!(stats.failed, failed);
-            assert_eq!(stats.retries, calls - 1);
-            assert_eq!(stats.pending, 0);
+                let stats = terminal_stats(&queue, 1).await;
+                let calls = std::iter::from_fn(|| received.try_recv().ok()).count();
+                let expected_calls = (failures + 1).min(u64::from(max_retries.max(1)));
+                let completed = u64::from(expected_calls > failures);
+                assert_eq!(calls as u64, expected_calls);
+                assert_eq!(stats.completed, completed);
+                assert_eq!(stats.failed, 1 - completed);
+                assert_eq!(stats.retries, expected_calls - 1);
+                assert_eq!(stats.pending, 0);
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn embedding_retry_makes_progress_with_full_queue() {
+        let (queue, resume, mut received) = scripted_queue(1, 1, 1);
+        enqueue_first_and_second(&queue, &mut received).await;
+        resume.notify_one();
+
+        let mut messages = tokio::time::timeout(Duration::from_secs(5), async {
+            [
+                received.recv().await.unwrap(),
+                received.recv().await.unwrap(),
+            ]
+        })
+        .await
+        .expect("the retry and buffered work must both make progress");
+        messages.sort();
+        assert_eq!(messages, ["first", "second"]);
+
+        let stats = terminal_stats(&queue, 2).await;
+        assert_eq!(stats.completed, 2);
+        assert_eq!(stats.failed, 0);
+        assert_eq!(stats.retries, 1);
+        assert_eq!(stats.pending, 0);
+    }
+
+    #[tokio::test]
+    async fn embedding_retry_joins_queue_tail_when_space_is_available() {
+        let (queue, resume, mut received) = scripted_queue(2, 1, 1);
+        enqueue_first_and_second(&queue, &mut received).await;
+        resume.notify_one();
+
+        assert_eq!(next_message(&mut received).await.as_deref(), Some("second"));
+        assert_eq!(next_message(&mut received).await.as_deref(), Some("first"));
+    }
+
+    #[tokio::test]
+    async fn dropping_queue_drains_accepted_work_and_releases_service() {
+        let (queue, resume, mut received) = scripted_queue(2, 1, 1);
+        enqueue_first_and_second(&queue, &mut received).await;
+        drop(queue);
+        resume.notify_one();
+
+        assert_eq!(next_message(&mut received).await.as_deref(), Some("second"));
+        assert_eq!(next_message(&mut received).await.as_deref(), Some("first"));
+        assert_eq!(next_message(&mut received).await, None);
+    }
+
+    #[tokio::test]
+    async fn repeated_task_ids_count_each_accepted_task() {
+        let (queue, resume, mut received) = scripted_queue(2, 0, 2);
+        let task = IndexTask::new("repeated".to_string(), Uuid::nil(), serde_json::json!({}));
+        queue.enqueue(task.clone()).await.unwrap();
+        assert_eq!(
+            next_message(&mut received).await.as_deref(),
+            Some("repeated")
+        );
+        queue.enqueue(task).await.unwrap();
+
+        let stats = queue.stats().await;
+        assert_eq!((stats.pending, stats.completed, stats.failed), (2, 0, 0));
+
+        resume.notify_one();
+        assert_eq!(
+            next_message(&mut received).await.as_deref(),
+            Some("repeated")
+        );
+        let stats = queue.stats().await;
+        assert_eq!((stats.pending, stats.completed, stats.failed), (1, 1, 0));
+
+        resume.notify_one();
+        let stats = terminal_stats(&queue, 2).await;
+        assert_eq!((stats.pending, stats.completed, stats.failed), (0, 2, 0));
+    }
+
+    #[tokio::test]
+    async fn maxed_attempt_counter_fails_without_stopping_the_queue() {
+        let (queue, _, _) = scripted_queue(2, 1, 0);
+        let mut task = IndexTask::new("first".to_string(), Uuid::nil(), serde_json::json!({}));
+        task.attempts = u32::MAX;
+        task.max_retries = u32::MAX;
+        queue.enqueue(task).await.unwrap();
+        queue
+            .index_message("second".to_string(), Uuid::nil(), serde_json::json!({}))
+            .await
+            .unwrap();
+
+        let stats = terminal_stats(&queue, 2).await;
+        assert_eq!(
+            (stats.pending, stats.completed, stats.failed, stats.retries),
+            (0, 1, 1, 0)
+        );
     }
 
     #[test]
@@ -397,6 +533,7 @@ mod tests {
         queue.push(task).await;
 
         assert_eq!(queue.len().await, 1);
+        assert_eq!(queue.stats().await.pending, 1);
         assert!(!queue.is_empty().await);
 
         let popped = queue.pop().await;

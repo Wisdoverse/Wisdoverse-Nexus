@@ -166,6 +166,18 @@ records generated mention cases and controlled retry outcomes. [PR #170](https:/
 The manager diff in `ce2c65a` renames the count used for truncation metrics. The prefix
 removal algorithm predates that commit.
 
+A capacity-one indexing queue could stall when the worker waited to requeue a retry behind an accepted task.
+The queue also counted two submissions of the same task ID as one pending task.
+
+While the counters fit, `accepted = pending + completed + failed`.
+Enqueue adds one accepted and one pending task. A retry preserves these counts.
+A terminal result moves one pending task to completed or failed.
+The [queue accounting model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/index_queue_accounting.smt2) checks these serialized updates with unbounded counters and finds a counterexample for the old ID set.
+
+Each accepted task reaches a terminal result if the worker keeps running and each service attempt returns.
+The attempt limit bounds in-place retries when the queue is full.
+Run `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` to check these cases and retry order after producer drop.
+
 ## Qualification Profile QP-1
 
 QP-1 targets the first supported single-node evaluation path. Before running,

@@ -141,6 +141,19 @@ GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回
 旧版聊天提及（`98d2d4c`）与索引重试（`f3765e2`）的评审记录了生成的提及用例和受控重试结果。[PR #170](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/170)
 `ce2c65a` 在上下文管理器中重命名了截断指标使用的计数变量。前缀移除算法早于该提交。
 
+当工作协程等待将重试任务放到已接收任务之后时，容量为 1 的后台索引队列可能停滞。
+队列也曾将同一任务 ID 的两次提交计为一项待处理任务。
+
+在计数器未溢出的前提下，`已接收 = 待处理 + 已完成 + 已失败`。
+每次入队增加一项已接收任务和一项待处理任务。重试不改变这两个计数。
+每个终止结果将一项待处理任务计为已完成或已失败。
+
+[队列计数模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/index_queue_accounting.smt2)使用无界计数器检查这些串行更新，并给出旧版 ID 集合的反例。
+
+只要工作协程持续运行且每次索引尝试均返回，每项已接收任务最终都会完成或失败。
+尝试次数上限约束队列已满时的原地重试次数。
+运行 `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` 可检查这些场景和生产者退出后的重试顺序。
+
 ## 验收配置 QP-1
 
 QP-1 面向首条支持的单节点评估路径。运行前固定提交、release 构建、feature flag、
