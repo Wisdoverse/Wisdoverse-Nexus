@@ -1,37 +1,18 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use nexis_gateway::build_routes;
+use nexis_gateway::{auth::JwtConfig, build_routes};
 use serde_json::Value;
 use tower::ServiceExt;
 
-const TEST_JWT_SECRET: &str = "test_secret_for_integration_tests";
-
 fn auth_header() -> String {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
-    let claims = nexis_gateway::auth::Claims {
-        sub: "integration-user".to_string(),
-        exp: now + 3600,
-        iat: now,
-        iss: "nexis".to_string(),
-        aud: "nexis".to_string(),
-        member_type: "human".to_string(),
-        #[cfg(feature = "multi-tenant")]
-        tenant_id: None,
-    };
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
-    )
-    .expect("encode test token");
+    let token = JwtConfig::cached()
+        .generate_token("integration-user", "human")
+        .expect("encode test token");
     format!("Bearer {token}")
 }
 
 #[tokio::test]
 async fn room_api_records_all_successful_completions() {
-    // Set JWT_SECRET for this test
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
-
     let app = build_routes();
     let auth = auth_header();
 

@@ -98,6 +98,8 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 WebSocket 使用认证协议取代旧的文本回显。测试检查认证前拒绝房间操作、认证后的心跳应答和无效消息。
 启用 `multi-tenant` 后，测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
 
+CI 使用自定义 JWT 签发者和受众重新运行网关 API、边界和 WebSocket 测试，检查测试令牌是否使用网关配置。
+
 #### PostgreSQL 存储契约测试
 
 将 `NEXIS_TEST_DATABASE_URL` 指向可丢弃的 PostgreSQL 16 数据库。

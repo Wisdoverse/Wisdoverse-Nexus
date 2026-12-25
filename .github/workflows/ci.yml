@@ -97,6 +97,12 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --verbose
 
+      - name: Test gateway authentication with custom JWT claims
+        env:
+          JWT_ISSUER: https://issuer.example
+          JWT_AUDIENCE: urn:example:nexus-test
+        run: cargo test --locked --workspace --test ws_integration_test --test api_integration --test boundary_conditions
+
       - name: Test gateway OTLP export
         run: cargo test --locked -p nexis-gateway --features otel --test otel_integration
 

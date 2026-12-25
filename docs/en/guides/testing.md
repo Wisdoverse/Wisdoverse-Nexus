@@ -73,7 +73,7 @@ cargo test -p nexis-protocol
 ```
 
 The gateway integration tests build requests against `build_routes()` and use
-test JWT secrets. Keep examples aligned with the current `/v1/*` route contract.
+the gateway JWT configuration. Keep examples aligned with the current `/v1/*` route contract.
 
 ### Provider and collaboration regression tests
 
@@ -96,6 +96,8 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 | Gateway HTTP | The health check returns 200. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
 | Gateway WebSocket | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
+
+CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issuer and audience to check the token fixtures.
 
 ### PostgreSQL storage contracts
 
