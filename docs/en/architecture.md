@@ -68,6 +68,8 @@ Model Context Protocol (MCP) route.
 | SDKs | `sdk/typescript`, `sdk/python` | Client integration packages |
 | Deployment | `docker-compose.yml`, `deploy/`, `docker/` | Local gateway stack and deployment assets |
 
+The standalone default builds of `nexis-calendar`, `nexis-doc`, and `nexis-memory` omit Tokio and Tracing. The `nexis-memory` feature `sqlx` includes them through SQLx.
+
 ## Gateway Surface
 
 The gateway currently exposes:
