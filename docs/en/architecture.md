@@ -89,7 +89,12 @@ The gateway currently exposes:
 | `POST /v1/messages` | Send a message |
 | `GET/POST /v1/search` | Search messages when search service is configured |
 
-Collaboration-specific endpoints are registered under `/v1/collaboration/*`.
+The gateway exposes meeting, document, task, and calendar preview endpoints
+under `/v1/collaboration/*`. The HTTP interface handles authentication, API
+version checks, and path parameters. It translates HTTP requests into
+application commands and translates application results into HTTP responses.
+The gateway application validates commands and returns preview results. The four
+collaboration domain crates remain available to workspace members.
 
 ## WebSocket Authentication
 

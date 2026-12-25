@@ -63,6 +63,14 @@ Cargo 从 `crates/nexis-gateway/src/main.rs` 构建网关二进制文件。
 | `nexis-memory` | 长期记忆存储 |
 | `nexis-ai` | AI 提供商抽象和协作能力 |
 
+## 协作预览接口
+
+网关在 `/v1/collaboration/*` 下提供会议、文档、任务和日历的预览接口。
+HTTP 接口负责认证、API 版本检查和路径参数处理。
+接口将 HTTP 请求转换为应用层命令，并将应用层结果转换为 HTTP 响应。
+网关应用层校验命令并返回预览结果。
+工作区成员仍可使用这四个协作领域 crate。
+
 ## 技术栈
 
 - **运行时**: Tokio 1.x
