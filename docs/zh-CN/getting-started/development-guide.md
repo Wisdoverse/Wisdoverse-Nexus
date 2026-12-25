@@ -87,6 +87,7 @@ cargo test --locked -p nexis-ai -p nexis-doc -p nexis-calendar -p nexis-task -p 
 cargo test --locked -p nexis-gateway --lib router::tests
 cargo test --locked -p nexis-gateway --test boundary_conditions --test ws_integration_test
 cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
+cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_integration_test multi_tenant_core
 ```
 
 本地模拟服务检查默认 OpenAI 提供方的 Bearer 请求头和响应字段。
@@ -94,9 +95,11 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 任务测试检查完成状态，以及恢复阻塞任务时清除原因且无副作用。
 会议测试检查发布者离开后清理媒体、保留订阅者，以及不同订阅类型下的路由结果。
 
-网关检查健康状态、发送后的消息读取，以及十个并发认证请求均返回 HTTP 201 和不同的房间 ID。
+使用默认特性时，网关测试检查健康状态、发送后的消息读取，以及十个并发认证请求均返回 HTTP 201 和不同的房间 ID。
 WebSocket 使用认证协议取代旧的文本回显。测试检查认证前拒绝房间操作、认证后的心跳应答和无效消息。
-启用 `multi-tenant` 后，测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
+启用 `multi-tenant` 后，M1 房间 HTTP 操作返回 503，JSON 错误代码为 `UNSUPPORTED_MODE`。
+WebSocket 升级请求也返回 503，响应为纯文本。
+租户认证测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
 
 CI 使用自定义 JWT 签发者和受众重新运行网关 API、边界和 WebSocket 测试，检查测试令牌是否使用网关配置。
 

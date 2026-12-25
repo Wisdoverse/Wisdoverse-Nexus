@@ -828,40 +828,74 @@ mod tests {
     }
 
     #[cfg(feature = "multi-tenant")]
-    mod multi_tenant_tests {
-        use super::*;
+    #[tokio::test]
+    async fn multi_tenant_core_rest_rejects_room_operations() {
+        let app = build_routes();
+        let config = crate::auth::JwtConfig::new("test-secret", "test".into(), "test".into());
+        let token = config
+            .generate_token_with_tenant("test-user", "human", Some("tenant_example"))
+            .unwrap();
+        let session = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/auth/session")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.status(), StatusCode::OK);
 
-        #[tokio::test]
-        async fn create_room_with_tenant_includes_tenant_id() {
-            use crate::auth::JwtConfig;
+        let operations = [
+            ("GET", "/v1/rooms", ""),
+            ("POST", "/v1/rooms", r#"{"name":"general"}"#),
+            (
+                "POST",
+                "/v1/rooms",
+                r#"{"name":"tenant-room","tenant_id":"tenant_example"}"#,
+            ),
+            ("GET", "/v1/rooms/room_example", ""),
+            ("DELETE", "/v1/rooms/room_example", ""),
+            (
+                "POST",
+                "/v1/rooms/room_example/invite",
+                r#"{"memberId":"invited-user"}"#,
+            ),
+            ("GET", "/v1/rooms/room_example/messages", ""),
+            (
+                "POST",
+                "/v1/messages",
+                r#"{"roomId":"room_example","text":"hello"}"#,
+            ),
+        ];
 
-            let app = build_routes();
-            let token = JwtConfig::test_token("test-user");
+        for (method, path, body) in operations {
             let response = app
+                .clone()
                 .oneshot(
                     Request::builder()
-                        .method("POST")
-                        .uri("/v1/rooms")
+                        .method(method)
+                        .uri(path)
                         .header("content-type", "application/json")
-                        .header("authorization", format!("Bearer {}", token))
-                        .body(Body::from(
-                            json!({
-                                "name": "tenant-room",
-                                "tenant_id": "tenant_123"
-                            })
-                            .to_string(),
-                        ))
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(body))
                         .unwrap(),
                 )
                 .await
                 .unwrap();
 
-            assert_eq!(response.status(), StatusCode::CREATED);
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{method} {path}"
+            );
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
             let payload: Value = serde_json::from_slice(&body).unwrap();
-            assert!(payload["id"].as_str().unwrap().starts_with("room_"));
+            assert_eq!(payload["code"], "UNSUPPORTED_MODE", "{method} {path}");
         }
     }
 }
