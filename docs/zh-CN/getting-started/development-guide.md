@@ -98,6 +98,20 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 WebSocket 使用认证协议取代旧的文本回显。测试检查认证前拒绝房间操作、认证后的心跳应答和无效消息。
 启用 `multi-tenant` 后，测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
 
+#### PostgreSQL 存储契约测试
+
+将 `NEXIS_TEST_DATABASE_URL` 指向可丢弃的 PostgreSQL 16 数据库。
+使用可创建模式并终止自身会话的数据库角色。
+在仓库根目录运行存储契约测试。
+
+```bash
+cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1
+```
+
+各测试模式共用数据库级的房间写入咨询锁。
+逐项运行测试，避免测试之间争用该锁。
+每项测试内部的并发检查仍会运行。
+
 #### OpenAI 实时检查
 
 在本地环境中设置获准使用的 `OPENAI_API_KEY`。

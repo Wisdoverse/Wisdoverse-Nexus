@@ -97,6 +97,20 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 | Gateway WebSocket | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
 
+### PostgreSQL storage contracts
+
+Set `NEXIS_TEST_DATABASE_URL` to a disposable PostgreSQL 16 database.
+Use a database role that can create schemas and terminate its own sessions.
+Run the storage contracts from the repository root.
+
+```bash
+cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1
+```
+
+The test schemas share a database-wide advisory lock for room writes.
+Run one test at a time to prevent lock contention between tests.
+Concurrency checks within each test still run.
+
 ### Live OpenAI provider checks
 
 Set an approved `OPENAI_API_KEY` in your local environment. Set
