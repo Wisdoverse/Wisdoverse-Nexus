@@ -91,6 +91,10 @@ name = "routing"
 harness = false
 
 [[bench]]
+name = "room_membership"
+harness = false
+
+[[bench]]
 name = "message_throughput"
 harness = false
 

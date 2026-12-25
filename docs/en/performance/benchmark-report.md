@@ -12,6 +12,7 @@ not as a guarantee.
 | Gateway WebSocket connections | `crates/nexis-gateway/benches/websocket_connections.rs` |
 | Gateway message throughput | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway routing | `crates/nexis-gateway/benches/routing.rs` |
+| In-memory room authorization | `crates/nexis-gateway/benches/room_membership.rs` |
 | Context summarization | `crates/nexis-context/benches/context_summarization.rs` |
 | Context window eviction | `crates/nexis-context/tests/context_window_benchmark.rs` |
 | Meeting SFU domain | `crates/nexis-meeting/benches/sfu_benchmark.rs` |
@@ -30,6 +31,7 @@ Run a focused benchmark:
 cargo bench -p nexis-gateway --bench websocket_connections
 cargo bench -p nexis-gateway --bench message_throughput
 cargo bench -p nexis-gateway --bench routing
+cargo bench --locked -p nexis-gateway --bench room_membership
 cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
@@ -213,6 +215,99 @@ taskset -c 10,11 python3 "$after/tests/smoke/room_retry_benchmark.py" "$PWD/targ
 ```
 
 The ledger holds up to 10,000 live keys across all rooms. At 50 distinct keyed commits per second, it fills in 200 seconds. The multi-client QP-1 workload and PostgreSQL performance require separate measurements. [Roadmap acceptance profile](../guides/roadmap-execution.md)
+
+## In-memory room authorization
+
+At 32,768 invitations, the median batch mean for the last member fell from 542.751 µs to 0.481 µs per call.
+Last, missing, and mixed authorizations were faster at 4,096 and 32,768 invitations.
+The creator, first-member, and small-room timing ranges overlap across versions.
+
+Each cell gives the median batch mean before and after the change, in µs per call.
+The two executables alternated first position across six pairs.
+
+| Invitations | Creator | First | Last | Missing | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.527 to 0.585 | 0.920 to 0.635 | 0.550 to 0.580 | 0.943 to 0.954 | 0.775 to 0.726 |
+| 32 | 0.543 to 0.202 | 1.500 to 0.353 | 1.277 to 0.976 | 0.860 to 0.406 | 0.671 to 0.346 |
+| 4,096 | 0.265 to 0.529 | 1.009 to 0.544 | 55.755 to 0.726 | 78.650 to 1.488 | 36.058 to 1.669 |
+| 32,768 | 0.293 to 0.387 | 0.496 to 0.486 | 542.751 to 0.481 | 742.358 to 1.672 | 277.640 to 1.927 |
+
+At 32,768 invitations, the last-member batch means ranged from 479.879 to 821.209 µs before and from 0.296 to 2.178 µs after.
+The six paired speedup ratios ranged from 295.34× to 1,823.82×.
+All 1,966,080 timed calls returned the expected authorization result. [Paired runs and result counts](/benchmarks/room-membership.csv)
+
+Both builds used Rust 1.99.0, the repository bench profile, and default gateway features.
+The shared Debian 13 virtual machine ran Linux 6.12.121 on an AMD EPYC 7763 with 12 virtual CPUs.
+Each process ran on CPU 8. The one-minute load average was 65.98 before the paired trials and 57.81 afterward.
+The elapsed times include scheduling delays.
+
+Each sample times 8,192 calls to `RoomApplication::authorize` on a single-threaded Tokio runtime.
+The gateway calls this method when it accepts HTTP messages and delivers WebSocket events.
+Setup creates the room, invites synthetic members, and checks the creator's room list before timing.
+
+The timer includes authorization, result checks, and selection of the member ID.
+The creator and invited members must succeed. The missing member must return `Forbidden`.
+The mixed workload visits member IDs with a fixed stride.
+HTTP and WebSocket transport, concurrent traffic, and PostgreSQL fall outside the measurement.
+
+The old vector checked one entry for the first member and all entries for the last or missing member.
+At 32,768 members, each last or missing batch performed 268,435,456 equality checks.
+The set makes one membership lookup per call for non-creators, with expected constant cost in the number of invitations.
+Creator authorization bypasses the membership lookup on both builds.
+
+### Membership equivalence
+
+Both maps start empty. A serial invitation adds one ID to the room bucket or preserves the existing ID.
+Erasure removes the ID from each bucket and drops rooms that the member created.
+Deleting a room drops its bucket. These operations preserve the membership and size of each bucket.
+
+A room with no bucket omits the member count. Erasure of the last invitation leaves an empty bucket and reports zero.
+Both implementations read membership and cardinality under the same guards. The generated test checks these serial transitions against the vector model.
+
+### Reproduce room membership authorization
+
+Run these commands from a checkout that contains the benchmark commit.
+The two worktrees start from the published baseline, whose tree matches the measured baseline `fb6cfe018d593e966280725da7ef5c7aaa896974`.
+Both worktrees receive the benchmark and its Cargo registration. The candidate also receives the membership adapter patch.
+The script builds each worktree in its own Cargo target directory and pins both executables to the first CPU available to the shell.
+
+```bash
+set -e -o pipefail
+base=b7c45a64f7263da0d26d9889e77589da92622aff
+results=$(mktemp -d "${TMPDIR:-/tmp}/nexus-room-XXXXXX")
+crate=crates/nexis-gateway
+bench="$crate/benches/room_membership.rs"
+phase=$(git log --diff-filter=A -1 --format=%H -- "$bench")
+git diff "$phase^" "$phase" -- "$bench" > "$results/bench.patch"
+git diff --unified=3 "$phase^" "$phase" -- "$crate/Cargo.toml" |
+  awk 'BEGIN { RS = "\n@@ -" }
+       NR == 1 { print; next }
+       /\n\+name = "room_membership"\n/ { print "@@ -" $0; count++ }
+       END { if (count != 1) exit 1 }' >> "$results/bench.patch"
+for tree in before after; do
+  git worktree add --detach "$results/$tree" "$base"
+  git -C "$results/$tree" apply "$results/bench.patch"
+done
+git diff "$phase^" "$phase" -- "$crate/src/rooms/infrastructure.rs" |
+  git -C "$results/after" apply
+build_bench() {
+  cargo bench --manifest-path "$1/Cargo.toml" --target-dir "$1/target" \
+    --locked -p nexis-gateway --bench room_membership --no-run --message-format json |
+    jq -er 'select(.target.name=="room_membership" and .executable!=null) | .executable'
+}
+cp "$(build_bench "$results/before")" "$results/base"
+cp "$(build_bench "$results/after")" "$results/candidate"
+affinity=$(taskset -pc "$$")
+cpus=${affinity##*: }
+cpu=${cpus%%[-,]*}
+for pair in 1 2 3 4 5 6; do
+  sides=(base candidate)
+  if (( pair % 2 == 0 )); then sides=(candidate base); fi
+  for side in "${sides[@]}"; do
+    env -u NEXIS_ENCRYPTION_KEY taskset -c "$cpu" "$results/$side" > "$results/$side-$pair.csv"
+  done
+done
+```
 
 ## In-memory A2A discovery
 
