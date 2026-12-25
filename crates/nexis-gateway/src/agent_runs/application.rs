@@ -864,28 +864,98 @@ mod tests {
 
     #[test]
     fn event_budget_reserves_the_final_cursor() {
-        let now = now_millis();
-        let mut run = queued_run("room", &actor("owner"), &command(), &[], now);
-        assert!(RunMutation::Start.apply(&mut run, now).unwrap());
-        while run.events.len() < domain::MAX_EVENTS - 1 {
-            assert!(RunMutation::Delta(String::new())
-                .apply(&mut run, now)
-                .unwrap());
+        let now = 1_000;
+        for (text, max_output_tokens) in [("", 1024), ("é", 1024), ("é", 9)] {
+            let command = InvokeAgent {
+                max_output_tokens,
+                ..command()
+            };
+            // Queued, tool completed, running, and the initial nonempty delta.
+            let prefix_events = 4;
+            let event_slots = domain::MAX_EVENTS - prefix_events - 1;
+            let byte_slots = (max_output_tokens as usize - 1)
+                .checked_div(text.len())
+                .unwrap_or(usize::MAX);
+            let accepted = event_slots.min(byte_slots);
+            for attempts in [0, accepted - 1, accepted, accepted + 1, accepted + 2] {
+                for (finish, status, kind, code) in [
+                    (
+                        RunMutation::Complete,
+                        RunStatus::Completed,
+                        "completed",
+                        None,
+                    ),
+                    (
+                        RunMutation::Fail(RunError::Budget),
+                        RunStatus::Failed,
+                        "failed",
+                        Some("AGENT_BUDGET_EXCEEDED"),
+                    ),
+                    (RunMutation::Cancel, RunStatus::Cancelled, "cancelled", None),
+                ] {
+                    let mut run = queued_run("room", &actor("owner"), &command, &[], now);
+                    assert_eq!(RunMutation::Start.apply(&mut run, now), Ok(true));
+                    assert_eq!(
+                        RunMutation::Delta("x".into()).apply(&mut run, now),
+                        Ok(true)
+                    );
+                    for attempt in 0..attempts {
+                        let expected = if attempt < accepted {
+                            Ok(true)
+                        } else {
+                            Err(RunError::Budget)
+                        };
+                        assert_eq!(
+                            RunMutation::Delta(text.into()).apply(&mut run, now),
+                            expected,
+                            "delta {attempt} of {attempts}, {text:?}, byte cap {max_output_tokens}"
+                        );
+                    }
+                    let accepted_deltas = attempts.min(accepted);
+                    let expected_answer = format!("x{}", text.repeat(accepted_deltas));
+                    assert_eq!(run.answer, expected_answer);
+                    assert_eq!(run.usage.output_bytes, expected_answer.len());
+                    let usage = RunMutation::Usage {
+                        input: 1,
+                        output: 1,
+                    };
+                    assert_eq!(usage.apply(&mut run, now), Ok(true));
+                    assert_eq!(finish.clone().apply(&mut run, now + 1), Ok(true));
+                    assert_eq!(run.status, status);
+                    assert_eq!(run.error_code.as_deref(), code);
+                    assert_eq!(run.events.last().unwrap().kind, kind);
+                    assert_eq!(
+                        run.events
+                            .iter()
+                            .filter(|event| event.kind == "delta")
+                            .count(),
+                        1 + accepted_deltas
+                    );
+                    let event_count = prefix_events + accepted_deltas + 1;
+                    assert!(run
+                        .events
+                        .iter()
+                        .map(|event| event.sequence)
+                        .eq(1..=event_count as u64));
+
+                    let terminal = serde_json::to_value(&run).unwrap();
+                    for late in [
+                        finish,
+                        RunMutation::Fail(RunError::Provider),
+                        RunMutation::Cancel,
+                        RunMutation::Complete,
+                        RunMutation::Delta("late".into()),
+                        RunMutation::Usage {
+                            input: 2,
+                            output: 2,
+                        },
+                    ] {
+                        assert_eq!(late.apply(&mut run, now + 2), Ok(false));
+                        assert_eq!(serde_json::to_value(&run).unwrap(), terminal);
+                    }
+                }
+            }
         }
-        assert_eq!(
-            RunMutation::Delta("extra".to_string()).apply(&mut run, now),
-            Err(RunError::Budget)
-        );
-        assert!(RunMutation::Fail(RunError::Budget)
-            .apply(&mut run, now)
-            .unwrap());
-        assert_eq!(run.events.len(), domain::MAX_EVENTS);
-        assert_eq!(
-            run.events.last().unwrap().sequence,
-            domain::MAX_EVENTS as u64
-        );
-        assert!(!RunMutation::Cancel.apply(&mut run, now).unwrap());
-        assert_eq!(run.error_code.as_deref(), Some("AGENT_BUDGET_EXCEEDED"));
     }
 
     #[tokio::test]
