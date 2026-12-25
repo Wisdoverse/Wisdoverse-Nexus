@@ -46,6 +46,12 @@ Wisdoverse Nexus 是一个模块化的 AI 原生协作平台，采用 Rust 异�
 └─────────────────────────────────────────────────────────────┘
 ```
 
+Vite 使用 `apps/web/index.html` 作为 Web 应用入口。该页面加载 `apps/web/src/main.tsx` 来挂载应用路由。
+
+Cargo 从 `crates/nexis-gateway/src/main.rs` 构建网关二进制文件。
+网关库在 `crates/nexis-gateway/src/lib.rs` 中声明模块。
+网关库的 `src/agent_runs/interfaces.rs` 模块定义房间的模型上下文协议（MCP）路由。
+
 ## 核心 Crates
 
 | Crate | 职责 |
