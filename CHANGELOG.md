@@ -158,6 +158,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Security
 
+- Updated the Web, mobile and TypeScript SDK Axios requirement to `^1.22.0`.
+  Workspace locks also update `serde_json`, `parse5`, and both `semver` major versions in use.
+
 - Updated locked `ws` copies to the patched 7.5.14 and 8.23.0 floors.
   The TypeScript SDK now requires `ws` ^8.23.0. [Upstream advisory](https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr)
 - Updated locked Terser copies to 5.51.3. [Upstream advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44)
