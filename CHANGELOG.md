@@ -153,6 +153,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Cancelling an operation on either gateway connection manager no longer
+  leaves an uncounted connection or an occupied slot without a connection.
+
 - Web keeps the draft in the message input. Typing skips the saved message
   list, and Enter can confirm text in an input method without sending it.
 

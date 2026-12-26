@@ -186,6 +186,31 @@ Each accepted task reaches a terminal result if the worker keeps running and eac
 The attempt limit bounds in-place retries when the queue is full.
 Run `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` to check these cases and retry order after producer drop.
 
+### Connection pool capacity
+
+The old managers stored a connection and its permit under separate locks.
+With one slot, cancellation between writes left one connection, zero active
+connections and one free slot. Cancelling removal could leave the slot occupied
+after the connection disappeared.
+
+Each entry now owns one permit. The sharded manager changes its count under
+the same write lock, without an intervening await. Removal and expiry decrement
+the count before the permit becomes available. The legacy manager reads its map length.
+
+For each manager, capacity equals free slots plus reservations, active entries
+and slots awaiting release. Cancelling a waiting insertion returns its reservation.
+Each successful insertion converts one reservation into one active entry.
+Each removal moves one active slot to release. Duplicate removals change nothing.
+
+The [slot model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/connection_slots.smt2)
+checks initialization and each transition for arbitrary nonnegative capacity.
+It assumes fresh IDs and treats the protected membership change as one step.
+It does not model lock scheduling, process-wide gauges or the separate WebSocket router.
+Shard scans can observe different instants during concurrent writes.
+
+Run `python3 scripts/check_smt_models.py` with Z3 available.
+Run `cargo test --locked -p nexis-gateway --lib connection::` for the implementation checks.
+
 ## Qualification Profile QP-1
 
 QP-1 targets the first supported single-node evaluation path. Before running,

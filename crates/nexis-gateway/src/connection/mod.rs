@@ -20,9 +20,7 @@ pub use ws::{
 };
 
 // Legacy exports for backward compatibility
-#[allow(dead_code)] // Used by tests, pending server integration
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
@@ -41,9 +39,7 @@ pub struct ConnectionLegacy {
 
 /// Connection manager (legacy - use ShardedConnectionManager for high performance)
 pub struct ConnectionManager {
-    connections: Arc<RwLock<HashMap<ConnectionIdLegacy, ConnectionLegacy>>>,
-    connection_permits: Arc<RwLock<HashMap<ConnectionIdLegacy, OwnedSemaphorePermit>>>,
-    active_connections: Arc<AtomicUsize>,
+    connections: RwLock<HashMap<ConnectionIdLegacy, OwnedSemaphorePermit>>,
     connection_slots: Arc<Semaphore>,
     message_tx: broadcast::Sender<String>,
 }
@@ -58,35 +54,17 @@ impl ConnectionManager {
     pub fn with_max_connections(max_connections: usize) -> Self {
         let (message_tx, _) = broadcast::channel(1000);
         Self {
-            connections: Arc::new(RwLock::new(HashMap::new())),
-            connection_permits: Arc::new(RwLock::new(HashMap::new())),
-            active_connections: Arc::new(AtomicUsize::new(0)),
+            connections: RwLock::new(HashMap::new()),
             connection_slots: Arc::new(Semaphore::new(max_connections)),
             message_tx,
         }
     }
 
     /// Try to add a new connection, returning None when the pool is saturated.
-    pub async fn try_add_connection(&self, member_id: String) -> Option<ConnectionIdLegacy> {
+    pub async fn try_add_connection(&self, _member_id: String) -> Option<ConnectionIdLegacy> {
         let permit = self.connection_slots.clone().try_acquire_owned().ok()?;
         let id = Uuid::new_v4();
-        let connection = ConnectionLegacy {
-            id,
-            member_id,
-            room_id: None,
-            connected_at: time::OffsetDateTime::now_utc(),
-        };
-
-        {
-            let mut connections = self.connections.write().await;
-            connections.insert(id, connection);
-        }
-        {
-            let mut permits = self.connection_permits.write().await;
-            permits.insert(id, permit);
-        }
-
-        self.active_connections.fetch_add(1, Ordering::Relaxed);
+        self.connections.write().await.insert(id, permit);
         tracing::info!("Connection {} added", id);
         Some(id)
     }
@@ -100,19 +78,15 @@ impl ConnectionManager {
 
     /// Remove a connection
     pub async fn remove_connection(&self, id: ConnectionIdLegacy) {
-        let mut connections = self.connections.write().await;
-        if connections.remove(&id).is_some() {
-            drop(connections);
-            let mut permits = self.connection_permits.write().await;
-            permits.remove(&id);
-            self.active_connections.fetch_sub(1, Ordering::Relaxed);
+        let removed = self.connections.write().await.remove(&id).is_some();
+        if removed {
             tracing::info!("Connection {} removed", id);
         }
     }
 
     /// Get connection count
     pub async fn connection_count(&self) -> usize {
-        self.active_connections.load(Ordering::Relaxed)
+        self.connections.read().await.len()
     }
 
     /// Get message sender
@@ -137,39 +111,39 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn connection_manager_tracks_connections() {
-        let manager = ConnectionManager::new();
+    async fn connection_manager_tracks_and_reuses_slots() {
+        for capacity in [0, 1, 2] {
+            let manager = ConnectionManager::with_max_connections(capacity);
+            assert_eq!(manager.connection_count().await, 0);
 
-        assert_eq!(manager.connection_count().await, 0);
+            let mut ids = Vec::new();
+            for i in 0..capacity {
+                ids.push(
+                    manager
+                        .try_add_connection(format!("user_{i}"))
+                        .await
+                        .unwrap(),
+                );
+            }
+            assert_eq!(manager.connection_count().await, capacity);
+            assert!(manager
+                .try_add_connection("overflow".to_string())
+                .await
+                .is_none());
+            assert_eq!(manager.connection_count().await, capacity);
+            if capacity == 0 {
+                continue;
+            }
 
-        let id1 = manager
-            .add_connection("nexis:human:alice@example.com".to_string())
-            .await;
-        let id2 = manager.add_connection("nexis:ai:gpt-4".to_string()).await;
+            while let Some(id) = ids.pop() {
+                manager.remove_connection(id).await;
+                manager.remove_connection(id).await;
+                assert_eq!(manager.connection_count().await, ids.len());
+            }
 
-        assert_eq!(manager.connection_count().await, 2);
-
-        manager.remove_connection(id1).await;
-        assert_eq!(manager.connection_count().await, 1);
-
-        manager.remove_connection(id2).await;
-        assert_eq!(manager.connection_count().await, 0);
-    }
-
-    #[tokio::test]
-    async fn connection_manager_enforces_pool_limit() {
-        let manager = ConnectionManager::with_max_connections(1);
-
-        let first = manager
-            .try_add_connection("nexis:human:alice@example.com".to_string())
-            .await;
-        assert!(first.is_some());
-        assert_eq!(manager.connection_count().await, 1);
-
-        let second = manager
-            .try_add_connection("nexis:ai:gpt-4".to_string())
-            .await;
-        assert!(second.is_none());
-        assert_eq!(manager.connection_count().await, 1);
+            let replacement = manager.add_connection("replacement".to_string()).await;
+            manager.remove_connection(replacement).await;
+            assert_eq!(manager.connection_slots.available_permits(), capacity);
+        }
     }
 }

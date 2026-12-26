@@ -162,6 +162,23 @@ GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回
 尝试次数上限约束队列已满时的原地重试次数。
 运行 `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` 可检查这些场景和生产者退出后的重试顺序。
 
+### 连接池容量
+
+旧版两个连接管理器分别加锁保存连接和名额。容量为 1 时，在两次写入之间取消新增操作，
+可留下 1 条连接记录、0 个活跃连接和 1 个空闲名额。取消移除操作还可能让已删除的连接继续占用名额。
+
+现在每条记录持有一个名额。分片管理器在同一写锁内更新计数，中途没有异步等待。
+移除和过期清理先减计数，再释放名额。旧版兼容管理器直接读取映射长度。
+
+每个管理器的容量等于空闲、预留、活跃和待释放四类名额之和。
+取消等待写锁的新增操作会归还预留名额。新增成功将预留转为活跃。移除把活跃转为待释放。重复移除不会改变计数。
+
+[名额模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/connection_slots.smt2)检查任意非负容量下的初始化和每种转换。
+模型假设 ID 不重复，将锁内的成员变更视为一步。证明范围不含锁调度、进程级指标和独立的 WebSocket 路由。
+并发写入期间，扫描各分片可能读到不同时间点的值。
+
+安装 Z3 后运行 `python3 scripts/check_smt_models.py`。运行 `cargo test --locked -p nexis-gateway --lib connection::` 检查实现。
+
 ## 验收配置 QP-1
 
 QP-1 面向首条支持的单节点评估路径。运行前固定提交、release 构建、feature flag、

@@ -1,6 +1,6 @@
 //! High-performance connection management for 100K+ WebSocket connections
 //!
-//! Uses sharding and lock-free data structures for scalability.
+//! Uses sharding to reduce lock contention.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -56,24 +56,14 @@ pub struct PoolStats {
     pub messages_dropped: u64,
 }
 
-/// A single shard of the connection pool
-struct ConnectionShard {
-    connections: RwLock<HashMap<ConnectionId, Connection>>,
-    permits: RwLock<HashMap<ConnectionId, OwnedSemaphorePermit>>,
-}
-
-impl ConnectionShard {
-    fn new() -> Self {
-        Self {
-            connections: RwLock::new(HashMap::new()),
-            permits: RwLock::new(HashMap::new()),
-        }
-    }
+struct ConnectionEntry {
+    connection: Connection,
+    _permit: OwnedSemaphorePermit,
 }
 
 /// High-performance connection manager with sharding
 pub struct ShardedConnectionManager {
-    shards: Vec<ConnectionShard>,
+    shards: Vec<RwLock<HashMap<ConnectionId, ConnectionEntry>>>,
     shard_mask: usize,
     active_connections: AtomicUsize,
     connection_slots: Arc<Semaphore>,
@@ -106,8 +96,9 @@ impl ShardedConnectionManager {
         let shard_count = shard_count.next_power_of_two();
         let shard_mask = shard_count - 1;
 
-        let shards: Vec<ConnectionShard> =
-            (0..shard_count).map(|_| ConnectionShard::new()).collect();
+        let shards = (0..shard_count)
+            .map(|_| RwLock::new(HashMap::new()))
+            .collect();
 
         let (message_tx, _) = broadcast::channel(10000);
 
@@ -145,30 +136,20 @@ impl ShardedConnectionManager {
             last_heartbeat: Instant::now(),
         };
 
-        {
-            let shard = &self.shards[shard_idx];
-            shard.connections.write().await.insert(id, connection);
-            shard.permits.write().await.insert(id, permit);
-        }
-
-        let count = self.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
-
-        // Track peak connections
-        loop {
-            let peak = self.peak_connections.load(Ordering::Relaxed);
-            if count <= peak
-                || self
-                    .peak_connections
-                    .compare_exchange_weak(peak, count, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_ok()
-            {
-                break;
-            }
-        }
-
-        // Record metrics
+        let mut connections = self.shards[shard_idx].write().await;
+        let entry = ConnectionEntry {
+            connection,
+            _permit: permit,
+        };
+        let count = if connections.insert(id, entry).is_none() {
+            self.active_connections.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            self.connection_count()
+        };
+        self.peak_connections.fetch_max(count, Ordering::Relaxed);
         record_pool_connection_added(count);
         record_pool_peak_if_higher(count);
+        drop(connections);
 
         tracing::debug!(
             connection_id = %id,
@@ -190,18 +171,13 @@ impl ShardedConnectionManager {
     /// Remove a connection
     pub async fn remove_connection(&self, id: ConnectionId) {
         let shard_idx = self.shard_index(id);
-        let shard = &self.shards[shard_idx];
-
-        let mut connections = shard.connections.write().await;
-        if connections.remove(&id).is_some() {
-            drop(connections);
-            let mut permits = shard.permits.write().await;
-            permits.remove(&id);
-
+        let mut connections = self.shards[shard_idx].write().await;
+        if let Some(entry) = connections.remove(&id) {
             let count = self.active_connections.fetch_sub(1, Ordering::Relaxed) - 1;
-
-            // Record metrics
             record_pool_connection_removed(count);
+            // Another shard can reuse the permit as soon as the entry drops.
+            drop(entry);
+            drop(connections);
 
             tracing::debug!(
                 connection_id = %id,
@@ -215,19 +191,20 @@ impl ShardedConnectionManager {
     /// Get a connection by ID
     pub async fn get_connection(&self, id: ConnectionId) -> Option<Connection> {
         let shard_idx = self.shard_index(id);
-        let shard = &self.shards[shard_idx];
-        shard.connections.read().await.get(&id).cloned()
+        self.shards[shard_idx]
+            .read()
+            .await
+            .get(&id)
+            .map(|entry| entry.connection.clone())
     }
 
     /// Update connection's room assignment
     pub async fn set_room(&self, id: ConnectionId, room_id: Option<String>) -> bool {
         let shard_idx = self.shard_index(id);
-        let shard = &self.shards[shard_idx];
-
-        let mut connections = shard.connections.write().await;
-        if let Some(conn) = connections.get_mut(&id) {
-            conn.room_id = room_id;
-            conn.last_activity = Instant::now();
+        let mut connections = self.shards[shard_idx].write().await;
+        if let Some(entry) = connections.get_mut(&id) {
+            entry.connection.room_id = room_id;
+            entry.connection.last_activity = Instant::now();
             true
         } else {
             false
@@ -253,10 +230,8 @@ impl ShardedConnectionManager {
             .filter(|shard| {
                 // Non-blocking check - might be slightly inaccurate
                 shard
-                    .connections
                     .try_read()
-                    .map(|g| !g.is_empty())
-                    .unwrap_or(false)
+                    .is_ok_and(|connections| !connections.is_empty())
             })
             .count();
 
@@ -296,7 +271,7 @@ impl ShardedConnectionManager {
     pub async fn all_connection_ids(&self) -> Vec<ConnectionId> {
         let mut ids = Vec::new();
         for shard in &self.shards {
-            let connections = shard.connections.read().await;
+            let connections = shard.read().await;
             ids.extend(connections.keys().copied());
         }
         ids
@@ -306,7 +281,7 @@ impl ShardedConnectionManager {
     pub async fn shard_distribution(&self) -> Vec<usize> {
         let mut distribution = Vec::with_capacity(self.shards.len());
         for shard in &self.shards {
-            distribution.push(shard.connections.read().await.len());
+            distribution.push(shard.read().await.len());
         }
         distribution
     }
@@ -314,59 +289,44 @@ impl ShardedConnectionManager {
     /// Clean up inactive connections (optional maintenance)
     pub async fn cleanup_inactive(&self, max_idle_secs: u64) -> usize {
         let now = Instant::now();
-        let mut removed = 0;
-
-        for (shard_idx, shard) in self.shards.iter().enumerate() {
-            let mut connections = shard.connections.write().await;
-            let inactive: Vec<ConnectionId> = connections
-                .iter()
-                .filter(|(_, conn)| {
-                    now.duration_since(conn.last_activity).as_secs() > max_idle_secs
-                })
-                .map(|(id, _)| *id)
-                .collect();
-
-            for id in inactive {
-                connections.remove(&id);
-                let mut permits = shard.permits.write().await;
-                permits.remove(&id);
-                self.active_connections.fetch_sub(1, Ordering::Relaxed);
-                removed += 1;
-                tracing::debug!(
-                    connection_id = %id,
-                    shard = shard_idx,
-                    "Removed inactive connection"
-                );
-            }
-        }
-
-        removed
+        self.cleanup(
+            |conn| now.duration_since(conn.last_activity).as_secs() > max_idle_secs,
+            "Removed inactive connection",
+        )
+        .await
     }
 
     /// Remove connections that haven't sent heartbeat
     pub async fn cleanup_stale(&self, max_idle_secs: u64) -> usize {
+        self.cleanup(
+            |conn| conn.is_stale(max_idle_secs),
+            "Removed stale connection (no heartbeat)",
+        )
+        .await
+    }
+
+    async fn cleanup(
+        &self,
+        is_expired: impl Fn(&Connection) -> bool,
+        message: &'static str,
+    ) -> usize {
         let mut removed = 0;
 
         for (shard_idx, shard) in self.shards.iter().enumerate() {
-            let mut connections = shard.connections.write().await;
-            let stale: Vec<ConnectionId> = connections
-                .iter()
-                .filter(|(_, conn)| conn.is_stale(max_idle_secs))
-                .map(|(id, _)| *id)
-                .collect();
-
-            for id in stale {
-                connections.remove(&id);
-                let mut permits = shard.permits.write().await;
-                permits.remove(&id);
-                self.active_connections.fetch_sub(1, Ordering::Relaxed);
+            shard.write().await.retain(|id, entry| {
+                if !is_expired(&entry.connection) {
+                    return true;
+                }
+                let count = self.active_connections.fetch_sub(1, Ordering::Relaxed) - 1;
+                record_pool_connection_removed(count);
                 removed += 1;
                 tracing::debug!(
                     connection_id = %id,
                     shard = shard_idx,
-                    "Removed stale connection (no heartbeat)"
+                    "{message}"
                 );
-            }
+                false
+            });
         }
 
         removed
@@ -382,70 +342,108 @@ impl Default for ShardedConnectionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
-    #[tokio::test]
-    async fn sharded_manager_tracks_connections() {
-        let manager = ShardedConnectionManager::new();
-        assert_eq!(manager.connection_count(), 0);
-
-        let id1 = manager.add_connection("alice".to_string()).await;
-        let id2 = manager.add_connection("bob".to_string()).await;
-        assert_eq!(manager.connection_count(), 2);
-
-        manager.remove_connection(id1).await;
-        assert_eq!(manager.connection_count(), 1);
-
-        manager.remove_connection(id2).await;
-        assert_eq!(manager.connection_count(), 0);
+    async fn assert_pool_state(
+        manager: &ShardedConnectionManager,
+        capacity: usize,
+        expected: &[ConnectionId],
+    ) {
+        let mut actual = manager.all_connection_ids().await;
+        actual.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+        assert_eq!(manager.connection_count(), expected.len());
+        assert_eq!(manager.stats().total_connections, expected.len());
+        assert_eq!(
+            manager.shard_distribution().await.iter().sum::<usize>(),
+            expected.len()
+        );
+        assert_eq!(
+            manager.connection_slots.available_permits() + expected.len(),
+            capacity
+        );
     }
 
     #[tokio::test]
-    async fn sharded_manager_enforces_pool_limit() {
-        let manager = ShardedConnectionManager::with_max_connections(2);
+    async fn pool_tracks_capacity_and_peak_through_reuse() {
+        for (capacity, fill) in [(0, 0), (1, 1), (2, 2), (5, 5), (10, 2), (100, 50)] {
+            let manager = ShardedConnectionManager::with_max_connections(capacity);
+            assert_pool_state(&manager, capacity, &[]).await;
+            let mut ids = Vec::new();
+            for i in 0..fill {
+                ids.push(manager.add_connection(format!("user_{i}")).await);
+            }
+            assert_pool_state(&manager, capacity, &ids).await;
+            assert_eq!(manager.peak_connection_count(), fill);
+            if fill == capacity {
+                assert!(manager
+                    .try_add_connection("overflow".to_string())
+                    .await
+                    .is_none());
+            }
 
-        let first = manager.try_add_connection("alice".to_string()).await;
-        let second = manager.try_add_connection("bob".to_string()).await;
-        let third = manager.try_add_connection("charlie".to_string()).await;
-
-        assert!(first.is_some());
-        assert!(second.is_some());
-        assert!(third.is_none());
-        assert_eq!(manager.connection_count(), 2);
+            let Some(id) = ids.pop() else { continue };
+            manager.remove_connection(id).await;
+            manager.remove_connection(id).await;
+            assert_pool_state(&manager, capacity, &ids).await;
+            ids.push(
+                manager
+                    .try_add_connection("replacement".to_string())
+                    .await
+                    .unwrap(),
+            );
+            assert_pool_state(&manager, capacity, &ids).await;
+            for id in ids {
+                manager.remove_connection(id).await;
+            }
+            assert_pool_state(&manager, capacity, &[]).await;
+            assert_eq!(manager.peak_connection_count(), fill);
+        }
     }
 
     #[tokio::test]
-    async fn sharded_manager_tracks_peak_connections() {
-        let manager = ShardedConnectionManager::with_max_connections(10);
+    async fn pool_tracks_membership_and_room_assignment() {
+        let manager = ShardedConnectionManager::with_config(100, 16);
+        assert_eq!(manager.stats().active_shards, 0);
+        assert!(manager.get_connection(Uuid::nil()).await.is_none());
+        assert!(
+            !manager
+                .set_room(Uuid::nil(), Some("room".to_string()))
+                .await
+        );
+        manager.remove_connection(Uuid::nil()).await;
+        assert_pool_state(&manager, 100, &[]).await;
+        assert!(manager
+            .shard_distribution()
+            .await
+            .iter()
+            .all(|&count| count == 0));
 
-        let id1 = manager.add_connection("alice".to_string()).await;
-        let id2 = manager.add_connection("bob".to_string()).await;
-        assert_eq!(manager.peak_connection_count(), 2);
-
-        manager.remove_connection(id1).await;
-        manager.remove_connection(id2).await;
-        assert_eq!(manager.connection_count(), 0);
-        assert_eq!(manager.peak_connection_count(), 2); // Peak stays at 2
-    }
-
-    #[tokio::test]
-    async fn sharded_manager_gets_connection() {
-        let manager = ShardedConnectionManager::new();
         let id = manager.add_connection("alice".to_string()).await;
-
         let conn = manager.get_connection(id).await.unwrap();
+        assert_eq!(conn.id, id);
         assert_eq!(conn.member_id, "alice");
         assert!(conn.room_id.is_none());
-    }
 
-    #[tokio::test]
-    async fn sharded_manager_sets_room() {
-        let manager = ShardedConnectionManager::new();
-        let id = manager.add_connection("alice".to_string()).await;
+        let old_activity = Instant::now() - Duration::from_secs(120);
+        manager.shards[manager.shard_index(id)]
+            .write()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .connection
+            .last_activity = old_activity;
 
-        manager.set_room(id, Some("room_123".to_string())).await;
-
-        let conn = manager.get_connection(id).await.unwrap();
-        assert_eq!(conn.room_id, Some("room_123".to_string()));
+        for room in [Some("room_123".to_string()), None] {
+            assert!(manager.set_room(id, room.clone()).await);
+            let updated = manager.get_connection(id).await.unwrap();
+            assert_eq!(updated.room_id, room);
+            assert!(updated.last_activity > old_activity);
+            assert_eq!(updated.last_heartbeat, conn.last_heartbeat);
+        }
+        assert_pool_state(&manager, 100, &[id]).await;
     }
 
     #[tokio::test]
@@ -472,17 +470,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sharded_manager_stats() {
-        let manager = ShardedConnectionManager::new();
-
-        manager.add_connection("alice".to_string()).await;
-        manager.add_connection("bob".to_string()).await;
-
-        let stats = manager.stats();
-        assert_eq!(stats.total_connections, 2);
-    }
-
-    #[tokio::test]
     async fn sharded_manager_broadcast() {
         let manager = ShardedConnectionManager::new();
         let mut rx = manager.subscribe();
@@ -497,94 +484,100 @@ mod tests {
     }
 
     #[test]
-    fn connection_is_stale_check() {
-        let conn = Connection {
-            id: Uuid::nil(),
-            member_id: "test".to_string(),
-            room_id: None,
-            connected_at: time::OffsetDateTime::now_utc(),
-            last_activity: Instant::now(),
-            last_heartbeat: Instant::now(),
-        };
-
-        // Fresh connection should not be stale
-        assert!(!conn.is_stale(60));
-    }
-
-    #[test]
-    fn connection_update_heartbeat() {
+    fn heartbeat_refresh_leaves_activity_unchanged() {
+        let now = Instant::now();
         let mut conn = Connection {
             id: Uuid::nil(),
             member_id: "test".to_string(),
             room_id: None,
             connected_at: time::OffsetDateTime::now_utc(),
-            last_activity: Instant::now(),
-            last_heartbeat: Instant::now() - std::time::Duration::from_secs(120),
+            last_activity: now,
+            last_heartbeat: now,
         };
-
-        // Should be stale before update
-        assert!(conn.is_stale(60));
-
-        // Update heartbeat
-        conn.update_heartbeat();
-
-        // Should not be stale after update
         assert!(!conn.is_stale(60));
+        conn.last_heartbeat = now - Duration::from_secs(120);
+        assert!(conn.is_stale(60));
+        conn.update_heartbeat();
+        assert!(!conn.is_stale(60));
+        assert_eq!(conn.last_activity, now);
     }
 
     #[tokio::test]
-    async fn sharded_manager_cleanup_stale() {
-        let manager = ShardedConnectionManager::new();
+    async fn cleanup_releases_slots_for_the_selected_timestamp() {
+        const DAY: u64 = 86_400;
+        for threshold in [0, 60] {
+            let manager = ShardedConnectionManager::with_max_connections(3);
+            assert_eq!(manager.cleanup_inactive(0).await, 0);
+            assert_eq!(manager.cleanup_stale(0).await, 0);
 
-        // Add a connection
-        let _id = manager.add_connection("alice".to_string()).await;
-        assert_eq!(manager.connection_count(), 1);
-
-        // Cleanup with 0 seconds should remove all (since we can't mock time easily,
-        // we test that the method runs without error)
-        // In real usage, connections with old heartbeats would be removed
-        let _removed = manager.cleanup_stale(0).await;
-        // With 0 threshold, connections might not be removed instantly due to timing
-        // The important thing is the method runs correctly
-
-        // Cleanup with a very long threshold should remove nothing
-        let _id2 = manager.add_connection("bob".to_string()).await;
-        let removed = manager.cleanup_stale(86400).await; // 24 hours
-        assert_eq!(removed, 0);
-        assert_eq!(manager.connection_count(), 2);
+            let inactive = manager.add_connection("inactive".to_string()).await;
+            let stale = manager.add_connection("stale".to_string()).await;
+            let fresh = manager.add_connection("fresh".to_string()).await;
+            let now = Instant::now();
+            let old = now - Duration::from_secs(120);
+            let recent = now + Duration::from_secs(DAY);
+            for (id, activity, heartbeat) in [
+                (inactive, old, recent),
+                (stale, recent, old),
+                (fresh, recent, recent),
+            ] {
+                let mut shard = manager.shards[manager.shard_index(id)].write().await;
+                let connection = &mut shard.get_mut(&id).unwrap().connection;
+                connection.last_activity = activity;
+                connection.last_heartbeat = heartbeat;
+            }
+            assert_pool_state(&manager, 3, &[inactive, stale, fresh]).await;
+            assert_eq!(manager.cleanup_inactive(DAY).await, 0);
+            assert_eq!(manager.cleanup_stale(DAY).await, 0);
+            assert_eq!(manager.cleanup_inactive(threshold).await, 1);
+            assert_pool_state(&manager, 3, &[stale, fresh]).await;
+            assert_eq!(manager.cleanup_stale(threshold).await, 1);
+            assert_pool_state(&manager, 3, &[fresh]).await;
+            let first = manager.add_connection("replacement_1".to_string()).await;
+            let second = manager.add_connection("replacement_2".to_string()).await;
+            assert_pool_state(&manager, 3, &[fresh, first, second]).await;
+            assert_eq!(manager.peak_connection_count(), 3);
+        }
     }
 
-    // ============== Concurrent Stress Tests ==============
-
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_add_remove_connections() {
-        let manager = Arc::new(ShardedConnectionManager::with_max_connections(1000));
-        let mut handles = vec![];
+        let manager = Arc::new(ShardedConnectionManager::with_max_connections(100));
+        let adds = (0..100).map(|i| {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.add_connection(format!("user_{i}")).await })
+        });
+        let ids: Vec<_> = futures::future::join_all(adds)
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids.len(), 100);
+        assert_pool_state(&manager, 100, &ids).await;
 
-        // Spawn 100 concurrent tasks adding connections
-        for i in 0..100 {
-            let mgr = manager.clone();
-            handles.push(tokio::spawn(async move {
-                let id = mgr.add_connection(format!("user_{}", i)).await;
-                (i, id)
-            }));
+        let replacements = ids.into_iter().map(|id| {
+            let manager = manager.clone();
+            tokio::spawn(async move {
+                manager.remove_connection(id).await;
+                manager.add_connection("replacement".to_string()).await
+            })
+        });
+        let ids: Vec<_> = futures::future::join_all(replacements)
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_pool_state(&manager, 100, &ids).await;
+
+        let removes = ids.into_iter().map(|id| {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.remove_connection(id).await })
+        });
+        for result in futures::future::join_all(removes).await {
+            result.unwrap();
         }
-
-        // Wait for all additions
-        let results: Vec<_> = futures::future::join_all(handles).await;
-        let successful: Vec<_> = results.into_iter().filter_map(|r| r.ok()).collect();
-        assert_eq!(successful.len(), 100);
-        assert_eq!(manager.connection_count(), 100);
-
-        // Remove all connections concurrently
-        let mut handles = vec![];
-        for (_, id) in successful {
-            let mgr = manager.clone();
-            handles.push(tokio::spawn(async move { mgr.remove_connection(id).await }));
-        }
-
-        futures::future::join_all(handles).await;
-        assert_eq!(manager.connection_count(), 0);
+        assert_pool_state(&manager, 100, &[]).await;
+        assert_eq!(manager.peak_connection_count(), 100);
     }
 
     #[tokio::test]
@@ -638,137 +631,38 @@ mod tests {
         assert!(active_shards > 50);
     }
 
-    // ============== Boundary Condition Tests ==============
-
     #[tokio::test]
-    async fn pool_at_exact_capacity() {
-        let manager = ShardedConnectionManager::with_max_connections(5);
-
-        // Fill to exact capacity
-        let mut ids = Vec::new();
-        for i in 0..5 {
-            ids.push(manager.add_connection(format!("user_{}", i)).await);
+    async fn canceling_lock_wait_preserves_membership_and_slots() {
+        let manager = ShardedConnectionManager::with_config(1, 1);
+        let shard = manager.shards[0].write().await;
+        {
+            let mut add = Box::pin(manager.try_add_connection("canceled".to_string()));
+            assert!(futures::poll!(&mut add).is_pending());
+            assert_eq!(manager.connection_slots.available_permits(), 0);
+            assert!(manager
+                .try_add_connection("overflow".to_string())
+                .await
+                .is_none());
         }
+        assert!(shard.is_empty());
+        drop(shard);
+        assert_pool_state(&manager, 1, &[]).await;
 
-        assert_eq!(manager.connection_count(), 5);
-
-        // Next connection should fail
-        let result = manager.try_add_connection("overflow".to_string()).await;
-        assert!(result.is_none());
-
-        // Remove one and try again
-        manager.remove_connection(ids[0]).await;
-        let new_id = manager.try_add_connection("new_user".to_string()).await;
-        assert!(new_id.is_some());
-    }
-
-    #[tokio::test]
-    async fn single_connection_edge_case() {
-        let manager = ShardedConnectionManager::with_max_connections(1);
-
-        let id = manager.add_connection("only_one".to_string()).await;
-        assert_eq!(manager.connection_count(), 1);
-
-        let failed = manager.try_add_connection("second".to_string()).await;
-        assert!(failed.is_none());
+        let id = manager.add_connection("admitted".to_string()).await;
+        let shard = manager.shards[0].write().await;
+        {
+            let mut remove = Box::pin(manager.remove_connection(id));
+            assert!(futures::poll!(&mut remove).is_pending());
+        }
+        assert!(shard.contains_key(&id));
+        drop(shard);
+        assert_pool_state(&manager, 1, &[id]).await;
 
         manager.remove_connection(id).await;
-        assert_eq!(manager.connection_count(), 0);
-
-        // Can add again after removal
-        let new_id = manager
-            .try_add_connection("after_removal".to_string())
-            .await;
-        assert!(new_id.is_some());
-    }
-
-    #[tokio::test]
-    async fn remove_nonexistent_connection() {
-        let manager = ShardedConnectionManager::new();
-
-        // Should not panic
-        manager.remove_connection(Uuid::nil()).await;
-        assert_eq!(manager.connection_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn get_nonexistent_connection() {
-        let manager = ShardedConnectionManager::new();
-
-        let result = manager.get_connection(Uuid::nil()).await;
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn set_room_nonexistent_connection() {
-        let manager = ShardedConnectionManager::new();
-
-        let result = manager
-            .set_room(Uuid::nil(), Some("room".to_string()))
-            .await;
-        assert!(!result);
-    }
-
-    #[tokio::test]
-    async fn empty_pool_operations() {
-        let manager = ShardedConnectionManager::new();
-
-        // Stats on empty pool
-        let stats = manager.stats();
-        assert_eq!(stats.total_connections, 0);
-        assert_eq!(stats.active_shards, 0);
-
-        // All connection IDs on empty pool
-        let ids = manager.all_connection_ids().await;
-        assert!(ids.is_empty());
-
-        // Distribution on empty pool
-        let dist = manager.shard_distribution().await;
-        assert!(dist.iter().all(|&c| c == 0));
-    }
-
-    #[tokio::test]
-    async fn cleanup_inactive_empty_pool() {
-        let manager = ShardedConnectionManager::new();
-
-        let removed = manager.cleanup_inactive(0).await;
-        assert_eq!(removed, 0);
-    }
-
-    #[tokio::test]
-    async fn peak_tracking_after_removals() {
-        let manager = ShardedConnectionManager::with_max_connections(100);
-
-        // Add 50 connections
-        let mut ids = Vec::new();
-        for i in 0..50 {
-            ids.push(manager.add_connection(format!("user_{}", i)).await);
-        }
-
-        assert_eq!(manager.peak_connection_count(), 50);
-
-        // Remove all
-        for id in ids {
-            manager.remove_connection(id).await;
-        }
-
-        assert_eq!(manager.connection_count(), 0);
-        assert_eq!(manager.peak_connection_count(), 50); // Peak stays
-    }
-
-    #[tokio::test]
-    async fn shard_index_consistency() {
-        let manager = ShardedConnectionManager::with_config(100, 16);
-        let id = Uuid::new_v4();
-
-        // Add and verify same shard lookup
-        let _ = manager.add_connection("test".to_string()).await;
-        let conn = manager.get_connection(id).await;
-
-        // The connection should be found if we use the same ID
-        // (This tests shard lookup consistency)
-        if let Some(c) = conn {
-            assert_eq!(c.id, id);
-        }
+        assert_pool_state(&manager, 1, &[]).await;
+        assert!(manager
+            .try_add_connection("replacement".to_string())
+            .await
+            .is_some());
     }
 }
