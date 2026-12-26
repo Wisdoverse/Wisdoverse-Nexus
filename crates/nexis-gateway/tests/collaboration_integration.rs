@@ -1,52 +1,40 @@
+#[path = "common/http.rs"]
+mod http;
+
 use axum::{
     body::{to_bytes, Body},
     http::{header, Request},
     response::Response,
     Router,
 };
+use http::{auth_header, send};
 use nexis_gateway::{
     build_routes,
     collaboration::{
         CollaborationRateLimitKey, CollaborationRateLimitPolicy, CollaborationRateLimitScope,
     },
-    JwtConfig,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 const SUBJECT: &str = "collab-integration-user";
 const START: &str = "2026-03-04T10:00:00Z";
 const END: &str = "2026-03-04T11:00:00Z";
 
-fn auth_header(subject: &str) -> String {
-    let token = JwtConfig::cached()
-        .generate_token(subject, "human")
-        .unwrap();
-    format!("Bearer {token}")
-}
-
 fn request(method: &str, path: &str, body: impl Into<Body>) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(format!("/v1/collaboration/{path}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, auth_header(SUBJECT))
-        .header("x-api-version", "1")
-        .body(body.into())
-        .unwrap()
-}
-
-async fn send(app: &Router, request: Request<Body>, status: u16) -> Response {
-    let path = request.uri().clone();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), status, "{path}");
-    response
+    http::request(
+        method,
+        &format!("/v1/collaboration/{path}"),
+        &auth_header(SUBJECT),
+    )
+    .header(header::CONTENT_TYPE, "application/json")
+    .header("x-api-version", "1")
+    .body(body.into())
+    .unwrap()
 }
 
 async fn json_body(response: Response) -> Value {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    http::json_body(response).await
 }
 
 async fn post(app: &Router, path: &str, body: Value, status: u16) -> Value {

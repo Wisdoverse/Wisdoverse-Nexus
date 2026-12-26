@@ -101,6 +101,15 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_int
 
 CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issuer and audience to check the token fixtures.
 
+Keep `api_integration` in its own test process. It checks seven room
+operation counters before and after the first successful requests.
+The API and boundary tests share request builders in `tests/common`.
+
+The `ws_integration_test` target checks delivery to two humans and to
+a human and an AI. It also checks room membership and connection replacement.
+Its loopback join test requires an error for a missing room. It then
+creates two rooms over HTTP and checks both WebSocket confirmation IDs.
+
 ### PostgreSQL storage contracts
 
 Set `NEXIS_TEST_DATABASE_URL` to a disposable PostgreSQL 16 database.
