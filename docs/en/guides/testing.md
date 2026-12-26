@@ -149,6 +149,24 @@ Its counterexample has two 3-token messages in a 4-token window. The policy
 keeps the last old message. The model covers prefix selection. The Rust
 finite enumeration tests the implementation separately.
 
+The in-memory room repository keeps metadata, invitations, history and
+retry records under one lock. A writer can wait before taking the lock.
+After acquisition, it completes the mutation without another suspension.
+Cancelling a waiting delete therefore leaves all four unchanged.
+An HTTP disconnect can leave the gateway's deletion task running.
+Large in-memory exports hold the read lock while copying records,
+so writes to other rooms can wait.
+The `cancelled_deletion_preserves_the_complete_room` test also checks
+the subsequent retry and a completed deletion.
+
+The `room_lifecycle.smt2` model follows one room and a message with its
+retry key. Every invitation and message requires a live room.
+Each retained key requires its message. The model checks the empty state
+and preservation across operations. It finds a counterexample when deletion
+stops between metadata and history removal. This proof assumes atomic
+mutations in one repository. It excludes process failure, PostgreSQL and
+the separate assistant cleanup.
+
 The billing property test uses a temporary SQLite database. It checks the
 request log and daily usage totals after each generated write or database
 rejection. The implementation and its database behavior have separate test
