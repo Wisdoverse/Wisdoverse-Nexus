@@ -733,6 +733,53 @@ mod tests {
         assert_eq!(calls[0].sources[0].message_id, source.id);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn room_history_accounts_for_one_tool_call_per_run() {
+        for source_count in [0, 1, 3] {
+            let (app, rooms, id, _) = setup(Mode::Complete).await;
+            let mut source_ids = Vec::new();
+            for index in 0..source_count {
+                let message = rooms
+                    .send_message(SendMessageCommand {
+                        room_id: id.clone(),
+                        sender: "owner".to_string(),
+                        text: format!("Synthetic source {index}"),
+                        reply_to: None,
+                    })
+                    .await
+                    .unwrap();
+                source_ids.push(message.id);
+            }
+
+            for (tool, expected_calls, expected_events) in [
+                (None, 0, &[][..]),
+                (
+                    Some("room_history"),
+                    1,
+                    &["tool_completed:room_history"][..],
+                ),
+            ] {
+                let mut request = command();
+                request.tool = tool.map(str::to_string);
+                request.source_message_ids.clone_from(&source_ids);
+                let accepted = app.invoke(&id, actor("owner"), request).await.unwrap();
+                let completed = terminal(&app, &id, &accepted.id).await;
+                assert_eq!(completed.status, RunStatus::Completed);
+                for run in [accepted, completed] {
+                    assert_eq!(run.source_message_ids, source_ids);
+                    assert_eq!(run.usage.tool_calls, expected_calls);
+                    let tool_events: Vec<_> = run
+                        .events
+                        .iter()
+                        .map(|event| event.kind.as_str())
+                        .filter(|kind| kind.starts_with("tool_"))
+                        .collect();
+                    assert_eq!(tool_events, expected_events);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn concurrent_retries_share_one_run_and_changed_payload_conflicts() {
         let (app, _, id, provider) = setup(Mode::Complete).await;

@@ -143,3 +143,42 @@ impl CollaborationRateLimitKey {
         Ok(Self { scope, subject })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn rate_limit_policy_allows_the_maximum_and_rejects_the_next_request() {
+        for maximum in [1, 2, 100, u32::MAX - 1] {
+            for window in [1, 60, u64::MAX] {
+                let policy = CollaborationRateLimitPolicy::new(maximum, window).unwrap();
+                assert_eq!(policy.max_requests, maximum);
+                assert_eq!(policy.window_seconds, window);
+                assert!(!policy.is_exceeded(maximum - 1));
+                assert!(!policy.is_exceeded(maximum));
+                assert!(policy.is_exceeded(maximum + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn rate_limit_keys_keep_scope_and_normalized_subject() {
+        use CollaborationRateLimitScope::{Calendar, Documents, Meetings, Tasks};
+
+        let mut keys = HashSet::new();
+        for scope in [Meetings, Documents, Tasks, Calendar] {
+            for subject in ["a".to_string(), "subject_2-3".to_string(), "z".repeat(64)] {
+                let key =
+                    CollaborationRateLimitKey::new(scope.clone(), format!(" {subject} ")).unwrap();
+                assert_eq!(key.scope, scope);
+                assert_eq!(key.subject, subject);
+                assert!(keys.insert(key));
+                assert!(
+                    keys.contains(&CollaborationRateLimitKey::new(scope.clone(), subject).unwrap())
+                );
+            }
+        }
+    }
+}
