@@ -23,11 +23,24 @@ use crate::metrics::{
 /// Supports both context_id (Uuid) and room_id (String) based lookups.
 /// room_id is the primary identifier for M2 AI member integration.
 pub struct ContextManager {
-    /// context_id -> ConversationContext
-    contexts: RwLock<HashMap<Uuid, ConversationContext>>,
+    contexts: RwLock<HashMap<Uuid, ManagedContext>>,
     window: ContextWindow,
     summarizer: Option<Arc<dyn ContextSummarizer>>,
     summarizer_config: SummarizerConfig,
+}
+
+struct ManagedContext {
+    conversation: ConversationContext,
+    total_tokens: usize,
+}
+
+impl ManagedContext {
+    fn new(conversation: ConversationContext) -> Self {
+        Self {
+            total_tokens: conversation.total_tokens(),
+            conversation,
+        }
+    }
 }
 
 impl ContextManager {
@@ -68,7 +81,7 @@ impl ContextManager {
         let context = ConversationContext::new(room_id);
         let id = context.id;
         let mut contexts = self.contexts.write().await;
-        contexts.insert(id, context);
+        contexts.insert(id, ManagedContext::new(context));
 
         #[cfg(feature = "metrics")]
         set_active_contexts(contexts.len());
@@ -82,7 +95,7 @@ impl ContextManager {
             .read()
             .await
             .get(&id)
-            .cloned()
+            .map(|context| context.conversation.clone())
             .ok_or_else(|| ContextError::NotFound(id.to_string()))
     }
 
@@ -97,20 +110,17 @@ impl ContextManager {
 
     async fn append_message(
         &self,
-        context: &mut ConversationContext,
+        context: &mut ManagedContext,
         message: Message,
     ) -> ContextResult<()> {
-        // Check window overflow
+        let available = self.window.available_tokens();
         let estimated_tokens = estimate_tokens(&message.content);
-        let new_total = context.total_tokens() + estimated_tokens;
+        let new_total = context.total_tokens.saturating_add(estimated_tokens);
 
-        if new_total > self.window.available_tokens() {
+        if new_total > available {
             match self.window.overflow_strategy {
                 OverflowStrategy::TruncateOldest => {
-                    let _count = self.truncate_oldest_with_count(
-                        context,
-                        new_total - self.window.available_tokens(),
-                    );
+                    let _count = self.truncate_oldest_with_count(context, new_total - available);
                     #[cfg(feature = "metrics")]
                     record_truncation(_count);
                 }
@@ -118,7 +128,7 @@ impl ContextManager {
                     return Err(ContextError::WindowFull);
                 }
                 OverflowStrategy::Summarize => {
-                    self.handle_overflow_with_summarization(context, new_total)
+                    self.handle_overflow_with_summarization(context, new_total - available)
                         .await?;
                 }
             }
@@ -126,13 +136,12 @@ impl ContextManager {
 
         let mut message = message;
         message.token_count = Some(estimated_tokens);
-        context.add_message(message);
+        context.conversation.add_message(message);
+        context.total_tokens = context.total_tokens.saturating_add(estimated_tokens);
 
         #[cfg(feature = "metrics")]
-        {
-            let utilization =
-                (context.total_tokens() as f64 / self.window.available_tokens() as f64) * 100.0;
-            record_window_utilization(utilization);
+        if available > 0 {
+            record_window_utilization(context.total_tokens as f64 / available as f64 * 100.0);
         }
 
         Ok(())
@@ -141,13 +150,11 @@ impl ContextManager {
     /// Handle overflow using summarization strategy
     async fn handle_overflow_with_summarization(
         &self,
-        context: &mut ConversationContext,
-        new_total: usize,
+        context: &mut ManagedContext,
+        tokens_to_free: usize,
     ) -> ContextResult<()> {
         #[cfg(feature = "metrics")]
         record_summarization_overflow();
-
-        let tokens_to_free = new_total - self.window.available_tokens();
 
         // If no summarizer configured, fall back to truncation
         let Some(ref summarizer) = self.summarizer else {
@@ -162,7 +169,7 @@ impl ContextManager {
         let batch_size = self
             .summarizer_config
             .batch_size
-            .min(context.messages.len());
+            .min(context.conversation.messages.len());
         if batch_size == 0 {
             warn!("No messages to summarize");
             return Ok(());
@@ -171,9 +178,18 @@ impl ContextManager {
         debug!(batch_size = batch_size, "Attempting to summarize messages");
 
         let start = Instant::now();
-        match summarizer.summarize(&context.messages[..batch_size]).await {
+        match summarizer
+            .summarize(&context.conversation.messages[..batch_size])
+            .await
+        {
             Ok(summary) => {
-                drop(context.messages.splice(..batch_size, [summary]));
+                drop(
+                    context
+                        .conversation
+                        .messages
+                        .splice(..batch_size, [summary]),
+                );
+                context.total_tokens = context.conversation.total_tokens();
                 let latency = start.elapsed().as_secs_f64();
 
                 #[cfg(feature = "metrics")]
@@ -233,9 +249,9 @@ impl ContextManager {
     }
 
     fn get_or_insert_room_context(
-        contexts: &mut HashMap<Uuid, ConversationContext>,
+        contexts: &mut HashMap<Uuid, ManagedContext>,
         id: Uuid,
-    ) -> &mut ConversationContext {
+    ) -> &mut ManagedContext {
         #[cfg(feature = "metrics")]
         let new_count = contexts.len() + 1;
 
@@ -246,7 +262,7 @@ impl ContextManager {
             #[cfg(feature = "metrics")]
             set_active_contexts(new_count);
 
-            context
+            ManagedContext::new(context)
         })
     }
 
@@ -259,7 +275,7 @@ impl ContextManager {
             .read()
             .await
             .get(&room_context_id(room_id))
-            .map(|context| context.messages.clone())
+            .map(|context| context.conversation.messages.clone())
             .unwrap_or_default()
     }
 
@@ -292,20 +308,29 @@ impl ContextManager {
     /// Truncate oldest messages and return count of messages removed
     fn truncate_oldest_with_count(
         &self,
-        context: &mut ConversationContext,
+        context: &mut ManagedContext,
         tokens_to_free: usize,
     ) -> usize {
-        let mut freed = 0;
+        let mut freed = 0_usize;
         let mut count = 0;
-        let removable = context.messages.len().saturating_sub(1);
-        for message in context.messages.iter().take(removable) {
+        let messages = &mut context.conversation.messages;
+        let removable = messages.len().saturating_sub(1);
+        for message in messages.iter().take(removable) {
             if freed >= tokens_to_free {
                 break;
             }
-            freed += message.token_count.unwrap_or(0);
+            freed = freed.saturating_add(message.token_count.unwrap_or(0));
             count += 1;
         }
-        drop(context.messages.drain(..count));
+        if count > 0 {
+            drop(messages.drain(..count));
+            // Saturation hides how many tokens exceeded the limit.
+            context.total_tokens = if context.total_tokens == usize::MAX {
+                context.conversation.total_tokens()
+            } else {
+                context.total_tokens - freed
+            };
+        }
         count
     }
 }
@@ -346,7 +371,7 @@ mod tests {
     #[test]
     fn truncation_matches_repeated_front_removal() {
         let manager = ContextManager::new(ContextWindow::default());
-        let weights = [None, Some(0), Some(1), Some(3)];
+        let weights = [None, Some(0), Some(1), Some(3), Some(usize::MAX)];
 
         for len in 0..=5 {
             for mut encoded in 0..weights.len().pow(len) {
@@ -358,7 +383,7 @@ mod tests {
                     encoded /= weights.len();
                 }
 
-                for target in 0..=16_usize {
+                for target in (0..=16).chain([usize::MAX]) {
                     let mut expected = VecDeque::from(input.messages.clone());
                     let mut needed = target;
                     while needed > 0 && expected.len() > 1 {
@@ -366,16 +391,22 @@ mod tests {
                         needed = needed.saturating_sub(message.token_count.unwrap_or(0));
                     }
 
-                    let mut actual = input.clone();
+                    let mut actual = ManagedContext::new(input.clone());
                     let count = manager.truncate_oldest_with_count(&mut actual, target);
                     assert_eq!(
                         count,
                         input.messages.len() - expected.len(),
                         "target {target}"
                     );
+                    assert_eq!(actual.total_tokens, actual.conversation.total_tokens());
                     let key = |message: &Message| (message.id, message.token_count);
                     assert!(
-                        actual.messages.iter().map(key).eq(expected.iter().map(key)),
+                        actual
+                            .conversation
+                            .messages
+                            .iter()
+                            .map(key)
+                            .eq(expected.iter().map(key)),
                         "wrong retained suffix for target {target}: {:?}",
                         input.messages
                     );
@@ -407,80 +438,159 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_create_and_get_context() {
-        let manager = ContextManager::new(ContextWindow::default());
-        let id = manager.create_context(None).await.unwrap();
+    async fn assert_token_total(manager: &ContextManager, id: Uuid, expected: usize) {
         let context = manager.get_context(id).await.unwrap();
-        assert!(context.messages.is_empty());
+        let fresh = context.messages.iter().fold(0_usize, |total, message| {
+            total.saturating_add(message.token_count.unwrap_or(0))
+        });
+        assert_eq!(fresh, expected);
+        assert_eq!(context.total_tokens(), fresh);
+        assert_eq!(manager.contexts.read().await[&id].total_tokens, fresh);
     }
 
     #[tokio::test]
-    async fn test_add_message() {
-        let manager = ContextManager::new(ContextWindow::default());
-        let id = manager.create_context(None).await.unwrap();
+    async fn token_total_matches_stored_messages_across_overflow_strategies() {
+        use crate::summarizer::NoOpSummarizer;
 
-        let msg = Message::user("Hello".to_string());
-        manager.add_message(id, msg).await.unwrap();
+        #[derive(Debug)]
+        struct LargeSummary;
 
-        let context = manager.get_context(id).await.unwrap();
-        assert_eq!(context.messages.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_window_overflow_truncate() {
-        let window = ContextWindow::new(50); // Very small window
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // Add multiple messages
-        for i in 0..10 {
-            let msg = Message::user(format!("Message number {} with some content", i));
-            manager.add_message(id, msg).await.unwrap();
+        #[async_trait::async_trait]
+        impl ContextSummarizer for LargeSummary {
+            async fn summarize(&self, messages: &[Message]) -> ContextResult<Message> {
+                let mut summary = Message::system("summary".into());
+                if !messages[0].is_summary() {
+                    summary.token_count = Some(usize::MAX);
+                }
+                Ok(summary)
+            }
         }
 
-        let context = manager.get_context(id).await.unwrap();
-        // Should have truncated some messages
-        assert!(context.messages.len() < 10);
-    }
+        for (strategy, summarizer, failing_summary, third, fourth) in [
+            (OverflowStrategy::TruncateOldest, None, false, 2, 2),
+            (OverflowStrategy::Fail, None, false, 2, 2),
+            (OverflowStrategy::Summarize, None, false, 2, 2),
+            (
+                OverflowStrategy::Summarize,
+                Some(Arc::new(NoOpSummarizer) as Arc<dyn ContextSummarizer>),
+                true,
+                1,
+                2,
+            ),
+            (
+                OverflowStrategy::Summarize,
+                Some(Arc::new(LargeSummary) as Arc<dyn ContextSummarizer>),
+                false,
+                usize::MAX,
+                1,
+            ),
+        ] {
+            let window = ContextWindow::new(2)
+                .with_reserved_tokens(0)
+                .with_overflow_strategy(strategy);
+            let manager = match summarizer {
+                Some(summarizer) => ContextManager::with_summarizer(window, summarizer),
+                None => ContextManager::new(window),
+            };
+            let direct_id = manager.create_context(None).await.unwrap();
+            let room = "token accounting";
+            let room_id = manager.get_or_create_context_by_room(room).await;
 
-    #[tokio::test]
-    async fn test_window_overflow_summarize() {
-        let window = ContextWindow::new(100).with_overflow_strategy(OverflowStrategy::Summarize);
-        let summarizer = Arc::new(MockSummarizer::new("Previous conversation summary"));
-        let manager = ContextManager::with_summarizer(window, summarizer);
-        let id = manager.create_context(None).await.unwrap();
+            for (step, expected) in [1, 2, third, fourth].into_iter().enumerate() {
+                let message = Message::user("seed".into());
+                for result in [
+                    manager.add_message(direct_id, message.clone()).await,
+                    manager.add_message_by_room(room, message).await,
+                ] {
+                    match (strategy, step) {
+                        (OverflowStrategy::Fail, 2..) => {
+                            assert!(matches!(result, Err(ContextError::WindowFull)));
+                        }
+                        (OverflowStrategy::Summarize, 2) if failing_summary => {
+                            assert!(matches!(result, Err(ContextError::SummarizationFailed(_))));
+                        }
+                        _ => result.unwrap(),
+                    }
+                }
+                for id in [direct_id, room_id] {
+                    assert_token_total(&manager, id, expected).await;
+                }
+            }
 
-        // Add enough messages to trigger overflow
-        for i in 0..20 {
-            let msg = Message::user(format!(
-                "Message number {} with enough content to fill window",
-                i
-            ));
-            manager.add_message(id, msg).await.unwrap();
+            manager.delete_context_by_room(room).await.unwrap();
+            assert_eq!(manager.get_or_create_context_by_room(room).await, room_id);
+            assert_token_total(&manager, room_id, 0).await;
+            manager
+                .add_message_by_room(room, Message::user("new".into()))
+                .await
+                .unwrap();
+            assert_token_total(&manager, room_id, 1).await;
         }
-
-        let context = manager.get_context(id).await.unwrap();
-
-        // Should have a summary message at the beginning
-        assert!(!context.messages.is_empty());
-        assert!(
-            context.messages[0].is_summary(),
-            "First message should be a summary"
-        );
-        assert!(context.messages[0].content.contains("Summary of"));
     }
 
     #[tokio::test]
-    async fn test_context_count() {
+    async fn direct_contexts_are_independent_and_missing_ids_never_insert() {
         let manager = ContextManager::new(ContextWindow::default());
+        let missing = Uuid::new_v4();
         assert_eq!(manager.context_count().await, 0);
+        for count in 1..=2 {
+            let id = manager.create_context(None).await.unwrap();
+            assert!(manager.get_context(id).await.unwrap().messages.is_empty());
+            manager
+                .add_message(id, Message::user("Hello".into()))
+                .await
+                .unwrap();
+            assert_token_total(&manager, id, 1).await;
+            assert!(matches!(
+                manager.get_context(missing).await,
+                Err(ContextError::NotFound(_))
+            ));
+            assert!(matches!(
+                manager
+                    .add_message(missing, Message::user("seed".into()))
+                    .await,
+                Err(ContextError::NotFound(_))
+            ));
+            assert!(matches!(
+                manager.delete_context(missing).await,
+                Err(ContextError::NotFound(_))
+            ));
+            assert_eq!(manager.context_count().await, count);
+        }
+    }
 
-        manager.create_context(None).await.unwrap();
-        assert_eq!(manager.context_count().await, 1);
-
-        manager.create_context(None).await.unwrap();
-        assert_eq!(manager.context_count().await, 2);
+    #[tokio::test]
+    async fn summary_replaces_only_the_selected_prefix() {
+        for batch in [1, 2, 4, 10] {
+            let window = ContextWindow::new(4)
+                .with_reserved_tokens(0)
+                .with_overflow_strategy(OverflowStrategy::Summarize);
+            let manager = ContextManager::with_summarizer_config(
+                window,
+                Arc::new(MockSummarizer::new("earlier")),
+                SummarizerConfig::default().with_batch_size(batch),
+            );
+            let id = manager.create_context(None).await.unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..5 {
+                let message = Message::user("seed".into());
+                ids.push(message.id);
+                manager.add_message(id, message).await.unwrap();
+            }
+            let replaced = batch.min(4);
+            let context = manager.get_context(id).await.unwrap();
+            let (summary, suffix) = context.messages.split_first().unwrap();
+            assert!(summary.is_summary());
+            assert_eq!(
+                summary.content,
+                format!("[Summary of {replaced} messages] earlier")
+            );
+            assert!(suffix
+                .iter()
+                .map(|message| message.id)
+                .eq(ids[replaced..].iter().copied()));
+            assert_token_total(&manager, id, replaced * 10 + suffix.len()).await;
+        }
     }
 
     #[tokio::test]
@@ -554,104 +664,88 @@ mod tests {
         use std::future::pending;
 
         #[derive(Debug)]
-        struct PendingSummarizer;
+        struct PendingSummarizer(usize);
 
         #[async_trait::async_trait]
         impl ContextSummarizer for PendingSummarizer {
             async fn summarize(&self, messages: &[Message]) -> ContextResult<Message> {
-                assert_eq!(messages.len(), 2);
+                assert_eq!(messages.len(), self.0.min(2));
                 pending().await
             }
         }
 
-        let window = ContextWindow::new(2)
-            .with_reserved_tokens(0)
-            .with_overflow_strategy(OverflowStrategy::Summarize);
-        let manager = ContextManager::with_summarizer(window, Arc::new(PendingSummarizer));
-        let id = manager.create_context(None).await.unwrap();
-        let first = Message::user("one".into());
-        let second = Message::user("two".into());
-        let expected = [first.id, second.id];
-        manager.add_message(id, first).await.unwrap();
-        manager.add_message(id, second).await.unwrap();
+        for batch in [1, 2, 10] {
+            let window = ContextWindow::new(2)
+                .with_reserved_tokens(0)
+                .with_overflow_strategy(OverflowStrategy::Summarize);
+            let manager = ContextManager::with_summarizer_config(
+                window,
+                Arc::new(PendingSummarizer(batch)),
+                SummarizerConfig::default().with_batch_size(batch),
+            );
+            let id = manager.get_or_create_context_by_room("room").await;
+            let mut expected = Vec::new();
+            for text in ["one", "two"] {
+                let message = Message::user(text.into());
+                expected.push(message.id);
+                manager.add_message(id, message).await.unwrap();
+            }
 
-        {
-            let mut append =
-                tokio_test::task::spawn(manager.add_message(id, Message::user("three".into())));
-            assert!(append.poll().is_pending());
+            for by_room in [false, true] {
+                {
+                    let mut append = tokio_test::task::spawn(async {
+                        let message = Message::user("three".into());
+                        if by_room {
+                            manager.add_message_by_room("room", message).await
+                        } else {
+                            manager.add_message(id, message).await
+                        }
+                    });
+                    assert!(append.poll().is_pending());
+                }
+                let context = manager.get_context(id).await.unwrap();
+                assert!(context
+                    .messages
+                    .iter()
+                    .map(|message| message.id)
+                    .eq(expected.iter().copied()));
+                assert_token_total(&manager, id, 2).await;
+            }
         }
-
-        let context = manager.get_context(id).await.unwrap();
-        assert!(context
-            .messages
-            .iter()
-            .map(|message| message.id)
-            .eq(expected));
-        assert_eq!(context.total_tokens(), 2);
     }
 
     // ============== Overflow Boundary Tests ==============
 
     #[tokio::test]
-    async fn test_window_exact_fit() {
-        let window = ContextWindow::new(100);
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // Add messages that exactly fit
-        let msg = Message::user("a".repeat(96)); // ~24 tokens
-        manager.add_message(id, msg).await.unwrap();
-
-        let context = manager.get_context(id).await.unwrap();
-        assert_eq!(context.messages.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_window_one_over() {
-        let window = ContextWindow::new(10).with_reserved_tokens(0); // Very small
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // Add a message that barely overflows
-        let msg = Message::user("This message is longer than ten tokens would allow".to_string());
-        manager.add_message(id, msg).await.unwrap();
-
-        let context = manager.get_context(id).await.unwrap();
-        // Should have truncated or fit somehow
-        assert!(!context.messages.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_window_zero_capacity() {
-        let window = ContextWindow::new(0);
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        let msg = Message::user("test".to_string());
-        let _result = manager.add_message(id, msg).await;
-
-        // Should either fail or handle gracefully
-        // Depending on implementation, might truncate or error
-        if let Ok(context) = manager.get_context(id).await {
-            assert!(context.messages.len() <= 1);
+    async fn truncation_preserves_the_exact_suffix_at_window_boundaries() {
+        for (max, reserved, count, weight) in [
+            (0, 0, 1, 1),
+            (50, 256, 100, 1),
+            (50, 256, 10, 8),
+            (100, 256, 1, 24),
+            (100, 76, 1, 24),
+            (10, 0, 1, 11),
+            (10, 0, 11, 1),
+            (10, 0, 100, 3),
+        ] {
+            let window = ContextWindow::new(max).with_reserved_tokens(reserved);
+            let keep = (window.available_tokens() / weight).max(2).min(count);
+            let manager = ContextManager::new(window);
+            let id = manager.create_context(None).await.unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..count {
+                let message = Message::user("seed".repeat(weight));
+                ids.push(message.id);
+                manager.add_message(id, message).await.unwrap();
+            }
+            let context = manager.get_context(id).await.unwrap();
+            assert!(context
+                .messages
+                .iter()
+                .map(|m| m.id)
+                .eq(ids[count - keep..].iter().copied()));
+            assert_token_total(&manager, id, keep * weight).await;
         }
-    }
-
-    #[tokio::test]
-    async fn test_window_many_small_messages() {
-        let window = ContextWindow::new(50);
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // Add many small messages
-        for i in 0..100 {
-            let msg = Message::user(format!("M{}", i)); // Very short
-            let _ = manager.add_message(id, msg).await;
-        }
-
-        let context = manager.get_context(id).await.unwrap();
-        // Should have truncated some
-        assert!(context.messages.len() < 100);
     }
 
     #[tokio::test]
@@ -683,49 +777,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_window_overflow_strategy_fail() {
-        let window = ContextWindow::new(10)
-            .with_reserved_tokens(0)
-            .with_overflow_strategy(OverflowStrategy::Fail);
-        let manager = ContextManager::new(window);
-        let id = manager.create_context(None).await.unwrap();
-
-        // First message should fit
-        let msg1 = Message::user("short".to_string());
-        let result1 = manager.add_message(id, msg1).await;
-        assert!(result1.is_ok());
-
-        // Large message should fail with Fail strategy
-        let msg2 = Message::user("This is a very long message that will overflow".to_string());
-        let result2 = manager.add_message(id, msg2).await;
-        assert!(result2.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_delete_nonexistent_context() {
-        let manager = ContextManager::new(ContextWindow::default());
-        let fake_id = Uuid::new_v4();
-
-        let result = manager.delete_context(fake_id).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_get_nonexistent_context() {
-        let manager = ContextManager::new(ContextWindow::default());
-        let fake_id = Uuid::new_v4();
-
-        let result = manager.get_context(fake_id).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_add_message_to_nonexistent_context() {
-        let manager = ContextManager::new(ContextWindow::default());
-        let fake_id = Uuid::new_v4();
-
-        let msg = Message::user("test".to_string());
-        let result = manager.add_message(fake_id, msg).await;
-        assert!(result.is_err());
+    async fn fail_strategy_preserves_exact_fit_and_rejects_larger_messages() {
+        for available in [0, 1, 10, 24] {
+            let window = ContextWindow::new(available)
+                .with_reserved_tokens(0)
+                .with_overflow_strategy(OverflowStrategy::Fail);
+            let manager = ContextManager::new(window);
+            let id = manager.create_context(None).await.unwrap();
+            manager
+                .add_message(id, Message::user("seed".repeat(available)))
+                .await
+                .unwrap();
+            for size in [1, 11] {
+                assert!(matches!(
+                    manager
+                        .add_message(id, Message::user("seed".repeat(size)))
+                        .await,
+                    Err(ContextError::WindowFull)
+                ));
+            }
+            assert_eq!(manager.get_context(id).await.unwrap().messages.len(), 1);
+            assert_token_total(&manager, id, available).await;
+        }
     }
 }

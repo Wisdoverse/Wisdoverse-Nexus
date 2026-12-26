@@ -175,6 +175,47 @@ bytes per request at the largest size. Paired client CPU ratios there were
 Individual pairs varied substantially. For 32 rows, the Web median elapsed time
 increased even though the median paired ratio exceeded one.
 
+## Filling a context window
+
+We timed appending one-token messages to an empty conversation. The default
+window has 3,840 available tokens. Larger rows use larger windows.
+The two APIs accept a context ID or a room name. Neither run calls a provider.
+
+| Messages | By ID, before → after (µs) | Paired ratio and range | By room, before → after (µs) | Paired ratio and range |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 3.89 → 3.81 | 0.99× (0.88–1.17) | 5.37 → 7.36 | 0.81× (0.67–3.36) |
+| 256 | 75.89 → 56.99 | 1.39× (0.84–2.25) | 89.12 → 86.67 | 1.02× (0.81–2.09) |
+| 3,840 | 7,816.77 → 1,360.28 | 6.95× (5.13–9.16) | 8,656.31 → 1,698.85 | 5.06× (3.59–5.57) |
+| 16,384 | 181,872.84 → 5,164.92 | 37.97× (33.38–40.19) | 214,402.48 → 7,436.51 | 29.40× (14.58–64.94) |
+| 32,768 | 975,275.58 → 16,934.18 | 59.69× (38.60–79.42) | 973,014.29 → 21,765.05 | 45.94× (17.95–66.48) |
+
+Each row compares `5ffd1ca` with the production code in manager blob `fa221a13`.
+Only the test module changed after measurement. The builds used their own
+lockfiles and different Tokio artifacts. We ran release libraries with default
+features on CPU 10 of a shared VM. The one-minute load ranged from 28 to 34.
+Both builds
+received prebuilt messages with a stale count of 999. Each check required
+the original IDs, order, roles, text and timestamps, one token per message
+and the exact total. All 280 runs passed. Each used a fresh process.
+We excluded the first pair for each combination.
+The table reports median time per fill and the median and range of six
+paired before/after ratios, alternating the first build. The median for 16
+messages by room name rose. The interval spans 1×, so the direction is
+inconclusive. The manager now derives the room ID on every call.
+
+The [raw samples](/benchmarks/context-append.csv) also compare the immediately
+preceding manager (`lifecycle`, blob `8152b79f`) with the same candidate.
+These builds used the same lockfile and room lookup. At 3,840 messages the
+paired medians were 6.36× by ID and 4.85× by room. At 32,768 they were
+85.77× and 55.83×. Thread CPU readings include the clock calls. The separate
+final append (`extra_ns`) checks eviction and stays outside the fill timing.
+
+To repeat the fill workload, copy the current test file into each checkout
+and build with `cargo test --locked --release -p nexis-context --test context_window_benchmark --no-run`.
+Run each executable with `--ignored --exact context_window_fill --nocapture`
+on the same CPU. Divide each elapsed time by its repeat count. The portable
+test reports wall time only. It fixes timestamps and IDs for validation.
+
 ## Context window eviction
 
 The default window has 3,840 tokens available after reserving 256. Each
@@ -203,25 +244,28 @@ single in-memory calls to this API on that VM.
 ### Equivalent eviction
 
 After scanning `k` messages, the token sum equals the weight of the first
-`k` old messages. The previous loop would have removed precisely that prefix.
+`k` old messages capped at `usize::MAX`. The previous loop would have removed precisely that prefix.
 Both methods read the same next weight, including zero for a missing token count.
 Both stop when the sum covers the overflow or at most one old message remains.
 One drain removes the counted prefix and preserves the order of the suffix.
 
-The test exhausts sequences of up to five messages with missing, zero, one, or
-three tokens. For targets of zero through 16 tokens, it compares the count and
-the retained suffix with repeated front removal.
+The test exhausts up to five weights drawn from missing, zero, one, three and
+`usize::MAX`. For targets of zero through 16 and `usize::MAX`, it compares
+the count, suffix and token total with repeated front removal.
 
 The truncation strategy accepts an oversized message and retains the newest
 old message when one exists.
 
 Without a summarizer, the summarize strategy truncates and appends the message.
-On summarizer failure, the manager restores the batch, truncates the history,
+On summarizer failure, the manager truncates the original history
 and returns `SummarizationFailed`. The context keeps the retained old suffix.
 
 With `n` old messages and `k` evictions, the previous loop shifted the suffix
 after each removal. The new method scans the prefix and shifts the suffix once.
-The public call still sums existing tokens and estimates the incoming message.
+The eviction measurements above predate the running total. Today each append
+estimates only the incoming text. Truncation subtracts the removed sum unless
+the old total saturated. In that case, and after replacing a prefix with
+a summary, the manager counts the retained messages again.
 
 ### Reproduce the context window comparison
 

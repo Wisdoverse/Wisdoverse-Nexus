@@ -162,11 +162,12 @@ model's assumptions. A verdict of `sat` identifies an expected counterexample.
 The results apply only to the encoded assumptions and properties.
 
 The context window model for #166 relates cumulative token release to the
-reference loop's saturating subtraction. It proves prefix equivalence when
-token weights are nonnegative and their running sums fit in Rust `usize`.
-Its counterexample has two 3-token messages in a 4-token window. The policy
-keeps the last old message. The model covers prefix selection. The Rust
-finite enumeration tests the implementation separately.
+reference loop's saturating subtraction. For nonnegative token weights the
+model proves prefix equivalence and the token total after removal and append.
+Two 3-token messages can exceed a 4-token window because truncation keeps
+the last old message. Subtracting a prefix worth `usize::MAX` from a saturated
+total would also hide a retained token. The manager recounts the suffix
+in this case. Rust tests check the implementation against repeated removal.
 
 A room context uses one deterministic ID for lookup, append and deletion.
 The manager derives this ID from the exact room name on every call.
