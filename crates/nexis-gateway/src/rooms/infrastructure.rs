@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hashlink::LinkedHashMap;
-use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::sync::RwLock;
 use tokio::time::Instant;
 
 use crate::crypto::DataEncryption;
@@ -20,12 +20,46 @@ use super::domain::{Room, StoredMessage};
 
 #[derive(Clone)]
 pub struct InMemoryRoomRepository {
-    rooms: Arc<RwLock<HashMap<String, Room>>>,
-    room_messages: Arc<RwLock<HashMap<String, RoomHistory>>>,
-    room_members: Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    retries: Arc<Mutex<RetryLedger>>,
-    write_gate: Arc<Semaphore>,
+    store: Arc<RwLock<Store>>,
     encryption: Option<DataEncryption>,
+}
+
+#[derive(Default)]
+struct Store {
+    rooms: HashMap<String, StoredRoom>,
+    retries: RetryLedger,
+}
+
+impl Store {
+    fn readable_room(
+        &self,
+        id: &str,
+        member: Option<&str>,
+    ) -> Result<&StoredRoom, RoomCommandError> {
+        let room = self.rooms.get(id).ok_or(RoomCommandError::RoomNotFound)?;
+        if member.is_some_and(|member| !room.can_access(member)) {
+            return Err(RoomCommandError::Forbidden);
+        }
+        Ok(room)
+    }
+}
+
+struct StoredRoom {
+    room: Room,
+    history: RoomHistory,
+    invitations: Option<HashSet<String>>,
+}
+
+impl StoredRoom {
+    fn is_invited(&self, member: &str) -> bool {
+        self.invitations
+            .as_ref()
+            .is_some_and(|invitations| invitations.contains(member))
+    }
+
+    fn can_access(&self, member: &str) -> bool {
+        self.room.creator_id.as_deref() == Some(member) || self.is_invited(member)
+    }
 }
 
 #[derive(Default)]
@@ -68,27 +102,9 @@ impl Default for InMemoryRoomRepository {
 impl InMemoryRoomRepository {
     fn with_encryption(encryption: Option<DataEncryption>) -> Self {
         Self {
-            rooms: Arc::new(RwLock::new(HashMap::new())),
-            room_messages: Arc::new(RwLock::new(HashMap::new())),
-            room_members: Arc::new(RwLock::new(HashMap::new())),
-            retries: Arc::new(Mutex::new(RetryLedger::default())),
-            write_gate: Arc::new(Semaphore::new(2_048)),
+            store: Arc::new(RwLock::new(Store::default())),
             encryption,
         }
-    }
-
-    async fn readable_room(
-        &self,
-        id: &str,
-        member: Option<&str>,
-    ) -> Result<Room, RoomCommandError> {
-        let room = self.get_room(id).await?;
-        if let Some(member) = member {
-            if room.creator_id.as_deref() != Some(member) && !self.is_member(id, member).await? {
-                return Err(RoomCommandError::Forbidden);
-            }
-        }
-        Ok(room)
     }
 
     fn decode_messages(&self, mut messages: Vec<StoredMessage>) -> Vec<StoredMessage> {
@@ -107,14 +123,6 @@ impl InMemoryRoomRepository {
     pub fn without_encryption() -> Self {
         Self::with_encryption(None)
     }
-
-    async fn acquire_write(&self) -> Result<tokio::sync::OwnedSemaphorePermit, RoomCommandError> {
-        self.write_gate
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| RoomCommandError::ServiceUnavailable)
-    }
 }
 
 impl Default for RoomApplication {
@@ -127,22 +135,30 @@ impl Default for RoomApplication {
 impl RoomRepository for InMemoryRoomRepository {
     async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError> {
         Ok(self
-            .room_members
+            .store
             .read()
             .await
+            .rooms
             .get(room_id)
-            .is_some_and(|members| members.contains(member_id)))
+            .is_some_and(|room| room.is_invited(member_id)))
     }
+
     async fn active_room_count(&self) -> usize {
-        self.rooms.read().await.len()
+        self.store.read().await.rooms.len()
     }
 
     async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError> {
-        let _permit = self.acquire_write().await?;
-        self.rooms
+        self.store
             .write()
             .await
-            .insert(room.id.clone(), room.clone());
+            .rooms
+            .entry(room.id.clone())
+            .and_modify(|stored| stored.room = room.clone())
+            .or_insert_with(|| StoredRoom {
+                room: room.clone(),
+                history: RoomHistory::default(),
+                invitations: None,
+            });
         Ok(room)
     }
 
@@ -153,13 +169,12 @@ impl RoomRepository for InMemoryRoomRepository {
         retry_key: Option<String>,
         require_membership: bool,
     ) -> Result<MessageWrite, RoomCommandError> {
-        let _permit = self.acquire_write().await?;
-        let mut retries = self.retries.lock().await;
+        let mut store = self.store.write().await;
+        let Store { rooms, retries } = &mut *store;
+        let room = rooms.get_mut(room_id);
         if require_membership {
-            let room = self.get_room(room_id).await?;
-            if room.creator_id.as_deref() != Some(message.sender.as_str())
-                && !self.is_member(room_id, &message.sender).await?
-            {
+            let stored = room.as_deref().ok_or(RoomCommandError::RoomNotFound)?;
+            if !stored.can_access(&message.sender) {
                 return Err(RoomCommandError::Forbidden);
             }
         }
@@ -181,12 +196,7 @@ impl RoomRepository for InMemoryRoomRepository {
             }
             validate_message_text(&message.text)?;
         }
-        if !self.rooms.read().await.contains_key(room_id) {
-            return Err(RoomCommandError::RoomNotFound);
-        }
-
-        let mut room_messages = self.room_messages.write().await;
-        let history = room_messages.entry(room_id.to_string()).or_default();
+        let history = &mut room.ok_or(RoomCommandError::RoomNotFound)?.history;
         if message
             .reply_to
             .as_ref()
@@ -215,11 +225,12 @@ impl RoomRepository for InMemoryRoomRepository {
     }
 
     async fn get_room(&self, id: &str) -> Result<Room, RoomCommandError> {
-        self.rooms
+        self.store
             .read()
             .await
+            .rooms
             .get(id)
-            .cloned()
+            .map(|stored| stored.room.clone())
             .ok_or(RoomCommandError::RoomNotFound)
     }
 
@@ -228,17 +239,11 @@ impl RoomRepository for InMemoryRoomRepository {
         id: &str,
         member_id: Option<&str>,
     ) -> Result<RoomDetails, RoomCommandError> {
-        let snapshot = self.retries.lock().await;
-        let room = self.readable_room(id, member_id).await?;
-        let raw_messages = self
-            .room_messages
-            .read()
-            .await
-            .get(id)
-            .map(|history| history.messages.clone())
-            .unwrap_or_default();
-        drop(snapshot);
-
+        let store = self.store.read().await;
+        let stored = store.readable_room(id, member_id)?;
+        let room = stored.room.clone();
+        let raw_messages = stored.history.messages.clone();
+        drop(store);
         Ok(RoomDetails {
             room,
             messages: self.decode_messages(raw_messages),
@@ -252,16 +257,10 @@ impl RoomRepository for InMemoryRoomRepository {
         ids: &[String],
         limit: usize,
     ) -> Result<Vec<StoredMessage>, RoomCommandError> {
-        let snapshot = self.retries.lock().await;
-        self.readable_room(room_id, Some(member_id)).await?;
-        let stored = self.room_messages.read().await;
-        let history = stored.get(room_id);
-        let ordered: &[StoredMessage] = history.map_or(&[], |history| history.messages.as_slice());
-        let messages = select_messages(ordered, ids, limit, |id| {
-            history.and_then(|history| history.get(id))
-        })?;
-        drop(stored);
-        drop(snapshot);
+        let store = self.store.read().await;
+        let history = &store.readable_room(room_id, Some(member_id))?.history;
+        let messages = select_messages(&history.messages, ids, limit, |id| history.get(id))?;
+        drop(store);
         Ok(self.decode_messages(messages))
     }
 
@@ -270,15 +269,14 @@ impl RoomRepository for InMemoryRoomRepository {
         room_id: String,
         member_id: String,
     ) -> Result<InviteMemberResult, RoomCommandError> {
-        if !self.rooms.read().await.contains_key(&room_id) {
-            return Err(RoomCommandError::RoomNotFound);
-        }
-
-        let _permit = self.acquire_write().await?;
-        let mut members = self.room_members.write().await;
-        members
-            .entry(room_id.clone())
-            .or_default()
+        let mut store = self.store.write().await;
+        let stored = store
+            .rooms
+            .get_mut(&room_id)
+            .ok_or(RoomCommandError::RoomNotFound)?;
+        stored
+            .invitations
+            .get_or_insert_default()
             .insert(member_id.clone());
 
         Ok(InviteMemberResult { room_id, member_id })
@@ -290,46 +288,34 @@ impl RoomRepository for InMemoryRoomRepository {
         limit: usize,
         offset: usize,
     ) -> Result<ListRoomsResult, RoomCommandError> {
-        let rooms = self.rooms.read().await;
-        let members = self.room_members.read().await;
-
-        let visible_rooms = rooms.values().filter(|room| {
-            member_id.is_none_or(|member_id| {
-                room.creator_id.as_deref() == Some(member_id)
-                    || members
-                        .get(&room.id)
-                        .is_some_and(|members| members.contains(member_id))
-            })
-        });
-        let total = visible_rooms.clone().count();
-        let items = visible_rooms
-            .skip(offset)
-            .take(limit)
-            .map(|room| RoomSummary {
-                id: room.id.clone(),
-                name: room.name.clone(),
-                topic: room.topic.clone(),
-                member_count: members.get(&room.id).map(HashSet::len),
-            })
-            .collect();
-
-        Ok(ListRoomsResult {
-            rooms: items,
-            total,
-        })
+        let store = self.store.read().await;
+        let visible_rooms = store
+            .rooms
+            .values()
+            .filter(|stored| member_id.is_none_or(|member_id| stored.can_access(member_id)));
+        let mut rooms = Vec::new();
+        let mut total = 0;
+        for stored in visible_rooms {
+            if total >= offset && rooms.len() < limit {
+                rooms.push(RoomSummary {
+                    id: stored.room.id.clone(),
+                    name: stored.room.name.clone(),
+                    topic: stored.room.topic.clone(),
+                    member_count: stored.invitations.as_ref().map(HashSet::len),
+                });
+            }
+            total += 1;
+        }
+        Ok(ListRoomsResult { rooms, total })
     }
 
     async fn delete_room(&self, id: &str) -> Result<(), RoomCommandError> {
-        let _permit = self.acquire_write().await?;
-        let mut retries = self.retries.lock().await;
-
-        if self.rooms.write().await.remove(id).is_none() {
+        let mut store = self.store.write().await;
+        if store.rooms.remove(id).is_none() {
             return Err(RoomCommandError::RoomNotFound);
         }
 
-        self.room_messages.write().await.remove(id);
-        self.room_members.write().await.remove(id);
-        retries.retain(|(_, room, _), _| room != id);
+        store.retries.retain(|(_, room, _), _| room != id);
 
         Ok(())
     }
@@ -338,35 +324,33 @@ impl RoomRepository for InMemoryRoomRepository {
         &self,
         member_id: &str,
     ) -> Result<MemberDataExport, RoomCommandError> {
-        let messages = {
-            let room_messages = self.room_messages.read().await;
-            room_messages
-                .iter()
-                .flat_map(|(room_id, history)| {
-                    history
-                        .messages
-                        .iter()
-                        .filter(|message| message.sender == member_id)
-                        .map(|message| MemberMessageRecord {
-                            room_id: room_id.clone(),
-                            message: message.clone(),
-                        })
-                })
-                .collect()
-        };
-
-        let rooms = {
-            let rooms = self.rooms.read().await;
-            rooms
-                .values()
-                .filter(|room| room.creator_id.as_deref() == Some(member_id))
-                .map(|room| MemberRoomRecord {
-                    id: room.id.clone(),
-                    name: room.name.clone(),
-                    topic: room.topic.clone(),
-                })
-                .collect()
-        };
+        let store = self.store.read().await;
+        let messages = store
+            .rooms
+            .iter()
+            .flat_map(|(room_id, stored)| {
+                stored
+                    .history
+                    .messages
+                    .iter()
+                    .filter(|message| message.sender == member_id)
+                    .map(|message| MemberMessageRecord {
+                        room_id: room_id.clone(),
+                        message: message.clone(),
+                    })
+            })
+            .collect();
+        let rooms = store
+            .rooms
+            .values()
+            .map(|stored| &stored.room)
+            .filter(|room| room.creator_id.as_deref() == Some(member_id))
+            .map(|room| MemberRoomRecord {
+                id: room.id.clone(),
+                name: room.name.clone(),
+                topic: room.topic.clone(),
+            })
+            .collect();
 
         Ok(MemberDataExport { messages, rooms })
     }
@@ -375,60 +359,40 @@ impl RoomRepository for InMemoryRoomRepository {
         &self,
         member_id: &str,
     ) -> Result<MemberDeletionResult, RoomCommandError> {
-        let _permit = self.acquire_write().await?;
-
-        let mut retries = self.retries.lock().await;
-        let mut message_count = 0i64;
-        {
-            let mut messages = self.room_messages.write().await;
-            for history in messages.values_mut() {
-                for message in &mut history.messages {
-                    if message.sender == member_id {
+        let mut store = self.store.write().await;
+        let Store { rooms, retries } = &mut *store;
+        let mut message_count = 0;
+        let room_ids = rooms
+            .extract_if(|_, stored| {
+                let owned = stored.room.creator_id.as_deref() == Some(member_id);
+                for message in stored
+                    .history
+                    .messages
+                    .iter_mut()
+                    .filter(|message| message.sender == member_id)
+                {
+                    message_count += 1;
+                    if !owned {
                         message.text = "[Content removed per GDPR request]".to_string();
                         message.sender = "[deleted]".to_string();
-                        message_count += 1;
                     }
                 }
-            }
-        }
+                if owned {
+                    return true;
+                }
+                if let Some(invitations) = &mut stored.invitations {
+                    invitations.remove(member_id);
+                }
+                false
+            })
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
 
-        {
-            let mut room_members = self.room_members.write().await;
-            for members in room_members.values_mut() {
-                members.remove(member_id);
-            }
-        }
-
-        let room_ids = {
-            let rooms = self.rooms.read().await;
-            rooms
-                .iter()
-                .filter(|(_, room)| room.creator_id.as_deref() == Some(member_id))
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>()
-        };
-        let rooms_created = room_ids.len() as i64;
-
-        {
-            let mut rooms = self.rooms.write().await;
-            for id in &room_ids {
-                rooms.remove(id);
-            }
-        }
-
-        {
-            let mut messages = self.room_messages.write().await;
-            let mut members = self.room_members.write().await;
-            for id in &room_ids {
-                messages.remove(id);
-                members.remove(id);
-            }
-        }
-
-        retries.retain(|(sender, room, _), _| sender != member_id && !room_ids.contains(room));
+        // A retry can only belong to a live room. Avoid scanning every removed ID per retry.
+        retries.retain(|(sender, room, _), _| sender != member_id && rooms.contains_key(room));
         Ok(MemberDeletionResult {
             messages: message_count,
-            rooms_created,
+            rooms_created: room_ids.len() as i64,
             agent_runs: AgentRunDeletion::Pending {
                 removed_rooms: room_ids,
             },
@@ -517,6 +481,16 @@ mod tests {
             .unwrap();
             assert_eq!(actual.total, visible.len());
             assert_eq!(actual.rooms.len(), visible.len());
+            for (limit, offset) in [(0, 0), (1, 1), (2, usize::MAX)] {
+                let page = match member {
+                    Some(member) => application.list_rooms_for(member, limit, offset).await,
+                    None => application.list_rooms(limit, offset).await,
+                }
+                .unwrap();
+                assert_eq!(page.total, actual.total);
+                let expected = actual.rooms.iter().skip(offset).take(limit);
+                assert!(page.rooms.iter().map(|r| &r.id).eq(expected.map(|r| &r.id)));
+            }
             assert_eq!(
                 actual
                     .rooms
@@ -617,6 +591,51 @@ mod tests {
             .await
             .unwrap();
         repository.invite_member(id, "reader".into()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_deletion_preserves_the_complete_room() {
+        let repository = InMemoryRoomRepository::without_encryption();
+        let id = "room-0";
+        create_room_for_history_test(&repository, id.into()).await;
+        let message = StoredMessage {
+            id: "m".into(),
+            sender: "sender-0".into(),
+            text: "Synthetic body".into(),
+            reply_to: None,
+        };
+        let append = || repository.append_message(id, message.clone(), Some("k".into()), true);
+        assert!(matches!(append().await, Ok(MessageWrite::Committed(_))));
+
+        let snapshot = repository.store.read().await;
+        assert!(futures::poll!(repository.delete_room(id)).is_pending());
+        assert!(futures::poll!(repository.delete_member_data("sender-0")).is_pending());
+        drop(snapshot);
+        assert!(matches!(append().await, Ok(MessageWrite::Replayed(_))));
+        assert_history_matches_scan(&repository, id, std::slice::from_ref(&message), 1).await;
+
+        use std::task::Poll;
+        assert!(matches!(
+            futures::poll!(repository.delete_room(id)),
+            Poll::Ready(Ok(()))
+        ));
+        let export = repository.export_member_data("sender-0").await.unwrap();
+        assert!(export.rooms.is_empty() && export.messages.is_empty());
+        assert!(!repository.is_member(id, "reader").await.unwrap());
+        assert!(repository.store.read().await.retries.is_empty());
+
+        create_room_for_history_test(&repository, id.into()).await;
+        assert!(matches!(append().await, Ok(MessageWrite::Committed(_))));
+        assert!(matches!(
+            futures::poll!(repository.delete_member_data("sender-0")),
+            Poll::Ready(Ok(MemberDeletionResult {
+                messages: 1,
+                rooms_created: 1,
+                ..
+            }))
+        ));
+        assert_eq!(repository.active_room_count().await, 0);
+        assert!(repository.store.read().await.retries.is_empty());
     }
 
     async fn assert_history_matches_scan(
@@ -802,7 +821,8 @@ mod tests {
                         for (room, history) in histories.iter().enumerate() {
                             assert_history_matches_scan(&repository, &format!("room-{room}"), history, limit).await;
                         }
-                        let ledger = repository.retries.lock().await;
+                        let store = repository.store.read().await;
+                        let ledger = &store.retries;
                         assert_eq!(ledger.len(), accepted.len(), "operation {step}");
                         let mut previous = start;
                         for (key, entry) in ledger.iter() {
@@ -900,7 +920,8 @@ mod tests {
         };
         let message = application.send_message(command.clone()).await.unwrap();
         {
-            let mut ledger = repository.retries.lock().await;
+            let mut store = repository.store.write().await;
+            let ledger = &mut store.retries;
             for index in 0..10_000 {
                 ledger.insert(
                     ("member".to_string(), room.id.clone(), index.to_string()),
@@ -936,6 +957,6 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(recommitted.id, message.id);
-        assert_eq!(repository.retries.lock().await.len(), 1);
+        assert_eq!(repository.store.read().await.retries.len(), 1);
     }
 }
