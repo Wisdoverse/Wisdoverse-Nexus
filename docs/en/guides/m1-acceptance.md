@@ -90,6 +90,11 @@ and prevent a new replay after confirmation. The argument assumes one
 Web store and stable entry identity. The gateway still handles retries
 after a lost response.
 
+The Web message input owns its draft. Enter during text composition leaves
+the draft in place. Enter after composition and the Send button both trim
+the text and clear a nonblank draft before dispatch. A refresh or a late
+acknowledgement leaves the next draft intact. Navigation resets the input.
+
 The shared tests in `packages/client-core/tests/history.ts` reorder success
 and failure across refresh, departure and return. The app tests also cover
 late acknowledgements, unread counts and queued sends.

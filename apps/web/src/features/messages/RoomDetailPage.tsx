@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMessagesStore } from './messagesStore'
 import { useRoomsStore } from '../../entities/room'
@@ -10,7 +10,7 @@ export function RoomDetailPage() {
   const { currentRoom, detailFailed, setCurrentRoom } = useRoomsStore()
   const { messages, error, sendMessage, enterRoom, disconnect, connectionState, unreadCount, markAllRead } =
     useMessagesStore()
-  const [messageText, setMessageText] = useState('')
+  const messageInputRef = useRef<HTMLInputElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -30,10 +30,13 @@ export function RoomDetailPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  const handleSend = async () => {
-    if (!messageText.trim() || !roomId) return
-    setMessageText('')
-    await sendMessage(roomId, messageText.trim())
+  const handleSend = () => {
+    const input = messageInputRef.current
+    if (!input || !roomId) return
+    const text = input.value.trim()
+    if (!text) return
+    input.value = ''
+    void sendMessage(roomId, text)
   }
 
   if (!currentRoom || currentRoom.id !== roomId) {
@@ -79,9 +82,10 @@ export function RoomDetailPage() {
       <div className={styles.input}>
         <input
           type="text"
-          value={messageText}
-          onChange={(e) => setMessageText(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+          ref={messageInputRef}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleSend()
+          }}
           placeholder="Type a message..."
         />
         <button onClick={handleSend} disabled={connectionState === 'reconnecting' || connectionState === 'connecting'}>

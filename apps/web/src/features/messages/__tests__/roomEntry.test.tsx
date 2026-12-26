@@ -9,7 +9,7 @@ import { httpClient } from '../../../shared/api/httpClient'
 import { wsClient } from '../../../shared/ws/wsClient'
 
 vi.mock('../../../shared/api/httpClient', () => ({
-  httpClient: { get: vi.fn() },
+  httpClient: { get: vi.fn(), post: vi.fn() },
 }))
 
 vi.mock('../../../shared/ws/wsClient', () => ({
@@ -50,6 +50,7 @@ describe('room entry', () => {
     Element.prototype.scrollIntoView = vi.fn()
     vi.mocked(httpClient.get).mockReset()
     useRoomsStore.setState({ loading: false, error: null })
+    vi.mocked(httpClient.post).mockReset()
     container = document.createElement('div')
     root = createRoot(container)
   })
@@ -67,6 +68,83 @@ describe('room entry', () => {
       </MemoryRouter>,
     ))
   }
+
+  async function mountActiveRoom() {
+    vi.mocked(httpClient.get).mockImplementation((path) => {
+      const response = deferResponse()
+      response.resolve(path.endsWith('/messages') ? [] : { id: path.split('/').at(-1), name: 'Room', messages: [] })
+      return response.promise
+    })
+    await mount()
+    await act(async () => vi.mocked(wsClient.setHandlers).mock.calls[0][0].onStateChange?.('connected'))
+    return container.querySelector<HTMLInputElement>('input')!
+  }
+
+  function typeDraft(input: HTMLInputElement, text: string) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  function pressEnter(input: HTMLInputElement, options: KeyboardEventInit = {}) {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }))
+  }
+
+  it('sends trimmed drafts by click and Enter and keeps a new draft through confirmation', async () => {
+    const input = await mountActiveRoom()
+    const first = deferResponse()
+    const second = deferResponse()
+    vi.mocked(httpClient.post).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const send = container.querySelector<HTMLButtonElement>('button')!
+
+    await act(async () => typeDraft(input, '   '))
+    await act(async () => send.click())
+    expect(httpClient.post).not.toHaveBeenCalled()
+    expect(input.value).toBe('   ')
+
+    await act(async () => typeDraft(input, '  First message  '))
+    await act(async () => {
+      send.click()
+      pressEnter(input)
+    })
+    expect(httpClient.post).toHaveBeenCalledExactlyOnceWith('/messages', {
+      roomId: 'a', text: 'First message', clientMessageId: expect.any(String),
+    })
+    expect(input.value).toBe('')
+
+    await act(async () => typeDraft(input, '  Second message  '))
+    await act(async () => first.resolve({ ...saved, text: 'First message' }))
+    expect(input.value).toBe('  Second message  ')
+
+    await act(async () => pressEnter(input, { isComposing: true }))
+    expect(httpClient.post).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('  Second message  ')
+
+    await act(async () => pressEnter(input))
+    expect(httpClient.post).toHaveBeenNthCalledWith(2, '/messages', {
+      roomId: 'a', text: 'Second message', clientMessageId: expect.any(String),
+    })
+    expect(input.value).toBe('')
+    await act(async () => second.resolve({ ...missed, text: 'Second message' }))
+  })
+
+  it('keeps the active draft through history refresh and resets it on room navigation', async () => {
+    const input = await mountActiveRoom()
+    const handlers = vi.mocked(wsClient.setHandlers).mock.calls[0][0]
+    await act(async () => typeDraft(input, 'Unsent draft'))
+    await act(async () => handlers.onStateChange?.('reconnecting'))
+    const refresh = deferResponse()
+    vi.mocked(httpClient.get).mockReturnValueOnce(refresh.promise)
+    await act(async () => handlers.onStateChange?.('connected'))
+    await act(async () => refresh.resolve([missed]))
+    expect(container.textContent).toContain('Missed message')
+    expect(container.querySelector('input')?.value).toBe('Unsent draft')
+
+    await act(async () => { void navigate('/rooms/b') })
+    expect(container.querySelector('input')?.value).toBe('')
+    await act(async () => { void navigate('/rooms/a') })
+    expect(container.querySelector('input')?.value).toBe('')
+    expect(httpClient.post).not.toHaveBeenCalled()
+  })
 
   it.each(['offline snapshot', 'admission pending', 'admission complete'])('shows metadata and reconciled messages with %s', async (first) => {
     const details = deferResponse()

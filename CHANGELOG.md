@@ -146,6 +146,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Web keeps the draft in the message input. Typing skips the saved message
+  list, and Enter can confirm text in an input method without sending it.
+
 - Web skips messages that another reconnect has already confirmed.
   Failed sends keep their original retry key.
 
