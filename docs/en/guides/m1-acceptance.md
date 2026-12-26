@@ -77,6 +77,19 @@ Only the latest request in the current visit can update messages or report
 a history failure. Each send and queued retry also checks its original visit
 before updating the store. A previous retry loop stops before the next write.
 
+Two reconnects can process the same Web queue while a send is pending.
+Suppose one loop waits for A and another confirms B. The first loop used
+to send B again when A finished.
+
+Each loop now checks and marks the same queue entry before its first
+await. Only the loop that marked it can start a request. Failure removes
+the mark and permits another attempt with the original retry key. Success
+removes the entry from the queue and keeps the mark while any loop holds
+the entry. These steps preserve at most one outstanding replay per entry
+and prevent a new replay after confirmation. The argument assumes one
+Web store and stable entry identity. The gateway still handles retries
+after a lost response.
+
 The shared tests in `packages/client-core/tests/history.ts` reorder success
 and failure across refresh, departure and return. The app tests also cover
 late acknowledgements, unread counts and queued sends.

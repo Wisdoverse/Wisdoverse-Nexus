@@ -67,7 +67,7 @@ function createLocalMessage(roomId: string, sender: string, text: string): Realt
 }
 
 function createVisit() {
-  return { historyRequest: 0, recoveredHistory: false, flushingKeys: new Set<string>() }
+  return { historyRequest: 0, recoveredHistory: false, attemptedEntries: new WeakSet<QueuedMessage>() }
 }
 
 let roomVisit = createVisit()
@@ -167,13 +167,14 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
 
   flushOfflineQueue: async () => {
     const visit = roomVisit
-    const { flushingKeys } = visit
+    const { attemptedEntries } = visit
     const queueSnapshot = get().offlineQueue
 
     for (const queued of queueSnapshot) {
       if (visit !== roomVisit) return
-      if (flushingKeys.has(queued.clientId)) continue
-      flushingKeys.add(queued.clientId)
+      // Successful entries stay marked while older snapshots hold them.
+      if (attemptedEntries.has(queued)) continue
+      attemptedEntries.add(queued)
       try {
         const response = await httpClient.post<Message>('/messages', {
           roomId: queued.roomId,
@@ -194,8 +195,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
           ),
           error: 'Failed to resend queued messages',
         }))
-      } finally {
-        flushingKeys.delete(queued.clientId)
+        attemptedEntries.delete(queued)
       }
     }
   },

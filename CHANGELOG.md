@@ -146,6 +146,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Web skips messages that another reconnect has already confirmed.
+  Failed sends keep their original retry key.
+
 - Web and mobile ignore late history and send results after you leave a room.
   Web stops sending the previous room's queue when you switch rooms.
 
