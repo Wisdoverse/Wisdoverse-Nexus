@@ -44,6 +44,29 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### HTTP 房间命令
+
+用 `NEXIS_SERVER` 指定目标网关，通过进程环境变量 `NEXIS_CLI_TOKEN` 提供外部签发的成员令牌。
+评估时使用短期令牌，避免将令牌写入命令历史。`--server` 优先于环境变量指定的地址。
+配置令牌后，除 `localhost`、`127.0.0.1` 和 `[::1]` 外均须使用 HTTPS。带令牌的请求不会跟随重定向。
+
+```bash
+nexis-cli create-room planning
+nexis-cli send-message "$ROOM_ID" "$MEMBER_ID" "Review the agenda"
+```
+
+使用创建命令返回的房间 ID 和会话中的成员 ID。发送者必须匹配 `GET /v1/auth/session` 的返回值。
+未配置令牌时，HTTP 命令仍按匿名方式调用，网关会拒绝受保护的请求。
+
+在交互模式中先用 `login <member_id>` 登录，再创建或加入房间。房间切换失败或参数不完整时会清空发送目标。
+使用令牌登录、切换成员或执行 `logout` 都会清除原会话和已知房间列表。
+未配置令牌的旧版服务首次登录会保留已选房间。再次登录仍可读取进程令牌。
+要停止使用该令牌，请退出程序并清除环境变量。配置令牌后，`@ai` 仅在本地展示预览。
+审核内容后可用 `send` 以自己的身份分享。
+
+搜索接口只接受 UUID 房间筛选条件。网关的 `room_` 标识符尚无对应的搜索 UUID 映射。
+CLI 会在发出查询前拒绝不支持的条件，包括在这类房间中进行的交互式搜索。
+
 #### 命令行交互补全
 
 运行 `cargo run -p nexis-cli` 进入交互模式。

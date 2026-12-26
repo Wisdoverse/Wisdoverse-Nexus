@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import secrets
 import subprocess
+import tempfile
 import time
 
 import httpx
@@ -187,6 +188,54 @@ async def protocol_checks(base: str, ws_url: str, tokens: dict[str, str], secret
         passed("invalid text/reply/retry inputs and missing rooms fail explicitly")
 
 
+async def run_cli(base: str, owner: str, *args: str, commands=(), success=True) -> bytes:
+    with tempfile.TemporaryDirectory() as home:
+        client = await asyncio.create_subprocess_exec(
+            ROOT / "target/debug/nexis-cli", *args,
+            env={"HOME": home, "NEXIS_SERVER": base, "NEXIS_CLI_TOKEN": owner, "NO_COLOR": "1"},
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(client.communicate(("\n".join(commands) + "\n").encode()), 20)
+        finally:
+            if client.returncode is None:
+                client.kill()
+                await client.wait()
+        assert (client.returncode == 0) == success and owner.encode() not in output
+        history = Path(home) / ".nexis-cli-history"
+        assert not history.exists() or owner.encode() not in history.read_bytes()
+        return output
+
+
+async def cli_http_checks(base: str, owner: str, peer: str) -> None:
+    async with httpx.AsyncClient(base_url=base, headers={"Authorization": f"Bearer {owner}"}, trust_env=False) as http:
+        await run_cli(base, owner, "create-room", "cli-http")
+        rooms = (await http.get("/v1/rooms")).json()["rooms"]
+        room, = [r["id"] for r in rooms if r["name"] == "cli-http"]
+        await run_cli(base, owner, "send-message", room, "m1-owner", "first")
+        mismatch = await run_cli(base, owner, "send-message", room, "m1-peer", "wrong identity", success=False)
+        assert b"does not match" in mismatch
+        history_path = f"/v1/rooms/{room}/messages"
+        first, = (await http.get(history_path)).json()
+        commands = [
+            "login m1-owner", f"join-room {room}", f"invite-member {room} m1-peer",
+            "send second", f"reply {first['id']} third", "join-room missing", "send after rejection",
+            f"join-room {room}", "join-room", "send after incomplete join",
+            f"join-room {room}", "login m1-peer", "send after failed login", "create-room after-failure",
+            "login m1-owner", f"join-room {room}", "logout", "create-room logged-out", "exit",
+        ]
+        output = await run_cli(base, owner, commands=commands)
+        assert b"invited" in output and b"does not match" in output and output.count(b"http status 401") == 2
+        assert (await http.get(history_path, headers={"Authorization": f"Bearer {peer}"})).status_code == 200
+        saved = (await http.get(history_path)).json()
+        assert [(m["sender"], m["text"]) for m in saved] == [
+            ("m1-owner", "first"), ("m1-owner", "second"), ("m1-owner", "third")
+        ]
+        assert saved[-1]["reply_to"] == first["id"]
+        assert (await http.get("/v1/rooms")).json()["total"] == len(rooms)
+    passed("HTTP CLI authenticates the member, invites, replies and clears failed or logged-out destinations")
+
+
 async def cli_room_checks(base: str, ws_url: str, owner: str) -> None:
     async with httpx.AsyncClient(base_url=base, headers={"Authorization": f"Bearer {owner}"}, trust_env=False) as http:
         rooms = []
@@ -200,17 +249,8 @@ async def cli_room_checks(base: str, ws_url: str, owner: str) -> None:
             f"/join {second}", f"/leave {second}", "after leave", f"/join {first}", "third",
             "/join", "after incomplete join", "/quit",
         ]
-        client = await asyncio.create_subprocess_exec(
-            ROOT / "target/debug/nexis-cli", "ws", "--url", ws_url, "--token", owner, "--room", first,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        )
-        try:
-            output, _ = await asyncio.wait_for(client.communicate(("\n".join(commands) + "\n").encode()), 20)
-        finally:
-            if client.returncode is None:
-                client.kill()
-                await client.wait()
-        assert client.returncode == 0 and owner.encode() not in output
+        output = await run_cli(base, owner, "ws", "--url", ws_url, "--token", owner, "--room", first,
+                               commands=commands)
         for room, expected in [(first, ["first", "third"]), (second, ["second"])]:
             history = await http.get(f"/v1/rooms/{room}/messages")
             assert history.status_code == 200
@@ -291,6 +331,7 @@ async def main() -> None:
                         await asyncio.sleep(.05)
             await protocol_checks(base, ws_url, tokens, secret)
             await cli_room_checks(base, ws_url, tokens["owner"])
+            await cli_http_checks(base, tokens["owner"], tokens["peer"])
             await python_sdk_checks(base, ws_url, tokens)
             for name, command in [("typescript-sdk", ["node", "sdk/typescript/tests/live_gateway.cjs"]),
                                   ("web-client", ["pnpm", "--filter", "@wisdoverse/nexus-web", "exec", "vitest", "run", "--config", "vitest.smoke.config.ts"]),

@@ -37,8 +37,7 @@ enum ReplCommand {
     Logout,
     CreateRoom(String),
     JoinRoom(String),
-    Send(String),
-    Reply(String, String),
+    Send(String, Option<String>),
     InviteMember(String, String),
     ListRooms,
     ListMembers,
@@ -101,19 +100,16 @@ fn parse_command(line: &str) -> ReplCommand {
 
     match command {
         "@ai" if line.starts_with("@ai ") => ReplCommand::Ai(tail.to_string()),
-        "login" if !tail.is_empty() => ReplCommand::Login(tail.to_string()),
-        "login" => ReplCommand::Unknown("usage: login <member_id>".to_string()),
-        "create-room" if !tail.is_empty() => ReplCommand::CreateRoom(tail.to_string()),
-        "create-room" => ReplCommand::Unknown("usage: create-room <name>".to_string()),
-        "join-room" if !tail.is_empty() => ReplCommand::JoinRoom(tail.to_string()),
-        "join-room" => ReplCommand::Unknown("usage: join-room <room_id>".to_string()),
-        "send" if !tail.is_empty() => ReplCommand::Send(tail.to_string()),
+        "login" => ReplCommand::Login(tail.to_string()),
+        "create-room" => ReplCommand::CreateRoom(tail.to_string()),
+        "join-room" => ReplCommand::JoinRoom(tail.to_string()),
+        "send" if !tail.is_empty() => ReplCommand::Send(tail.to_string(), None),
         "send" => ReplCommand::Unknown("usage: send <message>".to_string()),
         "search" if !tail.is_empty() => ReplCommand::Search(tail.to_string()),
         "search" => ReplCommand::Unknown("usage: search <query>".to_string()),
         "reply" | "invite-member" => match (command, tail.split_once(char::is_whitespace)) {
             ("reply", Some((message_id, message))) => {
-                ReplCommand::Reply(message_id.to_string(), message.trim().to_string())
+                ReplCommand::Send(message.trim().to_string(), Some(message_id.to_string()))
             }
             (_, Some((room_id, member_id))) => {
                 ReplCommand::InviteMember(room_id.to_string(), member_id.trim().to_string())
@@ -158,12 +154,16 @@ struct ReplState {
 }
 
 impl ReplState {
-    fn new(server: String) -> Self {
+    fn server() -> String {
+        std::env::var("NEXIS_SERVER").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string())
+    }
+
+    fn new() -> Self {
         Self {
             member_id: None,
             current_room: None,
             known_rooms: BTreeMap::new(),
-            client: CliClient::new(server),
+            client: CliClient::new(Self::server()),
         }
     }
 }
@@ -195,9 +195,7 @@ async fn main() {
     let history = history_file();
     let _ = editor.load_history(&history);
 
-    let server =
-        std::env::var("NEXIS_SERVER").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
-    let mut state = ReplState::new(server);
+    let mut state = ReplState::new();
     println!(
         "{}",
         "Wisdoverse Nexus CLI interactive mode. Type `help`.".bright_green()
@@ -239,14 +237,25 @@ async fn main() {
 async fn run_repl_command(state: &mut ReplState, command: ReplCommand) -> Result<bool, CliError> {
     match command {
         ReplCommand::Login(member_id) => {
+            if member_id.is_empty()
+                || state.member_id.is_some()
+                || std::env::var_os("NEXIS_CLI_TOKEN").is_some()
+            {
+                *state = ReplState::new();
+            }
+            if member_id.is_empty() {
+                return Err(CliError::InvalidArgument("usage: login <member_id>".into()));
+            }
+            state.client = CliClient::from_env(ReplState::server(), Some(&member_id)).await?;
             state.member_id = Some(member_id.clone());
             println!("{} {}", "logged in as".green(), member_id.cyan());
         }
         ReplCommand::Logout => {
-            state.member_id = None;
+            *state = ReplState::new();
             println!("{}", "logged out".green());
         }
         ReplCommand::CreateRoom(name) => {
+            state.current_room = None;
             let created = state.client.create_room(name, None).await?;
             state
                 .known_rooms
@@ -260,46 +269,33 @@ async fn run_repl_command(state: &mut ReplState, command: ReplCommand) -> Result
             );
         }
         ReplCommand::JoinRoom(room_id) => {
+            state.current_room = None;
             let room = state.client.get_room(&room_id).await?;
             state.known_rooms.insert(room.id.clone(), room.name.clone());
             state.current_room = Some(room.id.clone());
             println!("{} {}", "joined room".green(), room.id.cyan());
         }
-        ReplCommand::Send(message) => {
-            let member_id = state.member_id.as_deref().ok_or_else(|| {
-                CliError::InvalidArgument("login required before `send`".to_string())
+        ReplCommand::Send(message, reply_to) => {
+            let command = if reply_to.is_some() { "reply" } else { "send" };
+            let member_id = state.member_id.as_ref().ok_or_else(|| {
+                CliError::InvalidArgument(format!("login required before `{command}`"))
             })?;
-            let room_id = state.current_room.as_deref().ok_or_else(|| {
-                CliError::InvalidArgument("join-room required before `send`".to_string())
-            })?;
-            let sent = state
-                .client
-                .send_message(room_id.to_string(), member_id.to_string(), message)
-                .await?;
-            println!("{} {}", "message sent:".green(), sent.id.cyan());
-        }
-        ReplCommand::Reply(message_id, message) => {
-            let member_id = state.member_id.as_deref().ok_or_else(|| {
-                CliError::InvalidArgument("login required before `reply`".to_string())
-            })?;
-            let room_id = state.current_room.as_deref().ok_or_else(|| {
-                CliError::InvalidArgument("join-room required before `reply`".to_string())
+            let room_id = state.current_room.as_ref().ok_or_else(|| {
+                CliError::InvalidArgument(format!("join-room required before `{command}`"))
             })?;
             let sent = state
                 .client
-                .reply_message(
-                    room_id.to_string(),
-                    member_id.to_string(),
-                    message_id.clone(),
+                .send_message_with_reply(
+                    room_id.clone(),
+                    member_id.clone(),
                     message,
+                    reply_to.clone(),
                 )
                 .await?;
-            println!(
-                "{} {} (reply to {})",
-                "message sent:".green(),
-                sent.id.cyan(),
-                message_id
-            );
+            let suffix = reply_to
+                .map(|id| format!(" (reply to {id})"))
+                .unwrap_or_default();
+            println!("{} {}{suffix}", "message sent:".green(), sent.id.cyan());
         }
         ReplCommand::InviteMember(room_id, member_id) => {
             let _ = state.member_id.as_deref().ok_or_else(|| {
@@ -335,10 +331,7 @@ async fn run_repl_command(state: &mut ReplState, command: ReplCommand) -> Result
             print_members(&room, state.member_id.as_deref());
         }
         ReplCommand::Search(query) => {
-            let room_id = state
-                .current_room
-                .as_ref()
-                .and_then(|r| r.parse::<uuid::Uuid>().ok());
+            let room_id = nexis_cli::parse_room_filter(state.current_room.as_deref())?;
             let response = state.client.search(&query, 10, room_id, None).await?;
             println!(
                 "{}",
@@ -369,6 +362,11 @@ async fn run_repl_command(state: &mut ReplState, command: ReplCommand) -> Result
                 CliError::InvalidArgument("join-room required before `@ai`".to_string())
             })?;
             let reply = stream_ai_response(&prompt).await?;
+            if std::env::var_os("NEXIS_CLI_TOKEN").is_some() {
+                // A gateway token would publish the model's answer as the human member.
+                println!("Local preview only. Use `send` to share a reviewed response.");
+                return Ok(false);
+            }
             let ai_sender = std::env::var("NEXIS_AI_MEMBER")
                 .unwrap_or_else(|_| "nexis:ai:assistant".to_string());
             let _ = state
@@ -463,12 +461,14 @@ mod tests {
     use rustyline::history::DefaultHistory;
     use rustyline::Context;
 
-    use super::{help_text, parse_command, ReplCommand, ReplHelper};
+    use super::{
+        help_text, parse_command, run_repl_command, CliError, ReplCommand, ReplHelper, ReplState,
+    };
 
     #[test]
     fn parse_send_uses_message_tail() {
         let command = parse_command("send hello world");
-        assert_eq!(command, ReplCommand::Send("hello world".to_string()));
+        assert_eq!(command, ReplCommand::Send("hello world".to_string(), None));
     }
 
     #[test]
@@ -503,13 +503,26 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parse_login_requires_member_id() {
-        let command = parse_command("login");
-        assert_eq!(
-            command,
-            ReplCommand::Unknown("usage: login <member_id>".to_string())
-        );
+    #[tokio::test]
+    async fn incomplete_transitions_clear_the_previous_destination() {
+        for input in ["login", "create-room", "join-room", "logout"] {
+            let mut state = ReplState::new();
+            state.member_id = Some("old".into());
+            state.current_room = Some("previous".into());
+            state.known_rooms.insert("previous".into(), "room".into());
+            let result = run_repl_command(&mut state, parse_command(input)).await;
+            if input == "login" {
+                assert!(
+                    matches!(result, Err(CliError::InvalidArgument(ref msg)) if msg == "usage: login <member_id>")
+                );
+            }
+            assert_eq!(result.is_err(), input != "logout");
+            assert!(state.current_room.is_none());
+            if matches!(input, "login" | "logout") {
+                assert!(state.member_id.is_none());
+                assert!(state.known_rooms.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -524,7 +537,7 @@ mod tests {
             let value = String::from("example value");
             assert_eq!(
                 parse_command(&format!("reply {args}")),
-                ReplCommand::Reply(id.clone(), value.clone())
+                ReplCommand::Send(value.clone(), Some(id.clone()))
             );
             assert_eq!(
                 parse_command(&format!("invite-member {args}")),
