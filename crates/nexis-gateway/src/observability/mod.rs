@@ -50,7 +50,7 @@ pub use tracing::{init_tracing, shutdown_tracing, TracingConfig};
 ///
 /// # Errors
 ///
-/// Returns an error if the logging subscriber fails to initialize.
+/// Returns an error if configuration is invalid or the subscriber cannot start.
 ///
 /// # Example
 ///
@@ -60,12 +60,11 @@ pub use tracing::{init_tracing, shutdown_tracing, TracingConfig};
 /// init().expect("Failed to initialize observability");
 /// ```
 pub fn init() -> Result<(), Box<dyn std::error::Error>> {
-    init_logging()?;
-
     #[cfg(feature = "otel")]
-    {
-        init_tracing()?;
-    }
+    tracing::init_combined()?;
+
+    #[cfg(not(feature = "otel"))]
+    init_logging()?;
 
     Ok(())
 }
@@ -73,7 +72,7 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
 /// Shutdown observability components gracefully.
 ///
 /// Call this during application shutdown to ensure all pending
-/// spans and traces are flushed.
+/// spans and traces are flushed. Use a blocking thread while the Tokio runtime is active.
 pub fn shutdown() {
     #[cfg(feature = "otel")]
     shutdown_tracing();

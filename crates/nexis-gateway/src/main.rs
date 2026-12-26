@@ -188,9 +188,14 @@ async fn security_headers_middleware(request: Request<axum::body::Body>, next: N
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Initialize tracing + export config
-    observability::init_logging()?;
+    observability::init().map_err(|error| anyhow::anyhow!("{error}"))?;
+    let result = run().await;
+    #[cfg(feature = "otel")]
+    tokio::task::spawn_blocking(observability::shutdown).await?;
+    result
+}
 
+async fn run() -> anyhow::Result<()> {
     // Fail before reporting readiness or accepting requests with an unusable key.
     nexis_gateway::auth::JwtConfig::try_cached()?;
 

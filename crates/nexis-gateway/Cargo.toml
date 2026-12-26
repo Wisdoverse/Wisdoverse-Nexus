@@ -16,7 +16,7 @@ path = "src/main.rs"
 default = []
 persistence-sqlx = ["dep:sqlx"]
 multi-tenant = []
-otel = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+otel = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk", "dep:tracing-log", "dep:tracing-opentelemetry"]
 
 [dependencies]
 # Web
@@ -45,7 +45,9 @@ tracing-subscriber = { workspace = true }
 
 # OpenTelemetry (optional)
 opentelemetry = { version = "0.31", features = ["trace"], optional = true }
-opentelemetry-otlp = { version = "0.31", features = ["trace"], optional = true }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["grpc-tonic", "tls-roots", "trace"], optional = true }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"], optional = true }
+tracing-log = { version = "0.2", optional = true }
 tracing-opentelemetry = { version = "0.32", optional = true }
 
 # Error
@@ -81,9 +83,14 @@ nexis-context = { path = "../nexis-context" }
 nexis-vector = { workspace = true }
 
 [dev-dependencies]
+log = "0.4"
+opentelemetry-proto = { version = "0.31", default-features = false, features = ["gen-tonic", "trace"] }
+tempfile = "3"
+tonic = { version = "0.14", default-features = false, features = ["server", "router"] }
 proptest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 criterion = { workspace = true }
+tokio-stream = { workspace = true, features = ["net"] }
 reqwest = { workspace = true }
 
 [[bench]]

@@ -1,26 +1,31 @@
-# Distributed Tracing with OpenTelemetry
+# Distributed tracing with OpenTelemetry
 
-Wisdoverse Nexus Gateway supports distributed tracing via OpenTelemetry Protocol (OTLP).
+Wisdoverse Nexus Gateway supports the OpenTelemetry Protocol (OTLP) over gRPC.
+The default build uses structured logging. Enable the `otel` Cargo feature to export traces.
 
-## Configuration
+## Enable OTLP export
 
-### Environment Variables
+Start an OTLP/gRPC receiver on port 4317. Use HTTPS for a remote receiver.
+The gateway checks the certificate against the system trust store and verifies the receiver hostname.
+Run the gateway with the feature and receiver endpoint:
+
+```bash
+NEXIS_OTEL_EXPORTER=otlp \
+NEXIS_OTEL_EXPORT_ENDPOINT=http://localhost:4317 \
+cargo run --locked -p nexis-gateway --features otel
+```
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `NEXIS_OTEL_EXPORTER` | Trace exporter type: `stdout`, `none`, `otlp` | `stdout` |
-| `NEXIS_OTEL_EXPORT_ENDPOINT` | OTLP collector endpoint (required for `otlp`) | - |
-| `RUST_LOG` | Log level filter | `nexis_gateway=info,tower_http=info` |
-| `NEXIS_LOG_FORMAT` | Log format: `json` or `text` | `json` |
-| `NEXIS_LOG_SPANS` | Include span lists in logs | `true` |
+| `NEXIS_OTEL_EXPORTER` | Select `otlp`, `stdout`, or `none`. An unknown value uses `stdout`. All settings keep structured logging. | `stdout` |
+| `NEXIS_OTEL_EXPORT_ENDPOINT` | Set an absolute `http://` or `https://` endpoint for the OTLP/gRPC receiver. The `otlp` setting requires this variable. | — |
+| `OTEL_SERVICE_NAME` | Set the service name on exported traces. | `nexis-gateway` |
+| `NEXIS_LOG_LEVEL` | Set the log and trace filter. The gateway uses `RUST_LOG` when this variable is unset. | `nexis_gateway=info,tower_http=info` |
+| `NEXIS_LOG_FORMAT` | Select `json` or `text`. | `json` |
+| `NEXIS_LOG_SPANS` | Include span lists in JSON logs. | `true` |
 
-### Enable OTLP Export
-
-```bash
-export NEXIS_OTEL_EXPORTER=otlp
-export NEXIS_OTEL_EXPORT_ENDPOINT=http://localhost:4317
-export RUST_LOG=nexis_gateway=debug
-```
+The gateway exports HTTP request spans with the request method, matched route, and correlation ID.
+Tower HTTP debug spans stay in local logs. The gateway excludes those spans from OTLP export because they contain raw request URLs.
 
 ## Collectors
 
@@ -56,58 +61,24 @@ receivers:
         endpoint: 0.0.0.0:4317
 
 exporters:
-  jaeger:
-    endpoint: jaeger:14250
-    tls:
-      insecure: true
+  debug:
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      exporters: [jaeger]
+      exporters: [debug]
 ```
 
-## Graceful Shutdown
+## Graceful shutdown
 
-Call `observability::shutdown()` during application shutdown to ensure all pending spans are flushed:
-
-```rust
-// In your shutdown handler
-nexis_gateway::observability::shutdown();
-```
-
-## Architecture
-
-```
-┌─────────────────┐     OTLP/gRPC     ┌──────────────────┐
-│  Wisdoverse Nexus Gateway  │ ─────────────────▶│ OTLP Collector   │
-│  (tracing)      │                   │ (Jaeger/Tempo)   │
-└─────────────────┘                   └──────────────────┘
-```
-
-## Span Attributes
-
-Wisdoverse Nexus Gateway automatically captures:
-
-- HTTP request/response metadata
-- WebSocket connection lifecycle
-- Authentication events
-- Message routing operations
+On SIGTERM or Ctrl+C, the gateway drains accepted HTTP requests and flushes pending spans.
+If you embed the gateway library, initialize it with `observability::init()`.
+After your application drains requests, call `observability::shutdown()` on a blocking thread while the Tokio runtime is active.
 
 ## Troubleshooting
 
-### No traces appearing
-
-1. Verify collector is running and accessible
-2. Check `NEXIS_OTEL_EXPORT_ENDPOINT` is correct
-3. Ensure `NEXIS_OTEL_EXPORTER=otlp` is set
-4. Check logs for connection errors
-
-### High cardinality warnings
-
-Adjust `RUST_LOG` to reduce trace volume:
-
-```bash
-export RUST_LOG=nexis_gateway=info
-```
+1. Confirm that the gateway build enables the `otel` feature.
+2. Check that the exporter is `otlp`.
+3. Check that the receiver listens for OTLP/gRPC, typically on port 4317.
+4. Check that the log filter enables the request span's `nexis_gateway` target at `info`.

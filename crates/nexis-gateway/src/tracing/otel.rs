@@ -2,9 +2,8 @@
 //!
 //! Enable with `OTEL_ENABLED=true` environment variable.
 
+use crate::observability::tracing::{self as telemetry, TracingConfig};
 use std::env;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::Registry;
 
 /// Initialize OpenTelemetry tracing
 ///
@@ -12,30 +11,11 @@ use tracing_subscriber::Registry;
 /// * `endpoint` - OTLP collector endpoint (e.g., "http://localhost:4317")
 ///
 /// # Errors
-/// Returns error if initialization fails
+/// Returns an error if initialization fails. Call from an active Tokio runtime.
 pub fn init_otel(endpoint: &str) -> Result<(), Box<dyn std::error::Error>> {
-    use opentelemetry::global;
-    use opentelemetry_otlp::WithExportConfig;
-
-    let tracer = opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(
-            opentelemetry_otlp::new_exporter()
-                .tonic()
-                .with_endpoint(endpoint),
-        )
-        .install_simple()?;
-
-    let telemetry = tracing_opentelemetry::layer().with_tracer(tracer);
-    let subscriber = Registry::default().with(telemetry);
-
-    tracing::subscriber::set_global_default(subscriber)?;
-
-    tracing::info!(
-        endpoint = %endpoint,
-        "OpenTelemetry tracing initialized"
-    );
-
+    let service_name =
+        env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| TracingConfig::default().service_name);
+    telemetry::init_otlp(Some(endpoint), service_name, None)?;
     Ok(())
 }
 
@@ -58,20 +38,7 @@ pub fn init_from_env() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Shutdown OpenTelemetry tracer
 ///
-/// Call this before exiting to flush pending spans.
+/// Call this on a blocking thread before the Tokio runtime exits.
 pub fn shutdown() {
-    use opentelemetry::global;
-    global::shutdown_tracer_provider();
-    tracing::debug!("OpenTelemetry tracer shutdown complete");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_shutdown_is_safe() {
-        // Should not panic even if never initialized
-        shutdown();
-    }
+    telemetry::shutdown_tracing();
 }

@@ -139,6 +139,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The gateway's optional `otel` feature exports traces over OTLP/gRPC and flushes pending spans after HTTP shutdown.
+
 - Preserve document content when applying or exporting Yrs V1 updates in `nexis-doc`.
   Full snapshots retain pending edits and deletions, and clones have independent state.
 - The context crate's `metrics` feature records truncation when no summarizer is configured.

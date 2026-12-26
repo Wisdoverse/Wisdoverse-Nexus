@@ -18,7 +18,9 @@
 //! to correlate log entries across a request lifecycle.
 
 use anyhow::{anyhow, Result};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
+use tracing_subscriber::{
+    layer::SubscriberExt, registry::LookupSpan, util::SubscriberInitExt, EnvFilter, Layer,
+};
 
 /// Log output format configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -158,35 +160,11 @@ impl LoggingConfig {
 pub fn init_logging_with_config(config: LoggingConfig) -> Result<()> {
     let env_filter = EnvFilter::new(&config.level);
 
-    match config.format {
-        LogFormat::Json => {
-            let layer = tracing_subscriber::fmt::layer()
-                .json()
-                .with_current_span(config.with_spans)
-                .with_span_list(config.with_spans)
-                .with_target(config.with_target)
-                .with_thread_ids(config.with_thread_ids)
-                .with_thread_names(config.with_thread_names);
-
-            tracing_subscriber::registry()
-                .with(env_filter)
-                .with(layer)
-                .try_init()
-                .map_err(|e| anyhow!("failed to initialize logging subscriber: {}", e))?;
-        }
-        LogFormat::Text => {
-            let layer = tracing_subscriber::fmt::layer()
-                .with_target(config.with_target)
-                .with_thread_ids(config.with_thread_ids)
-                .with_thread_names(config.with_thread_names);
-
-            tracing_subscriber::registry()
-                .with(env_filter)
-                .with(layer)
-                .try_init()
-                .map_err(|e| anyhow!("failed to initialize logging subscriber: {}", e))?;
-        }
-    }
+    tracing_subscriber::registry()
+        .with(env_filter)
+        .with(format_layer(&config))
+        .try_init()
+        .map_err(|e| anyhow!("failed to initialize logging subscriber: {}", e))?;
 
     tracing::info!(
         target: "observability.logging",
@@ -197,6 +175,27 @@ pub fn init_logging_with_config(config: LoggingConfig) -> Result<()> {
     );
 
     Ok(())
+}
+
+pub(super) fn format_layer<S>(config: &LoggingConfig) -> Box<dyn Layer<S> + Send + Sync>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    match config.format {
+        LogFormat::Json => tracing_subscriber::fmt::layer()
+            .json()
+            .with_current_span(config.with_spans)
+            .with_span_list(config.with_spans)
+            .with_target(config.with_target)
+            .with_thread_ids(config.with_thread_ids)
+            .with_thread_names(config.with_thread_names)
+            .boxed(),
+        LogFormat::Text => tracing_subscriber::fmt::layer()
+            .with_target(config.with_target)
+            .with_thread_ids(config.with_thread_ids)
+            .with_thread_names(config.with_thread_names)
+            .boxed(),
+    }
 }
 
 /// Initialize structured logging with environment-based configuration.
