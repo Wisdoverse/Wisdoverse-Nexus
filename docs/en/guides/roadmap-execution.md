@@ -284,6 +284,14 @@ The 1 KiB message text includes a unique sequence number.
 The harness starts from empty rooms and retains warm-up writes. History reads include the full room history.
 The full run schedules 105,000 writes, including warm-up. It uses no retries or background deletions.
 
+Report version 2 includes JSON decoding and response validation in HTTP read latency.
+Each room list must show the subscriber's one fixture room. History must contain every write acknowledged
+before the read started. It can also contain concurrent and unacknowledged writes.
+The runner checks the room, sender, text, unique IDs and sequence numbers, and each ID known at validation time.
+It does not infer append order from acknowledgement order.
+An invalid HTTP 200 counts as `invalid_read_response` and stays in both denominators.
+Version 1 checked read status alone. Keep its results separate.
+
 The schedule uses absolute times and a 160-request in-flight limit.
 It reports late launches and counts each expired or capacity-limited slot in the planned total.
 The report gives HTTP outcomes and status counts, successful p50/p95/p99 latency, and launch delay.

@@ -125,6 +125,8 @@ class Workload:
         self.writes = self.total * self.write_rate
         self.sent_at = array("d", [0]) * self.writes
         self.ack_ids = [None] * self.writes
+        self.ack_ordinals = array("I", [0]) * self.writes
+        self.room_ack_counts = [0] * ROOMS
         self.event_ids = {}
         self.phases = {
             label: {
@@ -164,6 +166,18 @@ class Workload:
         slots = self.writes // ROOMS
         self.subscribers.append(Subscriber(room, member, ws, array("d", [0]) * slots, [None] * slots))
 
+    def message_index(self, room, room_id, sender, text, message_id):
+        if not isinstance(text, str) or len(text) != PAYLOAD_BYTES:
+            raise ValueError("Invalid message text")
+        index = int(text[4:text.index(":", 4)])
+        if not (
+            0 <= index < self.writes and index % ROOMS == room and self.sent_at[index]
+            and room_id == self.rooms[room] and sender == self.members[room][0]
+            and text == payload(index) and isinstance(message_id, str) and message_id
+        ):
+            raise ValueError("Invalid workload message")
+        return index
+
     async def observe(self, sub):
         with suppress(websockets.ConnectionClosed):
             async for raw in sub.ws:
@@ -177,17 +191,11 @@ class Workload:
                         if kind in ("error", "auth_error", "auth_required"):
                             sub.invalid_frames += 1
                         continue
-                    content = event["content"]
-                    index = int(content.split(":", 2)[1])
                     message_id = event["message_id"]
-                    valid = (
-                        0 <= index < self.writes and index % ROOMS == sub.room and self.sent_at[index]
-                        and event["room_id"] == self.rooms[sub.room] and event["sender_id"] == self.members[sub.room][0]
-                        and content == payload(index) and isinstance(message_id, str) and bool(message_id)
+                    index = self.message_index(
+                        sub.room, event["room_id"], event["sender_id"], event["content"], message_id
                     )
-                except (KeyError, ValueError, TypeError, IndexError, AttributeError):
-                    valid = False
-                if not valid:
+                except (KeyError, ValueError, TypeError, RecursionError):
                     sub.invalid_frames += 1
                     continue
                 slot = index // ROOMS
@@ -198,6 +206,24 @@ class Workload:
                     sub.arrivals[slot] = observed
                     sub.message_ids[slot] = self.event_ids.setdefault(message_id, message_id)
         sub.disconnected = True
+
+    def valid_history(self, messages, room, required_acks):
+        if not isinstance(messages, list) or len(messages) < required_acks:
+            return False
+        seen_ids = set()
+        seen_indices = set()
+        covered_acks = 0
+        for message in messages:
+            message_id = message["id"]
+            index = self.message_index(
+                room, message["roomId"], message["sender"], message["text"], message_id
+            )
+            if message_id in seen_ids or index in seen_indices or self.ack_ids[index] not in (None, message_id):
+                return False
+            seen_ids.add(message_id)
+            seen_indices.add(index)
+            covered_acks += 0 < self.ack_ordinals[index] <= required_acks
+        return covered_acks == required_acks
 
     async def request(self, kind, index, due, result):
         start = self.clock()
@@ -210,6 +236,8 @@ class Workload:
         room = room_index(kind, index)
         headers = self.headers(self.tokens[room][0 if kind == "write" else (index // (2 * ROOMS)) % SUBSCRIBERS])
         room_id = self.rooms[room]
+        # Capture the HTTP ACK boundary before the GET can yield.
+        required_acks = self.room_ack_counts[room]
         status = None
         outcome = "success"
         try:
@@ -235,12 +263,24 @@ class Workload:
                     outcome = "invalid_write_ack"
                 else:
                     self.ack_ids[index] = message_id
+                    self.room_ack_counts[room] += 1
+                    self.ack_ordinals[index] = self.room_ack_counts[room]
+            elif kind == "room_list":
+                listing = response.json()
+                rooms, total = listing["rooms"], listing["total"]
+                if not (
+                    type(total) is int and total == 1 and isinstance(rooms, list) and len(rooms) == 1
+                    and rooms[0]["id"] == room_id and rooms[0]["name"] == f"qp1-room-{room}"
+                ):
+                    outcome = "invalid_read_response"
+            elif not self.valid_history(response.json(), room, required_acks):
+                outcome = "invalid_read_response"
         except (TimeoutError, httpx.TimeoutException):
             outcome = "timeout"
         except httpx.TransportError:
             outcome = "transport_error"
-        except (KeyError, TypeError, ValueError):
-            outcome = "invalid_write_ack"
+        except (KeyError, TypeError, ValueError, RecursionError):
+            outcome = "invalid_write_ack" if kind == "write" else "invalid_read_response"
         complete = self.clock()
         if status is not None:
             result.statuses[status] += 1
@@ -419,7 +459,7 @@ def main():
     source = git("rev-parse", "HEAD").decode()
     gateway_revision = git("rev-parse", "--verify", "--end-of-options", f"{args.gateway_revision}^{{commit}}").decode()
     report = {
-        "schema_version": 1, "work_item": "RD-012",
+        "schema_version": 2, "work_item": "RD-012",
         "profile": "QP-1 smoke" if args.smoke else "QP-1 local memory measurement",
         "qualification": "not_established", "started_at": datetime.now(timezone.utc).isoformat(),
         "runner_revision": source,
