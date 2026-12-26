@@ -103,6 +103,9 @@ jobs:
           JWT_AUDIENCE: urn:example:nexus-test
         run: cargo test --locked --workspace --test ws_integration_test --test api_integration --test boundary_conditions
 
+      - name: Test M1 gateway rejection with multi-tenant enabled
+        run: cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_integration_test multi_tenant_core
+
       - name: Test gateway OTLP export
         run: cargo test --locked -p nexis-gateway --features otel --test otel_integration
 

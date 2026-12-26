@@ -84,6 +84,7 @@ cargo test --locked -p nexis-ai -p nexis-doc -p nexis-calendar -p nexis-task -p 
 cargo test --locked -p nexis-gateway --lib router::tests
 cargo test --locked -p nexis-gateway --test boundary_conditions --test ws_integration_test
 cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
+cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_integration_test multi_tenant_core
 ```
 
 | Behavior | Pass criteria |
@@ -93,8 +94,9 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
 | Calendar conflicts | Partial overlaps report the exact interval. The test for four weekly occurrences finds a conflict only in the third occurrence. |
 | Task workflow | A task keeps its assignee when it completes. Resuming a blocked task clears its block reason and produces no side effects. |
 | Meeting media | The video payload remains available until the publisher leaves. The subscriber stays in the room. Routing excludes the sender across mixed subscriptions. |
-| Gateway HTTP | The health check returns 200. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
-| Gateway WebSocket | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
+| Gateway HTTP with default features | The health check returns 200. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
+| Gateway WebSocket with default features | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
+| M1 with `multi-tenant` enabled | Room HTTP operations return 503 with JSON code `UNSUPPORTED_MODE`. A WebSocket upgrade returns 503 with a plain text response. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
 
 CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issuer and audience to check the token fixtures.

@@ -144,6 +144,26 @@ async fn start_test_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 // Connection & Authentication Tests
 // =============================================================================
 
+#[cfg(feature = "multi-tenant")]
+#[tokio::test]
+async fn multi_tenant_core_websocket_rejects_upgrade() {
+    let (addr, handle) = start_test_server().await;
+    let result = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await;
+    handle.abort();
+
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = result else {
+        panic!("Expected an HTTP rejection, got {result:?}");
+    };
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+}
+
 #[tokio::test]
 async fn ws_connection_established_successfully() {
     let (addr, _handle) = start_test_server().await;
