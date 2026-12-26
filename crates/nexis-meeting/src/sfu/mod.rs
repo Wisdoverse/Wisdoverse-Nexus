@@ -29,13 +29,30 @@ pub enum MediaTrack {
     ScreenShare,
 }
 
+impl MediaTrack {
+    fn index(self) -> usize {
+        match self {
+            Self::Audio => 0,
+            Self::Video => 1,
+            Self::ScreenShare => 2,
+        }
+    }
+}
+
+const TRACK_COUNT: usize = 3;
+
+#[derive(Debug, Clone, Default)]
+struct ParticipantMedia {
+    payloads: [Option<Vec<u8>>; TRACK_COUNT],
+    subscribed: [bool; TRACK_COUNT],
+}
+
 /// In-memory SFU room state.
 #[derive(Debug, Clone)]
 pub struct SfuRoom {
     config: SfuConfig,
     participants: HashSet<Uuid>,
-    published_tracks: HashMap<(Uuid, MediaTrack), Vec<u8>>,
-    subscriptions: HashMap<Uuid, HashSet<MediaTrack>>,
+    media: HashMap<Uuid, ParticipantMedia>,
 }
 
 impl SfuRoom {
@@ -44,8 +61,7 @@ impl SfuRoom {
         Self {
             config,
             participants: HashSet::new(),
-            published_tracks: HashMap::new(),
-            subscriptions: HashMap::new(),
+            media: HashMap::new(),
         }
     }
 
@@ -87,9 +103,7 @@ impl SfuRoom {
     /// Returns the participant ID that was requested to leave.
     pub fn leave_room(&mut self, participant_id: Uuid) -> Uuid {
         self.participants.remove(&participant_id);
-        self.subscriptions.remove(&participant_id);
-        self.published_tracks
-            .retain(|(publisher_id, _), _| publisher_id != &participant_id);
+        self.media.remove(&participant_id);
         participant_id
     }
 
@@ -98,8 +112,8 @@ impl SfuRoom {
     /// Publishing is ignored when the participant is not a room member.
     pub fn publish_track(&mut self, participant_id: Uuid, track: MediaTrack, payload: Vec<u8>) {
         if self.participants.contains(&participant_id) {
-            self.published_tracks
-                .insert((participant_id, track), payload);
+            let media = self.media.entry(participant_id).or_default();
+            media.payloads[track.index()] = Some(payload);
         }
     }
 
@@ -108,372 +122,162 @@ impl SfuRoom {
     /// Subscriptions are ignored when the participant is not a room member.
     pub fn subscribe_track(&mut self, participant_id: Uuid, track: MediaTrack) {
         if self.participants.contains(&participant_id) {
-            self.subscriptions
-                .entry(participant_id)
-                .or_default()
-                .insert(track);
+            let media = self.media.entry(participant_id).or_default();
+            media.subscribed[track.index()] = true;
         }
     }
 
     /// Get the most recent payload published by a participant for the given track.
     pub fn latest_payload(&self, participant_id: Uuid, track: MediaTrack) -> Option<Vec<u8>> {
-        self.published_tracks.get(&(participant_id, track)).cloned()
+        self.media.get(&participant_id)?.payloads[track.index()].clone()
     }
 
     /// Check whether a participant is subscribed to a media track.
     pub fn is_subscribed(&self, participant_id: Uuid, track: MediaTrack) -> bool {
-        self.subscriptions
+        self.media
             .get(&participant_id)
-            .is_some_and(|tracks| tracks.contains(&track))
+            .is_some_and(|media| media.subscribed[track.index()])
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{MediaTrack, SfuConfig, SfuRoom};
+    use crate::error::MeetingError;
     use uuid::Uuid;
 
-    use super::{MediaTrack, SfuConfig, SfuRoom};
+    const TRACKS: [MediaTrack; 3] = [
+        MediaTrack::Audio,
+        MediaTrack::Video,
+        MediaTrack::ScreenShare,
+    ];
 
-    #[test]
-    fn join_and_leave_room_returns_participant_id() {
-        let config = SfuConfig {
-            max_participants: 2,
+    fn room(max_participants: u16) -> SfuRoom {
+        SfuRoom::new(SfuConfig {
+            max_participants,
             video_codec: "vp9".to_owned(),
             audio_codec: "opus".to_owned(),
-        };
-
-        let mut room = SfuRoom::new(config);
-        let participant_id = room.join_room();
-
-        assert!(room.participants().contains(&participant_id));
-
-        let left_id = room.leave_room(participant_id);
-
-        assert_eq!(left_id, participant_id);
-        assert!(!room.participants().contains(&participant_id));
+        })
     }
 
-    #[test]
-    fn publisher_leaves_without_removing_the_subscriber() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 4,
-            video_codec: "vp8".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let publisher = room.join_room();
-        let subscriber = room.join_room();
-        assert_eq!(room.participants().len(), 2);
-        let payload = vec![1_u8, 2_u8, 3_u8];
-
-        room.publish_track(publisher, MediaTrack::Video, payload.clone());
-        room.subscribe_track(subscriber, MediaTrack::Video);
-
-        assert_eq!(
-            room.latest_payload(publisher, MediaTrack::Video),
-            Some(payload)
-        );
-        assert!(room.is_subscribed(subscriber, MediaTrack::Video));
-
-        room.leave_room(publisher);
-
-        assert!(!room.participants().contains(&publisher));
-        assert_eq!(room.latest_payload(publisher, MediaTrack::Video), None);
-        assert!(room.participants().contains(&subscriber));
-        assert!(room.is_subscribed(subscriber, MediaTrack::Video));
-    }
-
-    #[test]
-    fn join_room_generates_unique_ids() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 10,
-            video_codec: "h264".to_owned(),
-            audio_codec: "aac".to_owned(),
-        });
-
-        let id_a: Uuid = room.join_room();
-        let id_b: Uuid = room.join_room();
-
-        assert_ne!(id_a, id_b);
-    }
-
-    #[test]
-    fn leave_room_cleans_up_tracks_and_subscriptions() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 4,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let participant = room.join_room();
-        room.publish_track(participant, MediaTrack::Audio, vec![7, 8, 9]);
-        room.subscribe_track(participant, MediaTrack::ScreenShare);
-        assert!(room
-            .latest_payload(participant, MediaTrack::Audio)
-            .is_some());
-        assert!(room.is_subscribed(participant, MediaTrack::ScreenShare));
-
-        room.leave_room(participant);
-
-        assert!(room
-            .latest_payload(participant, MediaTrack::Audio)
-            .is_none());
-        assert!(!room.is_subscribed(participant, MediaTrack::ScreenShare));
-    }
-
-    #[test]
-    fn unknown_participant_publish_and_subscribe_are_ignored() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 3,
-            video_codec: "vp8".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-        let unknown = Uuid::new_v4();
-
-        room.publish_track(unknown, MediaTrack::Video, vec![1, 2, 3]);
-        room.subscribe_track(unknown, MediaTrack::Video);
-
-        assert!(room.latest_payload(unknown, MediaTrack::Video).is_none());
-        assert!(!room.is_subscribed(unknown, MediaTrack::Video));
-    }
-
-    #[test]
-    fn publish_track_replaces_existing_payload_for_same_track() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "h264".to_owned(),
-            audio_codec: "aac".to_owned(),
-        });
-        let publisher = room.join_room();
-
-        room.publish_track(publisher, MediaTrack::Video, vec![1, 1, 1]);
-        room.publish_track(publisher, MediaTrack::Video, vec![9, 9, 9]);
-
-        assert_eq!(
-            room.latest_payload(publisher, MediaTrack::Video),
-            Some(vec![9, 9, 9])
-        );
-    }
-
-    #[test]
-    fn try_join_room_succeeds_when_under_capacity() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let result = room.try_join_room();
-        assert!(result.is_ok());
-        assert!(room.participants().contains(&result.unwrap()));
-    }
-
-    #[test]
-    fn try_join_room_fails_when_at_capacity() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        // Fill to capacity
-        room.join_room();
-        room.join_room();
-
-        // Third join should fail
-        let result = room.try_join_room();
-        assert!(result.is_err());
-
-        let err = result.unwrap_err();
+    fn assert_at_capacity(room: &mut SfuRoom, limit: u16) {
         assert!(matches!(
-            err,
-            crate::error::MeetingError::RoomCapacityExceeded {
-                max_participants: 2
-            }
+            room.try_join_room(),
+            Err(MeetingError::RoomCapacityExceeded { max_participants }) if max_participants == limit
         ));
     }
 
-    // ============== Capacity Check Tests ==============
-
     #[test]
-    fn try_join_room_capacity_boundary() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 3,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        // Join exactly at capacity
-        let r1 = room.try_join_room();
-        let r2 = room.try_join_room();
-        let r3 = room.try_join_room();
-
-        assert!(r1.is_ok());
-        assert!(r2.is_ok());
-        assert!(r3.is_ok());
-        assert_eq!(room.participants().len(), 3);
-
-        // One over capacity should fail
-        let r4 = room.try_join_room();
-        assert!(r4.is_err());
-    }
-
-    #[test]
-    fn try_join_room_after_leave() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let id1 = room.try_join_room().unwrap();
-        let _id2 = room.try_join_room().unwrap();
-
-        // At capacity
-        let r3 = room.try_join_room();
-        assert!(r3.is_err());
-
-        // Leave one
-        room.leave_room(id1);
-
-        // Should be able to join again
-        let r4 = room.try_join_room();
-        assert!(r4.is_ok());
-    }
-
-    #[test]
-    fn max_participants_one() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 1,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let r1 = room.try_join_room();
-        assert!(r1.is_ok());
-
-        let r2 = room.try_join_room();
-        assert!(r2.is_err());
-    }
-
-    #[test]
-    fn max_participants_large_capacity() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 1000,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        // Add many participants
-        for _ in 0..500 {
-            let result = room.try_join_room();
-            assert!(result.is_ok());
-        }
-
-        assert_eq!(room.participants().len(), 500);
-    }
-
-    #[test]
-    fn join_room_vs_try_join_room_consistency() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 5,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        // Both should work under capacity
-        let id1 = room.join_room();
-        let id2 = room.try_join_room().unwrap();
-
-        assert!(room.participants().contains(&id1));
-        assert!(room.participants().contains(&id2));
-    }
-
-    #[test]
-    fn capacity_with_tracks() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let p1 = room.join_room();
-        let p2 = room.join_room();
-
-        // Publish and subscribe
-        room.publish_track(p1, MediaTrack::Audio, vec![1, 2, 3]);
-        room.publish_track(p1, MediaTrack::Video, vec![4, 5, 6]);
-        room.subscribe_track(p2, MediaTrack::Audio);
-        room.subscribe_track(p2, MediaTrack::Video);
-
-        // At capacity - should still fail
-        let r3 = room.try_join_room();
-        assert!(r3.is_err());
-    }
-
-    #[test]
-    fn leave_room_frees_capacity() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 1,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        let id = room.join_room();
-        assert!(room.try_join_room().is_err());
-
-        room.leave_room(id);
-        assert!(room.try_join_room().is_ok());
-    }
-
-    #[test]
-    fn capacity_error_message_contains_limit() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 1,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        room.join_room();
-        let result = room.try_join_room();
-
-        if let Err(crate::error::MeetingError::RoomCapacityExceeded { max_participants }) = result {
-            assert_eq!(max_participants, 1);
-        } else {
-            panic!("Expected RoomCapacityExceeded error");
+    fn only_checked_joins_enforce_capacity() {
+        for limit in [0, 1, 2, 3, 4, 5, 10, 42, 1000] {
+            let mut room = room(limit);
+            assert_eq!(room.config().max_participants, limit);
+            for count in 1..=limit {
+                let id = room.try_join_room().unwrap();
+                assert!(room.participants().contains(&id));
+                assert_eq!(room.participants().len(), usize::from(count));
+            }
+            assert_at_capacity(&mut room, limit);
+            assert_eq!(room.participants().len(), usize::from(limit));
+            let first = room.join_room();
+            let second = room.join_room();
+            assert_ne!(first, second);
+            assert!(room.participants().contains(&first));
+            assert!(room.participants().contains(&second));
+            assert_eq!(room.participants().len(), usize::from(limit) + 2);
+            assert_at_capacity(&mut room, limit);
         }
     }
 
     #[test]
-    fn rapid_join_leave_cycles() {
-        let mut room = SfuRoom::new(SfuConfig {
-            max_participants: 2,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        });
-
-        for _ in 0..10 {
-            let id1 = room.join_room();
-            let id2 = room.join_room();
-
-            assert!(room.try_join_room().is_err());
-
-            room.leave_room(id1);
-            room.leave_room(id2);
-
-            assert_eq!(room.participants().len(), 0);
+    fn repeated_departures_restore_capacity() {
+        for (limit, cycles) in [(1, 1), (2, 10)] {
+            let mut room = room(limit);
+            for _ in 0..cycles {
+                let first = room.join_room();
+                let second = (limit == 2).then(|| room.try_join_room().unwrap());
+                assert_at_capacity(&mut room, limit);
+                assert_eq!(room.leave_room(first), first);
+                assert!(!room.participants().contains(&first));
+                let replacement = room.try_join_room().unwrap();
+                assert_at_capacity(&mut room, limit);
+                if let Some(second) = second {
+                    assert_eq!(room.leave_room(second), second);
+                }
+                assert_eq!(room.leave_room(replacement), replacement);
+                assert!(room.participants().is_empty());
+            }
         }
     }
 
     #[test]
-    fn config_reflects_capacity() {
-        let config = SfuConfig {
-            max_participants: 42,
-            video_codec: "vp9".to_owned(),
-            audio_codec: "opus".to_owned(),
-        };
+    fn departure_removes_only_the_participants_tracks_and_subscriptions() {
+        for (limit, peer_publishes) in [(2, false), (2, true), (4, false), (4, true)] {
+            for published in 0..(1 << TRACKS.len()) {
+                for subscribed in 0..(1 << TRACKS.len()) {
+                    let mut room = room(limit);
+                    let leaving = room.join_room();
+                    let remaining = room.join_room();
+                    assert_eq!(room.participants().len(), 2);
 
-        let room = SfuRoom::new(config);
-        assert_eq!(room.config().max_participants, 42);
+                    for (index, track) in TRACKS.into_iter().enumerate() {
+                        if peer_publishes {
+                            room.publish_track(remaining, track, vec![index as u8]);
+                        }
+                        room.subscribe_track(remaining, track);
+
+                        let has_payload = published & (1 << index) != 0;
+                        if has_payload {
+                            room.publish_track(leaving, track, vec![1, 1, 1]);
+                            room.publish_track(leaving, track, vec![9, index as u8]);
+                        }
+                        assert_eq!(
+                            room.latest_payload(leaving, track),
+                            has_payload.then(|| vec![9, index as u8])
+                        );
+
+                        let has_subscription = subscribed & (1 << index) != 0;
+                        if has_subscription {
+                            room.subscribe_track(leaving, track);
+                        }
+                        assert_eq!(room.is_subscribed(leaving, track), has_subscription);
+                    }
+
+                    if limit == 2 {
+                        assert_at_capacity(&mut room, limit);
+                    }
+                    assert_eq!(room.leave_room(leaving), leaving);
+                    assert!(!room.participants().contains(&leaving));
+                    assert!(room.participants().contains(&remaining));
+                    for (index, track) in TRACKS.into_iter().enumerate() {
+                        assert_eq!(room.latest_payload(leaving, track), None, "{track:?}");
+                        assert!(!room.is_subscribed(leaving, track), "{track:?}");
+                        assert_eq!(
+                            room.latest_payload(remaining, track),
+                            peer_publishes.then(|| vec![index as u8])
+                        );
+                        assert!(room.is_subscribed(remaining, track), "{track:?}");
+                    }
+                    let replacement = room.try_join_room().unwrap();
+                    assert!(room.participants().contains(&replacement));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_and_departed_participants_cannot_publish_or_subscribe() {
+        let mut room = room(3);
+        let departed = room.join_room();
+        room.leave_room(departed);
+        for id in [Uuid::nil(), departed] {
+            for track in TRACKS {
+                room.publish_track(id, track, vec![1, 2, 3]);
+                room.subscribe_track(id, track);
+                assert_eq!(room.latest_payload(id, track), None);
+                assert!(!room.is_subscribed(id, track));
+            }
+        }
+        assert!(room.participants().is_empty());
     }
 }

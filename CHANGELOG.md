@@ -44,6 +44,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- Leaving a meeting now removes all media for that participant in one lookup.
+  Other participants keep their tracks and subscriptions.
+  See the [meeting measurements](docs/en/performance/benchmark-report.md#meeting-departures).
+
 - Web displays the history in the room details response and checks for
   missed messages after joining. This saves one full history download per visit.
 
