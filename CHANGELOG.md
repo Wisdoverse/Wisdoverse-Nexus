@@ -44,6 +44,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- Web displays the history in the room details response and checks for
+  missed messages after joining. This saves one full history download per visit.
+
 - Web and mobile now match saved messages by ID during reconnect.
   Large rooms recover faster while pending messages keep their order.
   See the [reconnect measurements](docs/en/performance/benchmark-report.md#client-reconnect).

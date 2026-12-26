@@ -59,6 +59,27 @@ by the new time for one pair. The table gives the median and range of these
 six ratios. Small rooms showed variable results on the shared machine.
 These results do not establish a system-wide speedup or QP-1 capacity.
 
+### Web room entry
+
+The Web page previously fetched both room details and a separate history
+before joining. Both responses included all saved messages.
+Web now uses the details for the initial display. It still refreshes
+history after joining to recover messages that arrived during entry.
+
+| Saved rows | Socket admission | Reads before → after | Response bytes before → after |
+| ---: | --- | ---: | ---: |
+| 8 | Connected | 3 → 2 | 3,728 → 2,511 |
+| 32 | Connected | 3 → 2 | 14,835 → 9,916 |
+| 8 | Unavailable | 2 → 1 | 2,511 → 1,294 |
+| 32 | Unavailable | 2 → 1 | 9,916 → 4,997 |
+
+These are individual navigation checks in Chromium 156 with a local
+in-memory gateway. The browser opened each synthetic room from the room
+list in both production builds. The unavailable case closed the socket
+before admission. The checks compared every rendered ID, sender, text
+and position with the saved rows. The table counts only the room details
+and history bodies. It measures data transfer, not latency.
+
 ### Why the merge preserves order
 
 The old check searched the entire saved list for each missing ID.
