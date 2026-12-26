@@ -74,6 +74,13 @@ CLI 会在发出查询前拒绝不支持的条件，包括在这类房间中进�
 补全会保留前面的文字、不换行空格和全角空格。
 `@ai` 与提示词之间仍需使用普通空格。
 
+#### 直连 AI 提供商的命令
+
+使用 `openai` 时设置 `OPENAI_API_KEY`。使用 `anthropic` 时设置 `ANTHROPIC_API_KEY`。
+这适用于 `test-provider`、`agent run` 和交互模式下的 `@ai`。
+如果密钥缺失、为空白或并非有效的 UTF-8，CLI 会报告变量名并结束当前命令。
+用 `NEXIS_AI_PROVIDER` 为交互模式下的 `@ai` 选择提供商。默认值为 `openai`。
+
 #### WebSocket 房间命令
 
 运行 `nexis-cli ws`，指定 `--url`、`--token` 和 `--room`。

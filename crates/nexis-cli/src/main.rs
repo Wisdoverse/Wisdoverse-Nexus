@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::Parser;
 use colored::Colorize;
 use futures::StreamExt;
-use nexis_ai::{AIProvider, AnthropicProvider, GenerateRequest, OpenAIProvider, StreamChunk};
-use nexis_cli::{CliClient, CliError, RoomInfoResponse};
+use nexis_ai::{GenerateRequest, StreamChunk};
+use nexis_cli::{provider_from_env, CliClient, CliError, RoomInfoResponse};
 use rustyline::completion::Completer;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
@@ -408,16 +408,16 @@ fn print_members(room: &RoomInfoResponse, current_member: Option<&str>) {
 }
 
 async fn stream_ai_response(prompt: &str) -> Result<String, CliError> {
-    let provider_name = std::env::var("NEXIS_AI_PROVIDER").unwrap_or_else(|_| "openai".to_string());
-    let provider: Arc<dyn AIProvider> = match provider_name.as_str() {
-        "openai" => Arc::new(OpenAIProvider::from_env()),
-        "anthropic" => Arc::new(AnthropicProvider::from_env()),
-        other => {
-            return Err(CliError::InvalidArgument(format!(
-                "unsupported AI provider `{other}`"
-            )));
+    let provider_name = match env::var("NEXIS_AI_PROVIDER") {
+        Ok(name) if !name.trim().is_empty() => name,
+        Err(env::VarError::NotPresent) => "openai".to_string(),
+        _ => {
+            return Err(CliError::InvalidArgument(
+                "set NEXIS_AI_PROVIDER to openai or anthropic".into(),
+            ))
         }
     };
+    let provider = provider_from_env(&provider_name)?;
 
     let request = GenerateRequest {
         prompt: prompt.to_string(),

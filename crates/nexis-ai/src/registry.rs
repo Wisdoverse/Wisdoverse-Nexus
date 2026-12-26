@@ -40,25 +40,14 @@ impl ProviderRegistry {
         let mut state = State::default();
 
         if let Ok(api_key) = env::var("OPENAI_API_KEY") {
-            let provider = crate::providers::OpenAIProvider::new(
-                api_key,
-                env::var("OPENAI_API_BASE")
-                    .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
-                env::var("OPENAI_DEFAULT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
-            );
+            let provider = crate::providers::OpenAIProvider::with_env_defaults(api_key);
             state
                 .by_name
                 .insert("openai".to_string(), Arc::new(provider));
         }
 
         if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
-            let provider = crate::providers::AnthropicProvider::new(
-                api_key,
-                env::var("ANTHROPIC_API_BASE")
-                    .unwrap_or_else(|_| "https://api.anthropic.com/v1".to_string()),
-                env::var("ANTHROPIC_DEFAULT_MODEL")
-                    .unwrap_or_else(|_| "claude-3-5-sonnet-20241022".to_string()),
-            );
+            let provider = crate::providers::AnthropicProvider::with_env_defaults(api_key);
             state
                 .by_name
                 .insert("anthropic".to_string(), Arc::new(provider));

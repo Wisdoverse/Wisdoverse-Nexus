@@ -80,6 +80,13 @@ Press Tab to complete the text after the last whitespace character before the cu
 Completion keeps the preceding text, including nonbreaking and ideographic spaces.
 Use an ordinary space between `@ai` and a prompt.
 
+#### Direct AI provider commands
+
+Set `OPENAI_API_KEY` for `openai`. Set `ANTHROPIC_API_KEY` for `anthropic`.
+This applies to `test-provider`, `agent run`, and interactive `@ai`.
+If the key is missing, blank, or invalid UTF-8, the CLI reports the variable name and stops the command.
+Set `NEXIS_AI_PROVIDER` to select the provider for interactive `@ai`. The default is `openai`.
+
 #### WebSocket room commands
 
 Use `nexis-cli ws` with `--url`, `--token` and `--room`.

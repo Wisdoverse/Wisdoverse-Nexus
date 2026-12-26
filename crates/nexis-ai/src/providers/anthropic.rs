@@ -34,7 +34,11 @@ impl AnthropicProvider {
     pub fn from_env() -> Self {
         let api_key = env::var("ANTHROPIC_API_KEY")
             .expect("ANTHROPIC_API_KEY environment variable must be set");
+        Self::with_env_defaults(api_key)
+    }
 
+    /// Create an Anthropic provider with the supplied key and the environment's URL and model.
+    pub fn with_env_defaults(api_key: String) -> Self {
         let base_url =
             env::var("ANTHROPIC_API_BASE").unwrap_or_else(|_| ANTHROPIC_API_BASE.to_string());
 

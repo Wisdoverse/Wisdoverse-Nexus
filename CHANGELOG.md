@@ -158,6 +158,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The CLI reports a missing or unusable OpenAI or Anthropic API key before
+  sending a provider request. This applies to `test-provider`, `agent run`,
+  and interactive `@ai`.
+
 - Token totals saturate at the platform maximum. The context manager skips
   utilization samples when reserved tokens leave zero capacity.
 - A deleted room context can receive messages again. Cancelling a pending

@@ -3,6 +3,10 @@ use std::{env, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use futures::{SinkExt, StreamExt};
+use nexis_ai::{
+    compose_agent_prompt, AIProvider, AgentRegistry, AnthropicProvider, GenerateRequest,
+    OpenAIProvider, StreamChunk,
+};
 use nexis_protocol::websocket::{ClientMessage, ServerMessage};
 use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -746,35 +750,56 @@ pub async fn run(cli: Cli) -> Result<String, CliError> {
     }
 }
 
-fn resolve_agent_dir(dir: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    match dir {
-        Some(path) => Ok(path),
+fn load_agent_registry(dir: Option<PathBuf>) -> Result<AgentRegistry, CliError> {
+    let dir = match dir {
+        Some(path) => path,
         None => env::current_dir()
             .map(|path| path.join(".nexis").join("agents"))
-            .map_err(|err| CliError::InvalidArgument(format!("failed to resolve cwd: {err}"))),
-    }
+            .map_err(|err| CliError::InvalidArgument(format!("failed to resolve cwd: {err}")))?,
+    };
+    AgentRegistry::from_dir(&dir).map_err(|err| {
+        CliError::InvalidArgument(format!(
+            "failed to load agents from {}: {err}",
+            dir.display()
+        ))
+    })
+}
+
+#[doc(hidden)]
+pub fn provider_from_env(name: &str) -> Result<Box<dyn AIProvider>, CliError> {
+    let required_key = |variable| {
+        env::var(variable)
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| {
+                CliError::InvalidArgument(format!("set {variable} to a nonblank UTF-8 API key"))
+            })
+    };
+    let provider: Box<dyn AIProvider> = match name {
+        "openai" => {
+            let key = required_key("OPENAI_API_KEY")?;
+            Box::new(OpenAIProvider::with_env_defaults(key))
+        }
+        "anthropic" => {
+            let key = required_key("ANTHROPIC_API_KEY")?;
+            Box::new(AnthropicProvider::with_env_defaults(key))
+        }
+        _ => {
+            return Err(CliError::InvalidArgument(format!(
+                "Unknown provider: {name}"
+            )))
+        }
+    };
+    Ok(provider)
 }
 
 async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
-    use nexis_ai::{
-        compose_agent_prompt, AIProvider, AgentRegistry, AnthropicProvider, GenerateRequest,
-        OpenAIProvider, StreamChunk,
-    };
-    use std::sync::Arc;
-
     match command {
         AgentCommands::List(args) => {
-            let dir = resolve_agent_dir(args.dir)?;
-            let registry = AgentRegistry::from_dir(&dir).map_err(|err| {
-                CliError::InvalidArgument(format!(
-                    "failed to load agents from {}: {err}",
-                    dir.display()
-                ))
-            })?;
-
+            let registry = load_agent_registry(args.dir)?;
             let ids = registry.list();
             if ids.is_empty() {
-                return Ok(format!("No agents found in {}", dir.display()));
+                return Ok(format!("No agents found in {}", registry.dir().display()));
             }
 
             let mut output = format!("Agents in {}:\n", registry.dir().display());
@@ -786,31 +811,16 @@ async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
             Ok(output)
         }
         AgentCommands::Run(args) => {
-            let dir = resolve_agent_dir(args.dir)?;
-            let registry = AgentRegistry::from_dir(&dir).map_err(|err| {
-                CliError::InvalidArgument(format!(
-                    "failed to load agents from {}: {err}",
-                    dir.display()
-                ))
-            })?;
+            let registry = load_agent_registry(args.dir)?;
             let agent = registry.get(&args.agent).ok_or_else(|| {
                 CliError::InvalidArgument(format!(
                     "agent `{}` not found in {}",
                     args.agent,
-                    dir.display()
+                    registry.dir().display()
                 ))
             })?;
 
-            let provider: Arc<dyn AIProvider> = match args.provider.as_str() {
-                "openai" => Arc::new(OpenAIProvider::from_env()),
-                "anthropic" => Arc::new(AnthropicProvider::from_env()),
-                other => {
-                    return Err(CliError::InvalidArgument(format!(
-                        "Unknown provider: {}",
-                        other
-                    )))
-                }
-            };
+            let provider = provider_from_env(&args.provider)?;
 
             let req = GenerateRequest {
                 prompt: compose_agent_prompt(agent, &args.prompt),
@@ -849,21 +859,9 @@ async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
 }
 
 async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<String, CliError> {
-    use nexis_ai::{AIProvider, AnthropicProvider, GenerateRequest, OpenAIProvider};
-    use std::sync::Arc;
-
     println!("Testing {} provider...", provider);
 
-    let provider: Arc<dyn AIProvider> = match provider {
-        "openai" => Arc::new(OpenAIProvider::from_env()),
-        "anthropic" => Arc::new(AnthropicProvider::from_env()),
-        _ => {
-            return Err(CliError::InvalidArgument(format!(
-                "Unknown provider: {}",
-                provider
-            )))
-        }
-    };
+    let provider = provider_from_env(provider)?;
 
     let req = GenerateRequest {
         prompt: prompt.to_string(),
@@ -875,7 +873,6 @@ async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<Str
 
     if stream {
         println!("Streaming response:\n");
-        use futures::StreamExt;
         let mut stream = provider
             .generate_stream(req)
             .await
@@ -883,8 +880,8 @@ async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<Str
 
         while let Some(chunk) = stream.next().await {
             match chunk.map_err(|e| CliError::HttpTransport(e.to_string()))? {
-                nexis_ai::StreamChunk::Delta { text } => print!("{}", text),
-                nexis_ai::StreamChunk::Done => println!(),
+                StreamChunk::Delta { text } => print!("{}", text),
+                StreamChunk::Done => println!(),
             }
         }
         Ok("Stream completed".to_string())
