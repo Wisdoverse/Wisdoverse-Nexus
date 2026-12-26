@@ -1,11 +1,19 @@
 use std::time::Duration;
 
 use futures::StreamExt;
-use httpmock::{Method::POST, MockServer};
-use nexis_ai::{AIProvider, GenerateRequest, ProviderError, StreamChunk};
+use httpmock::{Method::POST, MockServer, When};
+use nexis_ai::{AIProvider, GenerateRequest, GenerateResponse, ProviderError, StreamChunk};
 use nexis_mcp::{AnthropicProvider, GeminiProvider, OpenAIProvider};
+use serde_json::{json, Value};
 
 type ProviderFactory = fn(String) -> Box<dyn AIProvider>;
+
+const GEMINI_PROVIDERS: [(&str, ProviderFactory); 2] = [
+    ("nexis-mcp", gemini),
+    ("nexis-ai", |base| {
+        Box::new(nexis_ai::mcp::GeminiProvider::new("test-key").with_base_url(base))
+    }),
+];
 
 fn request() -> GenerateRequest {
     GenerateRequest {
@@ -31,12 +39,19 @@ async fn chunks(
         })
         .await;
     let provider = make_provider(server.base_url());
-    let stream = provider.generate_stream(request()).await.unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(5), stream.collect())
-        .await
-        .expect("stream reaches its terminal state");
+    let result = collect_chunks(provider.as_ref(), request()).await;
     mock.assert_async().await;
     result
+}
+
+async fn collect_chunks(
+    provider: &dyn AIProvider,
+    input: GenerateRequest,
+) -> Vec<Result<StreamChunk, ProviderError>> {
+    let stream = provider.generate_stream(input).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), stream.collect())
+        .await
+        .expect("stream reaches its terminal state")
 }
 
 fn openai(base: String) -> Box<dyn AIProvider> {
@@ -49,6 +64,200 @@ fn anthropic(base: String) -> Box<dyn AIProvider> {
 
 fn gemini(base: String) -> Box<dyn AIProvider> {
     Box::new(GeminiProvider::new("test-key").with_base_url(base))
+}
+
+struct CompletionCase {
+    provider: ProviderFactory,
+    path: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    request: Value,
+    response: Value,
+    finish_reason: &'static str,
+    sse: &'static str,
+}
+
+impl CompletionCase {
+    fn expect_request(&self, when: When, stream: bool) {
+        let mut body = self.request.clone();
+        body["stream"] = json!(stream);
+        if stream {
+            body["model"] = json!("synthetic-model");
+            body["max_tokens"] = json!(32);
+            body["temperature"] = json!(0.25);
+        }
+        let mut when = when.method(POST).path(self.path).json_body(body);
+        for &(name, value) in self.headers {
+            when = when.header(name, value);
+        }
+    }
+}
+
+fn completion_cases() -> [CompletionCase; 2] {
+    [
+        CompletionCase {
+            provider: openai,
+            path: "/v1/chat/completions",
+            headers: &[("authorization", "Bearer test-key")],
+            request: json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": "Say hello"}]
+            }),
+            response: json!({
+                "model": "provider-model",
+                "choices": [
+                    {"message": {"content": "Hello"}, "finish_reason": "stop"},
+                    {"message": {"content": "ignored"}}
+                ]
+            }),
+            finish_reason: "stop",
+            sse: concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+            ),
+        },
+        CompletionCase {
+            provider: anthropic,
+            path: "/v1/messages",
+            headers: &[
+                ("x-api-key", "test-key"),
+                ("anthropic-version", "2023-06-01"),
+            ],
+            request: json!({
+                "model": "claude-3-5-haiku-latest",
+                "max_tokens": 1024,
+                "messages": [
+                    {"role": "user", "content": [{"type": "text", "text": "Say hello"}]}
+                ]
+            }),
+            response: json!({
+                "model": "provider-model", "stop_reason": "end_turn",
+                "content": [{"text": "Hel"}, {}, {"text": "lo"}]
+            }),
+            finish_reason: "end_turn",
+            sse: concat!(
+                "event: content_block_delta\ndata: {\"delta\":{\"text\":\"Hel\"}}\n\n",
+                "event: content_block_delta\ndata: {\"delta\":{\"text\":\"lo\"}}\n\n",
+                "event: message_stop\ndata: {}\n\n"
+            ),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn completions_preserve_request_fields_and_ordered_stream_results() {
+    for case in completion_cases() {
+        let server = MockServer::start_async().await;
+        let completion = server
+            .mock_async(|when, then| {
+                case.expect_request(when, false);
+                then.status(200).json_body(case.response.clone());
+            })
+            .await;
+        let stream = server
+            .mock_async(|when, then| {
+                case.expect_request(when, true);
+                then.status(200)
+                    .header("content-type", "text/event-stream")
+                    .body(case.sse);
+            })
+            .await;
+        let provider = (case.provider)(server.base_url());
+
+        assert_eq!(
+            provider.generate(request()).await.unwrap(),
+            GenerateResponse {
+                content: "Hello".into(),
+                model: Some("provider-model".into()),
+                finish_reason: Some(case.finish_reason.into()),
+            },
+            "{}",
+            provider.name()
+        );
+        assert_eq!(
+            collect_chunks(
+                provider.as_ref(),
+                GenerateRequest {
+                    model: Some("synthetic-model".into()),
+                    max_tokens: Some(32),
+                    temperature: Some(0.25),
+                    ..request()
+                }
+            )
+            .await,
+            [
+                Ok(StreamChunk::Delta { text: "Hel".into() }),
+                Ok(StreamChunk::Delta { text: "lo".into() }),
+                Ok(StreamChunk::Done),
+            ],
+            "{}",
+            provider.name()
+        );
+        completion.assert_async().await;
+        stream.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn completion_errors_preserve_status_and_body() {
+    let failures = [
+        (
+            400,
+            r#"{"type":"error","error":{"message":"invalid request"}}"#,
+            "invalid request",
+        ),
+        (
+            429,
+            r#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#,
+            "rate limited",
+        ),
+        (502, "upstream unavailable\n", "upstream unavailable\n"),
+        (
+            503,
+            r#"{"error":{"message":42}}"#,
+            r#"{"error":{"message":42}}"#,
+        ),
+    ];
+    for case in completion_cases() {
+        let server = MockServer::start_async().await;
+        let provider = (case.provider)(server.base_url());
+        for (status, body, expected) in failures {
+            let mock = server
+                .mock_async(|when, then| {
+                    case.expect_request(when, false);
+                    then.status(status).body(body);
+                })
+                .await;
+            assert_eq!(
+                provider.generate(request()).await,
+                Err(ProviderError::HttpStatus {
+                    status,
+                    body: expected.into(),
+                }),
+                "{}",
+                provider.name()
+            );
+            mock.assert_async().await;
+            mock.delete_async().await;
+        }
+        let malformed = server
+            .mock_async(|when, then| {
+                case.expect_request(when, false);
+                then.status(200).body("invalid JSON");
+            })
+            .await;
+        assert!(matches!(
+            provider.generate(request()).await,
+            Err(ProviderError::Decode(_))
+        ));
+        malformed.assert_async().await;
+        assert!(matches!(
+            (case.provider)("invalid-url".into())
+                .generate(request())
+                .await,
+            Err(ProviderError::Transport(_))
+        ));
+    }
 }
 
 #[tokio::test]
@@ -78,6 +287,32 @@ async fn first_error_terminates_without_a_done_chunk() {
             && matches!(malformed_gemini, [Err(ProviderError::Decode(_))]),
         "{results:?}",
     );
+}
+
+#[tokio::test]
+async fn anthropic_preserves_malformed_error_diagnostics() {
+    for (body, expected) in [
+        ("null", "expected struct AnthropicErrorEnvelope"),
+        (r#"{"error":null}"#, "expected struct AnthropicErrorDetail"),
+        (
+            "[]",
+            "expected struct AnthropicErrorEnvelope with 1 element",
+        ),
+        (
+            r#"{"error":[]}"#,
+            "expected struct AnthropicErrorDetail with 1 element",
+        ),
+    ] {
+        let sse = format!("event: error\ndata: {body}\n\nevent: message_stop\ndata: {{}}\n\n");
+        let result = chunks(anthropic, &sse).await;
+        assert!(
+            matches!(
+                result.as_slice(),
+                [Err(ProviderError::Decode(message))] if message.contains(expected)
+            ),
+            "{result:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -133,15 +368,9 @@ async fn gemini_keeps_all_parts_before_finish_even_in_one_frame() {
         Ok(StreamChunk::Delta { text: "lo".into() }),
         Ok(StreamChunk::Done),
     ];
-    assert_eq!(chunks(gemini, body).await, expected);
-    assert_eq!(
-        chunks(
-            |base| Box::new(nexis_ai::mcp::GeminiProvider::new("test-key").with_base_url(base)),
-            body,
-        )
-        .await,
-        expected
-    );
+    for (name, make_provider) in GEMINI_PROVIDERS {
+        assert_eq!(chunks(make_provider, body).await, expected, "{name}");
+    }
 }
 
 #[test]
@@ -163,15 +392,55 @@ fn gemini_public_types_allow_distinct_trait_impls() {
 }
 
 #[tokio::test]
+async fn gemini_completions_preserve_model_and_candidates() {
+    let multipart = json!([{"text": "Hel"}, {"text": "lo"}]);
+    let candidates = json!([{"content": {"parts": multipart}, "finishReason": "STOP"}]);
+    let cases = [
+        (json!({"candidates": candidates}), Some("Hello")),
+        (json!({}), None),
+        (json!({"candidates": []}), None),
+    ];
+    let prompt = json!({"role": "user", "parts": [{"text": "Say hello"}]});
+    let models = [
+        (None, "gemini-1.5-flash"),
+        (Some("test-model"), "test-model"),
+    ];
+    let missing = ProviderError::Decode("missing candidate in response".into());
+    let server = MockServer::start_async().await;
+    for (input_model, model) in models {
+        for (body, content) in &cases {
+            let mock = server
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path(format!("/v1beta/models/{model}:generateContent"))
+                        .query_param("key", "test-key")
+                        .json_body(json!({"contents": [prompt], "generationConfig": {}}));
+                    then.status(200).json_body(body.clone());
+                })
+                .await;
+            let expected = content
+                .map(|content| GenerateResponse {
+                    content: content.into(),
+                    model: Some(model.into()),
+                    finish_reason: Some("STOP".into()),
+                })
+                .ok_or_else(|| missing.clone());
+            for (name, make_provider) in GEMINI_PROVIDERS {
+                let mut input = request();
+                input.model = input_model.map(str::to_owned);
+                let result = make_provider(server.base_url()).generate(input).await;
+                assert_eq!(result, expected, "{name}: model={model}, body={body}");
+            }
+            mock.assert_calls_async(GEMINI_PROVIDERS.len()).await;
+            mock.delete_async().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn gemini_textless_completion_preserves_generated_prefixes() {
     use std::fmt::Write;
 
-    let providers: [(_, ProviderFactory); 2] = [
-        ("nexis-mcp", gemini),
-        ("nexis-ai", |base| {
-            Box::new(nexis_ai::mcp::GeminiProvider::new("test-key").with_base_url(base))
-        }),
-    ];
     let terminals = [
         r#"{"finishReason":"STOP"}"#,
         r#"{"content":{},"finishReason":"STOP"}"#,
@@ -201,7 +470,7 @@ async fn gemini_textless_completion_preserves_generated_prefixes() {
             .collect();
         for terminal in terminals {
             let body = format!("{prefix}data: {{\"candidates\":[{terminal}]}}\n\n{tail}\n\n");
-            for (provider, make_provider) in providers {
+            for (provider, make_provider) in GEMINI_PROVIDERS {
                 assert_eq!(
                     chunks(make_provider, &body).await,
                     expected,
