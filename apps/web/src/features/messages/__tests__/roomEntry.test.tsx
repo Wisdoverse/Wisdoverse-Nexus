@@ -89,7 +89,7 @@ describe('room entry', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }))
   }
 
-  it('sends trimmed drafts by click and Enter and keeps a new draft through confirmation', async () => {
+  it.each(['success', 'failure'] as const)('sends trimmed drafts and keeps a new draft after a send %s', async (outcome) => {
     const input = await mountActiveRoom()
     const first = deferResponse()
     const second = deferResponse()
@@ -112,8 +112,11 @@ describe('room entry', () => {
     expect(input.value).toBe('')
 
     await act(async () => typeDraft(input, '  Second message  '))
-    await act(async () => first.resolve({ ...saved, text: 'First message' }))
-    expect(input.value).toBe('  Second message  ')
+    await act(async () => {
+      if (outcome === 'success') first.resolve({ ...saved, text: 'First message' })
+      else first.reject(new Error('Send unavailable'))
+    })
+    expect(container.querySelector('input')?.value).toBe('  Second message  ')
 
     await act(async () => pressEnter(input, { isComposing: true }))
     expect(httpClient.post).toHaveBeenCalledTimes(1)

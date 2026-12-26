@@ -193,8 +193,11 @@ versions. Breaking changes must be called out in release notes.
 
 - Web skips messages that another reconnect has already confirmed.
   Failed sends keep their original retry key.
+  Messages sent at the same instant get distinct keys within one tab.
+  A failing subscriber no longer requeues a confirmed send or blocks a retry.
 
 - Web and mobile ignore late history and send results after you leave a room.
+  Only the latest history request can update the room during a visit.
   Web stops sending the previous room's queue when you switch rooms.
 
 - In-memory room deletion removes the room, messages, invitations and

@@ -20,7 +20,7 @@ interface MessagesState {
   sendMessage: (roomId: string, text: string) => Promise<void>
 }
 
-let roomVisit = { historyRequest: 0 }
+let roomVisit = { historyRequest: Symbol() }
 
 const emptyRoom = {
   messages: [],
@@ -34,12 +34,12 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   activeRoomId: null,
   connectionState: 'disconnected',
   connect: (roomId) => {
-    roomVisit = { historyRequest: 0 }
+    roomVisit = { historyRequest: Symbol() }
     set({ ...emptyRoom, activeRoomId: roomId, connectionState: 'connecting' })
     wsClient.connect(roomId)
   },
   disconnect: () => {
-    roomVisit = { historyRequest: 0 }
+    roomVisit = { historyRequest: Symbol() }
     wsClient.disconnect()
     set({ ...emptyRoom, activeRoomId: null, connectionState: 'disconnected' })
   },
@@ -54,15 +54,15 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   fetchMessages: async (roomId) => {
     const { activeRoomId } = get()
     if (activeRoomId !== null && activeRoomId !== roomId) return
-    const visit = roomVisit
-    const request = ++visit.historyRequest
+    const request = Symbol()
+    roomVisit.historyRequest = request
     set({ loading: true, error: null })
     try {
       const response = await messagesApi.list(roomId)
-      if (visit !== roomVisit || request !== visit.historyRequest) return
+      if (request !== roomVisit.historyRequest) return
       set((state) => ({ messages: mergeMessageHistory(response.data, state.messages), loading: false }))
     } catch {
-      if (visit !== roomVisit || request !== visit.historyRequest) return
+      if (request !== roomVisit.historyRequest) return
       set({ error: 'Failed to fetch messages', loading: false })
     }
   },

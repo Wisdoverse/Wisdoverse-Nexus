@@ -72,10 +72,15 @@ Leaving ends the visit. An automatic WebSocket reconnect keeps the visit and
 the Web retry queue. A write already sent to the gateway can still commit.
 The next history read can recover it.
 
-Each history request records its visit and its position in that visit.
-Only the latest request in the current visit can update messages or report
-a history failure. Each send and queued retry also checks its original visit
-before updating the store. A previous retry loop stops before the next write.
+Only the latest history request in the current visit can update messages
+or report a failure. Each request stores a fresh `Symbol()` before it starts.
+Another refresh, room change or disconnect replaces that symbol. A completion
+checks identity before it updates the store, with no await between those steps.
+The store never reuses an earlier symbol. A numeric counter loses
+this guarantee because JavaScript rounds both 2⁵³ and 2⁵³ + 1 to 2⁵³.
+
+Each send and queued retry checks its original visit before updating the
+store. A previous retry loop stops before the next write.
 
 Two reconnects can process the same Web queue while a send is pending.
 Suppose one loop waits for A and another confirms B. The first loop used
@@ -87,17 +92,34 @@ the mark and permits another attempt with the original retry key. Success
 removes the entry from the queue and keeps the mark while any loop holds
 the entry. These steps preserve at most one outstanding replay per entry
 and prevent a new replay after confirmation. The argument assumes one
-Web store and stable entry identity. The gateway still handles retries
-after a lost response.
+Web store and stable entry identity. A store-wide integer sequence gives
+each new local message a distinct retry key even if two sends share a clock
+reading and random suffix. This guarantee covers one loaded Web module.
+Across tabs and reloads, keys still rely on the clock and random suffix.
+The gateway handles retries after a lost response.
+
+The store records the result before notifying subscribers. A subscriber
+exception can interrupt a loop. It cannot turn a confirmed write into a
+failed send or prevent a later loop from retrying a failed write.
+
+The [queue model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/web_queue_retry.smt2)
+checks the initial state and each replay, failure and confirmation for one
+entry. It also recovers the old counterexample when confirmation clears the
+mark. It does not model server commits or promise eventual delivery.
 
 The Web message input owns its draft. Enter during text composition leaves
 the draft in place. Enter after composition and the Send button both trim
 the text and clear a nonblank draft before dispatch. A refresh or a late
 acknowledgement leaves the next draft intact. Navigation resets the input.
 
-The shared tests in `packages/client-core/tests/history.ts` reorder success
-and failure across refresh, departure and return. The app tests also cover
-late acknowledgements, unread counts and queued sends.
+The shared tests in `packages/client-core/tests/history.ts` check both stores.
+For each of 225 pairs of lists with up to three rows and two possible IDs,
+they compare two refreshes with a direct list scan. Another 72 cases vary
+the completion order of three requests, their results and whether the user
+stays, returns or disconnects. Four more cases let a stale request settle
+before another fetch begins. The Web tests also force retry key collisions
+in the old generator and throw from a subscriber after direct and queued
+sends succeed or fail.
 
 ### CLI room recovery
 
