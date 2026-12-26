@@ -12,14 +12,16 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthenticatedUser;
+use crate::handlers::error_response;
 use crate::metrics::{
-    MESSAGES_SENT, OPERATION_ERRORS_TOTAL, OPERATION_LATENCY, OPERATION_THROUGHPUT_TOTAL,
-    ROOMS_ACTIVE, ROOMS_CREATED_TOTAL,
+    record_operation_error, record_operation_success, MESSAGES_SENT, OPERATION_ERRORS_TOTAL,
+    OPERATION_THROUGHPUT_TOTAL, ROOMS_ACTIVE, ROOMS_CREATED_TOTAL,
 };
 
 use super::application::{
     CreateRoomCommand, InviteMemberCommand, RoomApplication, RoomCommandError, SendMessageCommand,
 };
+use super::domain::StoredMessage;
 
 /// State required by the room HTTP interface.
 #[async_trait::async_trait]
@@ -61,23 +63,35 @@ struct SendMessageRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct MessageResponse {
+struct MessageResponse<'a> {
     id: String,
     #[serde(rename = "roomId")]
-    room_id: String,
+    room_id: &'a str,
     sender: String,
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
 }
 
+impl<'a> MessageResponse<'a> {
+    fn new(room_id: &'a str, message: StoredMessage) -> Self {
+        Self {
+            id: message.id,
+            room_id,
+            sender: message.sender,
+            text: message.text,
+            reply_to: message.reply_to,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
-struct RoomInfoResponse {
-    id: String,
+struct RoomInfoResponse<'a> {
+    id: &'a str,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     topic: Option<String>,
-    messages: Vec<MessageResponse>,
+    messages: Vec<MessageResponse<'a>>,
     #[cfg(feature = "multi-tenant")]
     #[serde(skip_serializing_if = "Option::is_none")]
     tenant_id: Option<String>,
@@ -117,42 +131,6 @@ struct ListRoomsQuery {
     limit: Option<usize>,
     #[serde(default)]
     offset: Option<usize>,
-}
-
-mod error_codes {
-    pub const BAD_REQUEST: &str = "BAD_REQUEST";
-    pub const NOT_FOUND: &str = "NOT_FOUND";
-    pub const SERVICE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ErrorResponse {
-    error: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
-}
-
-impl ErrorResponse {
-    fn bad_request(message: impl Into<String>) -> Self {
-        Self {
-            error: message.into(),
-            code: Some(error_codes::BAD_REQUEST),
-        }
-    }
-
-    fn not_found(message: impl Into<String>) -> Self {
-        Self {
-            error: message.into(),
-            code: Some(error_codes::NOT_FOUND),
-        }
-    }
-
-    fn service_unavailable(message: impl Into<String>) -> Self {
-        Self {
-            error: message.into(),
-            code: Some(error_codes::SERVICE_UNAVAILABLE),
-        }
-    }
 }
 
 /// Build room and message routes.
@@ -195,64 +173,45 @@ async fn supported_mode(request: axum::extract::Request, next: axum::middleware:
     next.run(request).await
 }
 
-fn record_operation_success(operation: &str, start: Instant) {
-    OPERATION_THROUGHPUT_TOTAL
-        .with_label_values(&[operation])
-        .inc();
-    OPERATION_LATENCY
-        .with_label_values(&[operation])
-        .observe(start.elapsed().as_secs_f64());
-}
-
-fn record_operation_error(operation: &str, error_type: &str, start: Instant) {
-    OPERATION_ERRORS_TOTAL
-        .with_label_values(&[operation, error_type])
-        .inc();
-    OPERATION_LATENCY
-        .with_label_values(&[operation])
-        .observe(start.elapsed().as_secs_f64());
-}
-
 fn room_command_error_response(
     operation: &str,
-    error: RoomCommandError,
+    error: &RoomCommandError,
     started: Instant,
 ) -> Response {
-    let (status, body, error_type) = match error {
+    let (status, code, message, error_type) = match error {
         RoomCommandError::Forbidden => (
             StatusCode::FORBIDDEN,
-            ErrorResponse {
-                error: "room access denied".to_string(),
-                code: Some("FORBIDDEN"),
-            },
+            "FORBIDDEN",
+            "room access denied",
             "forbidden",
         ),
         RoomCommandError::Conflict => (
             StatusCode::CONFLICT,
-            ErrorResponse {
-                error: "retry key already used for different content".to_string(),
-                code: Some("CONFLICT"),
-            },
+            "CONFLICT",
+            "retry key already used for different content",
             "conflict",
         ),
         RoomCommandError::Validation(message) => (
             StatusCode::BAD_REQUEST,
-            ErrorResponse::bad_request(message),
+            "BAD_REQUEST",
+            message.as_str(),
             "validation",
         ),
         RoomCommandError::RoomNotFound => (
             StatusCode::NOT_FOUND,
-            ErrorResponse::not_found("room not found"),
+            "NOT_FOUND",
+            "room not found",
             "room_not_found",
         ),
         RoomCommandError::ServiceUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
-            ErrorResponse::service_unavailable("service unavailable"),
+            "SERVICE_UNAVAILABLE",
+            "service unavailable",
             "unavailable",
         ),
     };
     record_operation_error(operation, error_type, started);
-    (status, Json(body)).into_response()
+    error_response(status, code, message)
 }
 
 #[tracing::instrument(
@@ -281,7 +240,7 @@ where
 
     let room = match state.rooms().create_room(command).await {
         Ok(room) => room,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
 
     let response = CreateRoomResponse {
@@ -317,7 +276,7 @@ where
         .authorize(&payload.room_id, &user.member_id, false)
         .await
     {
-        return room_command_error_response(operation, error, started);
+        return room_command_error_response(operation, &error, started);
     }
     let room_id = payload.room_id.clone();
     let command = SendMessageCommand {
@@ -333,16 +292,10 @@ where
         .await
     {
         Ok(message) => message,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
 
-    let response = MessageResponse {
-        id: message.id,
-        room_id,
-        sender: message.sender,
-        text: message.text,
-        reply_to: message.reply_to,
-    };
+    let response = MessageResponse::new(&room_id, message);
 
     MESSAGES_SENT.inc();
     record_operation_success(operation, started);
@@ -367,23 +320,17 @@ where
     let operation = "get_room";
     let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
 
     let room = details.room;
     let messages = details
         .messages
         .into_iter()
-        .map(|message| MessageResponse {
-            id: message.id,
-            room_id: room.id.clone(),
-            sender: message.sender,
-            text: message.text,
-            reply_to: message.reply_to,
-        })
+        .map(|message| MessageResponse::new(&room.id, message))
         .collect();
     let response = RoomInfoResponse {
-        id: room.id,
+        id: &room.id,
         name: room.name,
         topic: room.topic,
         messages,
@@ -407,18 +354,12 @@ where
     let operation = "list_messages";
     let details = match state.rooms().get_room_for(&id, &user.member_id).await {
         Ok(details) => details,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
     let messages: Vec<_> = details
         .messages
         .into_iter()
-        .map(|message| MessageResponse {
-            id: message.id,
-            room_id: id.clone(),
-            sender: message.sender,
-            text: message.text,
-            reply_to: message.reply_to,
-        })
+        .map(|message| MessageResponse::new(&id, message))
         .collect();
     record_operation_success(operation, started);
     (StatusCode::OK, Json(messages)).into_response()
@@ -441,7 +382,7 @@ where
     let started = Instant::now();
     let operation = "invite_member";
     if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
-        return room_command_error_response(operation, error, started);
+        return room_command_error_response(operation, &error, started);
     }
     let result = match state
         .rooms()
@@ -452,7 +393,7 @@ where
         .await
     {
         Ok(result) => result,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
 
     let response = InviteMemberResponse {
@@ -487,7 +428,7 @@ where
         .await
     {
         Ok(result) => result,
-        Err(error) => return room_command_error_response(operation, error, started),
+        Err(error) => return room_command_error_response(operation, &error, started),
     };
 
     let rooms = result
@@ -526,10 +467,10 @@ where
     let started = Instant::now();
     let operation = "delete_room";
     if let Err(error) = state.rooms().authorize(&id, &user.member_id, true).await {
-        return room_command_error_response(operation, error, started);
+        return room_command_error_response(operation, &error, started);
     }
     if let Err(error) = state.delete_room_data(&id).await {
-        return room_command_error_response(operation, error, started);
+        return room_command_error_response(operation, &error, started);
     }
 
     record_operation_success(operation, started);

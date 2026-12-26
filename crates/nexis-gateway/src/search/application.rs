@@ -94,30 +94,12 @@ mod tests {
     use super::super::service::{SearchResponse, SearchResultItem};
     use super::*;
 
-    struct StubSearchService {
-        response: SearchMessagesResult,
-    }
+    struct StubSearchService(Vec<SearchResultItem>);
 
     #[async_trait]
     impl SearchService for StubSearchService {
         async fn search(&self, request: SearchRequest) -> Result<SearchResponse, SearchError> {
-            Ok(SearchResponse {
-                query: request.query,
-                results: self
-                    .response
-                    .results
-                    .iter()
-                    .map(|item| SearchResultItem {
-                        id: item.id,
-                        score: item.score,
-                        content: Some(item.content.clone()),
-                        room_id: item.room_id,
-                        metadata: serde_json::Value::Null,
-                    })
-                    .collect(),
-                total: self.response.total,
-                truncated: false,
-            })
+            Ok(SearchResponse::new(request.query, self.0.clone()))
         }
 
         async fn search_in_room(
@@ -133,13 +115,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_messages_rejects_blank_query() {
-        let application = SearchApplication::new(Arc::new(StubSearchService {
-            response: SearchMessagesResult {
-                query: String::new(),
-                results: Vec::new(),
-                total: 0,
-            },
-        }));
+        let application = SearchApplication::new(Arc::new(StubSearchService(Vec::new())));
 
         let result = application
             .search_messages(SearchMessagesQuery {
@@ -157,18 +133,18 @@ mod tests {
     async fn search_messages_maps_service_results() {
         let id = Uuid::new_v4();
         let room_id = Uuid::new_v4();
-        let application = SearchApplication::new(Arc::new(StubSearchService {
-            response: SearchMessagesResult {
-                query: "rust".to_string(),
-                total: 1,
-                results: vec![SearchMessagesResultItem {
-                    id,
-                    score: 0.91,
-                    content: "rust message".to_string(),
-                    room_id: Some(room_id),
-                }],
-            },
-        }));
+        let item = SearchResultItem {
+            id,
+            score: 0.91,
+            content: Some("rust message".into()),
+            room_id: Some(room_id),
+            metadata: serde_json::Value::Null,
+        };
+        let empty = SearchResultItem {
+            content: None,
+            ..item.clone()
+        };
+        let application = SearchApplication::new(Arc::new(StubSearchService(vec![empty, item])));
 
         let result = application
             .search_messages(SearchMessagesQuery {

@@ -104,6 +104,16 @@ CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issue
 Keep `api_integration` in its own test process. It checks seven room
 operation counters before and after the first successful requests.
 The API and boundary tests share request builders in `tests/common`.
+The search boundary cases check both `GET` with `q` and `POST` with `query`.
+They compare response bodies for successful, blank and rejected queries,
+an unavailable service, and errors from the embedding and vector providers.
+The live M1 test compares message fields across the HTTP acknowledgement,
+room details and history, including a WebSocket reply.
+
+Run `cargo test --locked -p nexis-gateway --test collaboration_integration`
+to check the six collaboration routes that changed in #55. The tests send
+one-byte, ordinary and 128-byte IDs through the router. Each response must
+use the ID in the path, even when the body names another resource.
 
 The `ws_integration_test` target checks delivery to two humans and to
 a human and an AI. It also checks room membership and connection replacement.

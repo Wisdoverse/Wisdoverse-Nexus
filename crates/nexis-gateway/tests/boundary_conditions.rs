@@ -4,13 +4,83 @@ mod http;
 mod rooms;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use http::auth_header;
-use nexis_gateway::build_routes;
-use rooms::{create_room, get_room, send_message};
+use http::{auth_header, json_body, send};
+use nexis_gateway::{
+    build_routes, router::build_routes_with_search, search::SearchError, SearchRequest,
+    SearchResponse, SearchService,
+};
+use rooms::{create_room, get_room, json_request, send_message};
+use serde_json::json;
+use uuid::Uuid;
 
 const SUBJECT: &str = "boundary-user";
 const TOPIC: &str = "boundary-tests";
+
+struct TestSearch;
+
+#[async_trait::async_trait]
+impl SearchService for TestSearch {
+    async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SearchError> {
+        assert_eq!(req.limit, Some(10));
+        match req.query.as_str() {
+            "invalid" => Err(SearchError::InvalidQuery(req.query)),
+            "embedding" => Err(SearchError::EmbeddingError(req.query)),
+            "vector" => Err(SearchError::VectorError(req.query)),
+            _ => Ok(SearchResponse::new(req.query, vec![])),
+        }
+    }
+
+    async fn search_in_room(
+        &self,
+        _: &str,
+        _: Uuid,
+        _: usize,
+    ) -> Result<SearchResponse, SearchError> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn search_get_and_post_preserve_their_http_contracts() {
+    let auth = auth_header(SUBJECT);
+    let configured = build_routes_with_search(Arc::new(TestSearch));
+    let disabled = build_routes();
+    let internal = "An internal error occurred. Please try again later.";
+    for (query, status, code, error) in [
+        ("synthetic", 200, "", ""),
+        ("", 400, "INVALID_QUERY", "Query cannot be empty"),
+        ("invalid", 400, "INVALID_QUERY", "Invalid search query"),
+        ("embedding", 500, "INTERNAL_ERROR", internal),
+        ("vector", 500, "INTERNAL_ERROR", internal),
+    ] {
+        for method in ["GET", "POST"] {
+            let request = || match method {
+                "GET" => json_request(method, &format!("/v1/search?q={query}"), &auth, ""),
+                _ => json_request(
+                    method,
+                    "/v1/search",
+                    &auth,
+                    json!({"query":query}).to_string(),
+                ),
+            };
+            let expected = match (method, query) {
+                (_, "synthetic") => json!({"query":query, "results":[], "total":0}),
+                ("GET", "") => json!({"error":"Query parameter 'q' is required", "code":code}),
+                _ => json!({"error":error, "code":code}),
+            };
+            assert_eq!(
+                json_body(send(&configured, request(), status).await).await,
+                expected
+            );
+            assert_eq!(
+                json_body(send(&disabled, request(), 503).await).await,
+                json!({"error":"Search service not configured", "code":"SEARCH_UNAVAILABLE"})
+            );
+        }
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_room_creates_return_distinct_ids() {
