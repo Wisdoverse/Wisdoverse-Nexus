@@ -8,21 +8,24 @@ use std::env;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::{AIProvider, ProviderError};
+use crate::{AIProvider, MockProvider, ProviderError};
 
 /// Provider registry for managing multiple AI providers
+#[derive(Default)]
 pub struct ProviderRegistry {
-    providers: RwLock<HashMap<String, Arc<dyn AIProvider>>>,
-    default_provider: RwLock<Option<String>>,
+    state: RwLock<State>,
+}
+
+#[derive(Default)]
+struct State {
+    by_name: HashMap<String, Arc<dyn AIProvider>>,
+    default_provider: Option<String>,
 }
 
 impl ProviderRegistry {
     /// Create a new empty registry
     pub fn new() -> Self {
-        Self {
-            providers: RwLock::new(HashMap::new()),
-            default_provider: RwLock::new(None),
-        }
+        Self::default()
     }
 
     /// Create and configure registry from environment variables
@@ -34,9 +37,8 @@ impl ProviderRegistry {
     ///
     /// At least one API key must be provided for non-mock providers.
     pub fn from_env() -> Self {
-        let registry = Self::new();
+        let mut state = State::default();
 
-        // Register providers based on available API keys
         if let Ok(api_key) = env::var("OPENAI_API_KEY") {
             let provider = crate::providers::OpenAIProvider::new(
                 api_key,
@@ -44,11 +46,9 @@ impl ProviderRegistry {
                     .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
                 env::var("OPENAI_DEFAULT_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
             );
-            // Synchronously register (from_env is not async)
-            // We'll use try_write and ignore if it fails
-            if let Ok(mut providers) = registry.providers.try_write() {
-                providers.insert("openai".to_string(), Arc::new(provider));
-            }
+            state
+                .by_name
+                .insert("openai".to_string(), Arc::new(provider));
         }
 
         if let Ok(api_key) = env::var("ANTHROPIC_API_KEY") {
@@ -59,220 +59,169 @@ impl ProviderRegistry {
                 env::var("ANTHROPIC_DEFAULT_MODEL")
                     .unwrap_or_else(|_| "claude-3-5-sonnet-20241022".to_string()),
             );
-            if let Ok(mut providers) = registry.providers.try_write() {
-                providers.insert("anthropic".to_string(), Arc::new(provider));
-            }
+            state
+                .by_name
+                .insert("anthropic".to_string(), Arc::new(provider));
         }
 
-        // Register mock provider (always available as fallback)
-        {
-            let mock_provider = crate::MockProvider::new();
-            if let Ok(mut providers) = registry.providers.try_write() {
-                providers.insert("mock".to_string(), Arc::new(mock_provider));
-            }
-        }
+        state
+            .by_name
+            .insert("mock".to_string(), Arc::new(MockProvider::new()));
+        state.default_provider = Some(env::var("NEXIS_DEFAULT_PROVIDER").unwrap_or_else(|_| {
+            ["openai", "anthropic"]
+                .into_iter()
+                .find(|name| state.by_name.contains_key(*name))
+                .unwrap_or("mock")
+                .to_string()
+        }));
 
-        // Set default provider
-        if let Ok(default) = env::var("NEXIS_DEFAULT_PROVIDER") {
-            if let Ok(mut default_provider) = registry.default_provider.try_write() {
-                *default_provider = Some(default);
-            }
-        } else {
-            // Auto-select default: openai > anthropic > mock
-            if let Ok(mut default_provider) = registry.default_provider.try_write() {
-                if env::var("OPENAI_API_KEY").is_ok() {
-                    *default_provider = Some("openai".to_string());
-                } else if env::var("ANTHROPIC_API_KEY").is_ok() {
-                    *default_provider = Some("anthropic".to_string());
-                } else {
-                    *default_provider = Some("mock".to_string());
-                }
-            }
+        Self {
+            state: RwLock::new(state),
         }
-
-        registry
     }
 
     /// Register a provider
     pub async fn register(&self, name: impl Into<String>, provider: Arc<dyn AIProvider>) {
         let name = name.into();
-        let mut providers = self.providers.write().await;
+        let mut state = self.state.write().await;
 
-        // Set as default if this is the first provider
-        if providers.is_empty() {
-            let mut default = self.default_provider.write().await;
-            *default = Some(name.clone());
+        if state.by_name.is_empty() {
+            state.default_provider = Some(name.clone());
         }
 
-        providers.insert(name, provider);
+        state.by_name.insert(name, provider);
     }
 
     /// Get a provider by name
     pub async fn get(&self, name: &str) -> Option<Arc<dyn AIProvider>> {
-        let providers = self.providers.read().await;
-        providers.get(name).cloned()
+        self.state.read().await.by_name.get(name).cloned()
     }
 
     /// Get the default provider
     pub async fn get_default(&self) -> Option<Arc<dyn AIProvider>> {
-        let default = self.default_provider.read().await;
-        if let Some(name) = default.as_ref() {
-            self.get(name).await
-        } else {
-            None
-        }
+        let state = self.state.read().await;
+        state
+            .default_provider
+            .as_ref()
+            .and_then(|name| state.by_name.get(name))
+            .cloned()
     }
 
     /// Set the default provider
     pub async fn set_default(&self, name: &str) -> Result<(), ProviderError> {
-        let providers = self.providers.read().await;
+        let mut state = self.state.write().await;
 
-        if !providers.contains_key(name) {
+        if !state.by_name.contains_key(name) {
             return Err(ProviderError::Message(format!(
                 "Provider '{}' not found",
                 name
             )));
         }
 
-        let mut default = self.default_provider.write().await;
-        *default = Some(name.to_string());
-
+        state.default_provider = Some(name.to_string());
         Ok(())
     }
 
     /// List all registered providers
     pub async fn list(&self) -> Vec<String> {
-        let providers = self.providers.read().await;
-        providers.keys().cloned().collect()
+        self.state.read().await.by_name.keys().cloned().collect()
     }
 
-    /// Check health of all providers
+    /// Report which providers are registered. This performs no network probes.
     pub async fn health_check(&self) -> HashMap<String, bool> {
-        let providers = self.providers.read().await;
-        let mut results = HashMap::new();
-
-        for (name, provider) in providers.iter() {
-            // Simple health check: try to get the provider name
-            // In production, you might want to make a lightweight API call
-            let healthy = Arc::strong_count(provider) > 0;
-            results.insert(name.clone(), healthy);
-        }
-
-        results
-    }
-}
-
-impl Default for ProviderRegistry {
-    fn default() -> Self {
-        Self::new()
+        self.state
+            .read()
+            .await
+            .by_name
+            .keys()
+            .map(|name| (name.clone(), true))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
     use super::*;
-    use crate::{GenerateRequest, GenerateResponse, ProviderStream};
-    use async_trait::async_trait;
 
-    #[derive(Debug)]
-    struct MockProvider {
-        name: &'static str,
-    }
+    #[tokio::test]
+    async fn first_registration_supplies_default_until_selection_changes() {
+        let registry = ProviderRegistry::new();
+        let a: Arc<dyn AIProvider> = Arc::new(MockProvider::new());
+        let b: Arc<dyn AIProvider> = Arc::new(MockProvider::new());
 
-    #[async_trait]
-    impl AIProvider for MockProvider {
-        fn name(&self) -> &'static str {
-            self.name
-        }
+        assert!(registry.get_default().await.is_none());
+        assert_eq!(
+            registry.set_default("missing").await,
+            Err(ProviderError::Message(
+                "Provider 'missing' not found".into()
+            ))
+        );
+        assert!(registry.get_default().await.is_none());
+        assert!(registry.get("b").await.is_none());
 
-        async fn generate(&self, _req: GenerateRequest) -> Result<GenerateResponse, ProviderError> {
-            Ok(GenerateResponse {
-                content: "mock response".to_string(),
-                model: Some("mock".to_string()),
-                finish_reason: None,
-            })
-        }
+        registry.register("a", Arc::clone(&a)).await;
+        assert!(Arc::ptr_eq(&registry.get_default().await.unwrap(), &a));
 
-        async fn generate_stream(
-            &self,
-            _req: GenerateRequest,
-        ) -> Result<ProviderStream, ProviderError> {
-            unimplemented!()
-        }
+        registry.register("b", Arc::clone(&b)).await;
+        assert!(Arc::ptr_eq(&registry.get("b").await.unwrap(), &b));
+        assert!(Arc::ptr_eq(&registry.get_default().await.unwrap(), &a));
+
+        registry.set_default("b").await.unwrap();
+        assert!(Arc::ptr_eq(&registry.get_default().await.unwrap(), &b));
+
+        let mut names = registry.list().await;
+        names.sort();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(
+            registry.health_check().await,
+            HashMap::from([("a".to_string(), true), ("b".to_string(), true)])
+        );
     }
 
     #[tokio::test]
-    async fn register_and_get_provider() {
-        let registry = ProviderRegistry::new();
-        let provider = Arc::new(MockProvider { name: "test" });
+    async fn queued_selection_registration_and_lookup_all_complete() {
+        let previous: Arc<dyn AIProvider> = Arc::new(MockProvider::new());
+        let a: Arc<dyn AIProvider> = Arc::new(MockProvider::new());
+        let incoming: Arc<dyn AIProvider> = Arc::new(MockProvider::new());
 
-        registry.register("test", provider).await;
+        for (selected_name, registered_name, expected_selection, expected_provider) in [
+            ("a", "b", Ok(()), &a),
+            ("a", "a", Ok(()), &incoming),
+            (
+                "missing",
+                "b",
+                Err(ProviderError::Message(
+                    "Provider 'missing' not found".to_string(),
+                )),
+                &previous,
+            ),
+        ] {
+            let registry = ProviderRegistry::new();
+            registry.register("previous", Arc::clone(&previous)).await;
+            registry.register("a", Arc::clone(&a)).await;
 
-        let retrieved = registry.get("test").await;
-        assert!(retrieved.is_some());
-        assert_eq!(retrieved.unwrap().name(), "test");
-    }
+            // Queue the operations in the order that exposed the deadlock.
+            let barrier = registry.state.write().await;
+            let mut select = pin!(registry.set_default(selected_name));
+            let mut register = pin!(registry.register(registered_name, Arc::clone(&incoming)));
+            let mut lookup = pin!(registry.get_default());
+            assert!(futures::poll!(select.as_mut()).is_pending());
+            assert!(futures::poll!(register.as_mut()).is_pending());
+            assert!(futures::poll!(lookup.as_mut()).is_pending());
+            drop(barrier);
 
-    #[tokio::test]
-    async fn default_provider() {
-        let registry = ProviderRegistry::new();
-
-        // First provider becomes default
-        let provider1 = Arc::new(MockProvider { name: "p1" });
-        registry.register("p1", provider1).await;
-
-        let default = registry.get_default().await;
-        assert_eq!(default.unwrap().name(), "p1");
-
-        // Add second provider
-        let provider2 = Arc::new(MockProvider { name: "p2" });
-        registry.register("p2", provider2).await;
-
-        // Default should still be p1
-        let default = registry.get_default().await;
-        assert_eq!(default.unwrap().name(), "p1");
-
-        // Change default
-        registry.set_default("p2").await.unwrap();
-        let default = registry.get_default().await;
-        assert_eq!(default.unwrap().name(), "p2");
-    }
-
-    #[tokio::test]
-    async fn list_providers() {
-        let registry = ProviderRegistry::new();
-
-        let provider1 = Arc::new(MockProvider { name: "p1" });
-        let provider2 = Arc::new(MockProvider { name: "p2" });
-
-        registry.register("p1", provider1).await;
-        registry.register("p2", provider2).await;
-
-        let list = registry.list().await;
-        assert_eq!(list.len(), 2);
-        assert!(list.contains(&"p1".to_string()));
-        assert!(list.contains(&"p2".to_string()));
-    }
-
-    #[tokio::test]
-    async fn health_check() {
-        let registry = ProviderRegistry::new();
-        let provider = Arc::new(MockProvider { name: "test" });
-
-        registry.register("test", provider).await;
-
-        let health = registry.health_check().await;
-        assert_eq!(health.get("test"), Some(&true));
-    }
-
-    #[tokio::test]
-    async fn set_default_nonexistent_fails() {
-        let registry = ProviderRegistry::new();
-
-        let err = registry.set_default("nonexistent").await.unwrap_err();
-        match err {
-            ProviderError::Message(msg) => assert!(msg.contains("nonexistent")),
-            _ => panic!("Expected Message error"),
+            assert_eq!(
+                futures::poll!(select.as_mut()),
+                Poll::Ready(expected_selection)
+            );
+            assert!(futures::poll!(register.as_mut()).is_ready());
+            let Poll::Ready(Some(provider)) = futures::poll!(lookup.as_mut()) else {
+                panic!("queued default lookup did not return a provider");
+            };
+            assert!(Arc::ptr_eq(&provider, expected_provider));
         }
     }
 }

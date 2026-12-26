@@ -8,6 +8,26 @@ Core goals:
 - Runtime provider selection and fallback.
 - Consistent request and response contracts.
 
+## Default provider selection
+
+The first registration in an empty `ProviderRegistry` becomes the default.
+Selecting an unknown name returns an error and preserves the previous choice.
+Registering a replacement under the selected name updates the next lookup.
+The environment constructor honors an explicit `NEXIS_DEFAULT_PROVIDER`.
+If that name has no registration, lookup returns `None`. Without an explicit
+selection, it chooses the first configured provider in the order OpenAI,
+Anthropic, then mock. The registry health map reports registration only.
+
+Previously, selection could hold a read lock on the provider map while
+waiting to change the default. A queued registration then blocked a second
+map reader that already held the default name. Each operation waited for
+another. The registry now stores both fields under one lock. Each operation
+finishes its state changes or clones its result before releasing that guard,
+without waiting on a second lock. Provider calls occur after lookup.
+
+Run `cargo test --locked -p nexis-ai registry::tests` to check the queued
+operations, including replacement and failed selection.
+
 ## Streaming generation
 
 The Rust OpenAI, Anthropic and Gemini adapters submit one generation request to the configured endpoint. Configure its final URL. Streaming requests disable HTTP redirects, automatic HTTP retries and server-sent event reconnection. Dropping the stream releases the response.
