@@ -80,6 +80,40 @@ before admission. The checks compared every rendered ID, sender, text
 and position with the saved rows. The table counts only the room details
 and history bodies. It measures data transfer, not latency.
 
+### Typing in a Web room
+
+With 8,192 messages, typing 12 characters took 1,655 ms at the median,
+down from 4,897 ms. The input now keeps the draft. Each keystroke no
+longer asks React to render the message list.
+
+| Messages | Before (ms) | After (ms) | Median paired ratio | Range | Median paired script time ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 365.37 | 156.01 | 1.86× | 1.30–6.87× | 5.21× |
+| 512 | 582.61 | 232.77 | 2.48× | 0.30–6.57× | 16.52× |
+| 2,048 | 861.29 | 200.20 | 3.99× | 1.46–8.26× | 36.75× |
+| 8,192 | 4,897.29 | 1,654.57 | 3.15× | 0.60–16.06× | 251.36× |
+
+The timer covers Playwright's `keyboard.type('draft sample')` call,
+including automation overhead. The last column uses the change in
+Chromium's `ScriptDuration` counter during the call. Neither timer
+measures time to paint. At 512 and 8,192 messages, individual pairs
+included slower results. The shared machine's one-minute load average
+rose from 72 to 101. [All 56 samples](/benchmarks/room-typing.csv)
+
+1. Build the Web app before and after the input change in production mode.
+2. Connect both builds to one local in-memory gateway.
+3. Invite two synthetic members to each room. Use one member per build.
+4. Open each room in headless Chromium 156 at 1,280 × 840.
+5. Check every rendered ID, sender, text and position against the saved rows.
+6. Warm up each build once. Exclude these samples from the medians.
+7. Type six times per build. Alternate the first build in each pair.
+8. Clear and focus the input before each timed call.
+9. Check each draft and verify that the browser sent no message.
+
+The browser repeated the row checks after typing. A synthetic Enter
+event with `isComposing` set kept the draft at all four sizes.
+Native input methods need separate device checks.
+
 ### Why the merge preserves order
 
 The old check searched the entire saved list for each missing ID.
@@ -106,6 +140,40 @@ All 72 reconnects returned the expected rows. Both builds transferred
 5,210,113 bytes of history for the largest room. The shared 12-CPU machine's
 one-minute load average went from 70 to 61. A separate profile at 32 and
 8,192 messages attributed 1,168 of 1,829 samples to the old nested search.
+
+### Reconnect from the original client baseline
+
+At 65,536 saved rows, the median paired ratio exceeded 100× for both
+message stores. It stayed below 100× at the three smaller sizes.
+The result includes socket admission, one history request and the store
+update. It excludes browser rendering, native storage and input handling.
+[All 112 observations](/benchmarks/client-reconnect-scale.csv)
+
+| Client | Saved messages | Before (ms) | After (ms) | Paired ratio | Range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Web | 32 | 41.89 | 46.57 | 1.34× | 0.12–2.54× |
+| Mobile | 32 | 10.41 | 9.83 | 1.18× | 0.77–2.27× |
+| Web | 2,048 | 98.07 | 40.59 | 2.40× | 1.04–6.61× |
+| Mobile | 2,048 | 93.15 | 20.35 | 3.82× | 3.14–13.57× |
+| Web | 32,768 | 16,813.87 | 341.41 | 46.20× | 32.47–124.10× |
+| Mobile | 32,768 | 21,529.34 | 625.50 | 41.50× | 16.49–96.10× |
+| Web | 65,536 | 97,147.98 | 849.45 | 129.98× | 41.38–318.51× |
+| Mobile | 65,536 | 90,277.42 | 623.64 | 124.55× | 85.72–194.24× |
+
+This separate comparison uses the `5ffd1ca` clients and the message
+store sources from [#205](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/205).
+All declared source files and lockfiles matched those revisions by SHA-256.
+Both sides used the same `c301151` gateway built with
+`cargo build --locked --release -p nexis-gateway`.
+To repeat this comparison, use these revisions and the four sizes above
+in the preceding reconnect procedure.
+
+The harness checked every saved row and the pending message in all 96 reconnects.
+The 16 empty-store runs do not enter the ratios. Both clients read 10,420,225
+bytes per request at the largest size. Paired client CPU ratios there were
+119.48× for Web and 118.80× for mobile. The host load average fell from 87 to 44.
+Individual pairs varied substantially. For 32 rows, the Web median elapsed time
+increased even though the median paired ratio exceeded one.
 
 ## Context window eviction
 
