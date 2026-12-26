@@ -168,6 +168,21 @@ Its counterexample has two 3-token messages in a 4-token window. The policy
 keeps the last old message. The model covers prefix selection. The Rust
 finite enumeration tests the implementation separately.
 
+A room context uses one deterministic ID for lookup, append and deletion.
+The manager derives this ID from the exact room name on every call.
+Previously, deletion removed an entry by the UUID text but creation had
+indexed it by the room name. The next append could return `NotFound`.
+A single context map removes the stale reference. Directly created contexts
+keep their independent version 4 IDs, even with room metadata.
+The argument assumes distinct generated IDs.
+
+Summarization borrows the old prefix until the provider returns.
+Cancelling that wait leaves the stored messages intact. A successful response
+replaces only the selected prefix. An explicit provider failure still truncates
+the old history and returns `SummarizationFailed`.
+The manager holds its write lock while the summary is pending.
+Run `cargo test --locked -p nexis-context --features metrics` to check the lifecycle and fallback counters.
+
 The in-memory room repository keeps metadata, invitations, history and
 retry records under one lock. A writer can wait before taking the lock.
 After acquisition, it completes the mutation without another suspension.

@@ -153,6 +153,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- A deleted room context can receive messages again. Cancelling a pending
+  summary preserves its original messages.
+
 - The interactive WebSocket CLI now waits for room acknowledgements and sends
   messages in the gateway format. Leaving the selected room or failing to
   switch rooms clears the send destination.
