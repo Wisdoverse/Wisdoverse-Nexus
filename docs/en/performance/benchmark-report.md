@@ -471,6 +471,75 @@ To repeat the comparison, check out both revisions in separate directories. Crea
 cargo test --locked --release -p nexis-ai --test a2a_discovery_benchmark -- --ignored --nocapture
 ```
 
+## Meeting departures
+
+With 32,768 publishers and three tracks each, removing all participants took
+21.6 ms at the median. The old implementation took 17.7 seconds.
+The paired ratio was 811.41× for departures and 44.91× including setup.
+The timer covers the in-memory selective forwarding unit (SFU) room.
+It excludes network traffic, codecs and media routing.
+
+| Participants | Tracks each | Before (µs) | After (µs) | Departures | Range | With setup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0.336 | 0.207 | 1.57× | 0.60–6.91× | 1.34× |
+| 1 | 3 | 0.155 | 0.102 | 1.43× | 0.75–1.70× | 0.93× |
+| 16 | 1 | 3.644 | 1.112 | 2.67× | 0.47–5.69× | 2.05× |
+| 16 | 3 | 8.399 | 2.622 | 3.62× | 1.87–5.46× | 2.12× |
+| 64 | 1 | 20.699 | 4.452 | 3.30× | 0.90–8.47× | 2.26× |
+| 64 | 3 | 91.588 | 14.419 | 5.11× | 2.13–13.34× | 2.46× |
+| 512 | 1 | 783.667 | 71.725 | 9.14× | 3.58–41.40× | 3.04× |
+| 512 | 3 | 3,854.881 | 250.872 | 15.31× | 10.75–31.59× | 4.06× |
+| 4,096 | 1 | 60,275.799 | 2,037.477 | 30.57× | 13.74–114.70× | 6.61× |
+| 4,096 | 3 | 165,870.287 | 3,000.028 | 51.76× | 21.67–123.54× | 8.25× |
+| 32,768 | 1 | 5,318,078.379 | 25,277.450 | 191.52× | 69.35–488.04× | 18.01× |
+| 32,768 | 3 | 17,724,728.707 | 21,621.645 | 811.41× | 454.30–1,219.70× | 44.91× |
+
+The two time columns show median departure time per room.
+The ratio columns show the median of six paired old/new measurements.
+The range covers the departure ratios. Pair zero warmed both builds.
+The first build alternated between pairs. Each sample repeated the room
+`max(1, floor(16384 / participants))` times.
+[All 168 observations](/benchmarks/sfu-departures.csv)
+
+For one participant with three tracks, the median setup-inclusive ratio was 0.93× (0.62–1.49×).
+[Sparse room trials](/benchmarks/sfu-sparse.csv) also found a 0.66× ratio
+including setup for 4,096 participants who only subscribed. The six ratios ranged from 0.25× to 1.92×.
+These trials compared three layouts in all six orders after warm-up.
+The current layout uses the label `slots`. It reserves space for all three
+tracks on first use. Idle participants need no media entry.
+
+### Why departure removes only one member's media
+
+An empty room has no media. A join adds only membership.
+Only members can publish or subscribe. Each operation changes one slot
+under that member's ID. Audio, video and screen sharing have distinct slots.
+Removing the member deletes that key and leaves all other keys unchanged.
+These steps preserve the property that every media owner belongs to the room.
+The proof assumes distinct IDs. Checked joins enforce the limit.
+The public `join_room` method still permits unchecked admission.
+
+The old implementation scanned the publication map on each departure.
+With `n` publishers and `t` tracks each, these scans visited
+`t × n × (n + 1) / 2` occupied entries. The current implementation
+removes one media key per participant. The expected work for all
+departures is linear for the three supported tracks.
+
+### Repeat the meeting comparison
+
+1. Compare `5ffd1ca` with the current `SfuRoom` implementation (Git blob `1467b7e638a4`).
+2. Compile both SFU modules with Rust 1.99.0, optimization level 3, thin LTO and one code generation unit.
+3. Create a room at each listed limit. Admit each publisher with `try_join_room`.
+4. Publish 1,024 bytes per track. Subscribe each member to those tracks. Use audio for the single track.
+5. Check every payload and subscription. Time all departures in admission order. Check that every payload and subscription disappeared.
+6. Exclude the checks. Add creation, admission, publication and subscription times for the last column.
+
+Both builds shared CPU 11 on a busy Linux host. Small samples varied.
+The repository benchmark exercises three tracks at 16, 512 and 4,096 publishers.
+
+```bash
+cargo bench --locked -p nexis-meeting --bench sfu_benchmark -- sfu/publisher_departures
+```
+
 ## Reporting Results
 
 When publishing benchmark numbers, include:
