@@ -175,6 +175,58 @@ bytes per request at the largest size. Paired client CPU ratios there were
 Individual pairs varied substantially. For 32 rows, the Web median elapsed time
 increased even though the median paired ratio exceeded one.
 
+## Legacy chat mentions
+
+`AiApplication::handle_message` includes the most recent 20 messages by default.
+The manager now copies the selected suffix under a read lock. For length
+`n` and limit `k`, its start is `n.saturating_sub(k)`. It therefore contains
+exactly the last `min(n, k)` messages in their original order, including for
+zero and `usize::MAX`. The unbounded API still returns all messages.
+
+A local provider echoed each prompt. The timer covered context selection,
+provider lookup, prompt construction and the in-process response. This test
+excludes network traffic, inference and the separate room assistant run API.
+
+| Stored messages | µs per call, before → after | Paired ratio | Range | Thread CPU ratio | Fill and first call ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1.50 → 1.37 | 0.95× | 0.87–7.69× | 1.00× | 1.81× |
+| 20 | 7.00 → 6.79 | 1.03× | 0.59–1.22× | 1.04× | 1.05× |
+| 256 | 22.85 → 6.60 | 3.28× | 0.81–4.66× | 3.29× | 1.53× |
+| 3,840 | 289.85 → 5.00 | 68.03× | 28.10–167.31× | 52.89× | 4.03× |
+| 16,384 | 1,139.80 → 4.75 | 234.24× | 134.26–332.67× | 181.46× | 17.85× |
+| 32,768 | 2,788.94 → 4.70 | 681.85× | 505.94–1,287.58× | 396.44× | 57.59× |
+
+The table compares `5ffd1ca` with application blob `a071e2f5` and manager
+blob `d0cb57d1`. Moving the application tests to an integration target
+produced blob `3c5d11ed` with identical production code.
+Each revision used its own lockfile. We built release
+libraries with default features and pinned the process to CPU 10. The shared
+host's one-minute load ranged from 54 to 57. Each size used six alternating
+pairs after one excluded pair. Times are medians of batch means. Ratios
+are medians of the six paired before/after values.
+
+Each fresh process stored four-character messages with alternating user, AI
+and system roles. The default 3,840-token budget covered the first four
+sizes. Larger cases raised the budget to match the message count. We timed
+filling the window, the first call and a batch of 128 additional calls
+separately. Every prompt had to match exactly. At 32,768 messages the final
+column ranged from 10.18× to 82.71×. No fill-plus-first median reached 100×.
+
+The [168 raw samples](/benchmarks/ai-mention.csv) include a second comparison
+against the previous implementation with the same lockfile and cached token
+totals (`parent`). At 3,840 messages, the batch wall and CPU ratios were
+185.44× and 48.13×. At 32,768, they were 833.52× and 360.07×. For that
+largest population, the fill-plus-first ratio was 0.77× (0.22–3.85×).
+Use the ranges when interpreting these shared-host results.
+
+To repeat the workload, copy `crates/nexis-gateway/tests/ai_mentions.rs`
+into both checkouts. Build each with
+`cargo test --locked --release -p nexis-gateway --test ai_mentions --no-run`.
+Run the two executables with `--ignored --exact mention_latency --nocapture`
+on one CPU, alternating their order. The portable test reports wall time
+and checks the complete prompts. The measurement harness also checked every
+stored message, used a second room and sampled the calling thread's CPU clock.
+
 ## Filling a context window
 
 We timed appending one-token messages to an empty conversation. The default

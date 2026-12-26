@@ -266,16 +266,23 @@ impl ContextManager {
         })
     }
 
-    /// Get recent messages for a room
-    ///
-    /// Returns the last N messages from the room's context.
-    /// If the room has no context, returns an empty vector.
+    /// Get all messages for a room in conversation order.
     pub async fn get_context_by_room(&self, room_id: &str) -> Vec<Message> {
+        self.get_recent_by_room(room_id, usize::MAX).await
+    }
+
+    /// Get up to `limit` recent messages for a room in conversation order.
+    ///
+    /// Returns an empty vector if the room has no messages or the limit is zero.
+    pub async fn get_recent_by_room(&self, room_id: &str, limit: usize) -> Vec<Message> {
         self.contexts
             .read()
             .await
             .get(&room_context_id(room_id))
-            .map(|context| context.conversation.messages.clone())
+            .map(|context| {
+                let messages = &context.conversation.messages;
+                messages[messages.len().saturating_sub(limit)..].to_vec()
+            })
             .unwrap_or_default()
     }
 
@@ -591,6 +598,39 @@ mod tests {
                 .eq(ids[replaced..].iter().copied()));
             assert_token_total(&manager, id, replaced * 10 + suffix.len()).await;
         }
+    }
+
+    #[tokio::test]
+    async fn recent_room_messages_preserve_order_and_identity() {
+        let manager = ContextManager::new(ContextWindow::default());
+        manager.get_or_create_context_by_room("empty").await;
+        let mut ids = Vec::new();
+        for content in ["first", "second", "third"] {
+            let message = Message::user(content.into());
+            ids.push(message.id);
+            manager.add_message_by_room("room", message).await.unwrap();
+        }
+
+        for (limit, expected) in [
+            (0, &ids[3..]),
+            (1, &ids[2..]),
+            (2, &ids[1..]),
+            (3, &ids[..]),
+            (4, &ids[..]),
+            (usize::MAX, &ids[..]),
+        ] {
+            let recent = manager.get_recent_by_room("room", limit).await;
+            assert!(recent
+                .iter()
+                .map(|message| message.id)
+                .eq(expected.iter().copied()));
+            for room in ["empty", "missing"] {
+                assert!(manager.get_recent_by_room(room, limit).await.is_empty());
+            }
+        }
+        let all = manager.get_context_by_room("room").await;
+        assert!(all.iter().map(|message| message.id).eq(ids));
+        assert_eq!(manager.context_count().await, 2);
     }
 
     #[tokio::test]
