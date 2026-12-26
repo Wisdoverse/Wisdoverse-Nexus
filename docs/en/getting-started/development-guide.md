@@ -51,6 +51,20 @@ Press Tab to complete the text after the last whitespace character before the cu
 Completion keeps the preceding text, including nonbreaking and ideographic spaces.
 Use an ordinary space between `@ai` and a prompt.
 
+#### WebSocket room commands
+
+Use `nexis-cli ws` with `--url`, `--token` and `--room`.
+For the default local gateway, set `--url ws://127.0.0.1:8080/ws`.
+Use a temporary evaluation token. Other local processes can see command arguments.
+
+The client waits for the gateway to confirm the initial room.
+Use `/join <room>` to change the destination. Earlier subscriptions remain active.
+Use `/leave <room>` to stop receiving its messages.
+If a join fails or you leave the selected room, join a room before sending again.
+Each command waits up to ten seconds for its reply.
+A timeout can leave the result unknown. Check room history before repeating a send.
+Use `/quit` to exit.
+
 #### Rust protocol member IDs
 
 `nexis_protocol::MemberId` accepts the type names `human`, `ai`, `agent`, and `system`.

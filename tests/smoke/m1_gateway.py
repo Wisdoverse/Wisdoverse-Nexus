@@ -179,6 +179,38 @@ async def protocol_checks(base: str, ws_url: str, tokens: dict[str, str], secret
         passed("invalid text/reply/retry inputs and missing rooms fail explicitly")
 
 
+async def cli_room_checks(base: str, ws_url: str, owner: str) -> None:
+    async with httpx.AsyncClient(base_url=base, headers={"Authorization": f"Bearer {owner}"}, trust_env=False) as http:
+        rooms = []
+        for name in ("cli-first", "cli-second"):
+            response = await http.post("/v1/rooms", json={"name": name})
+            assert response.status_code == 201
+            rooms.append(response.json()["id"])
+        first, second = rooms
+        commands = [
+            "first", f"/join {second}", "second", "/join missing", "after rejection",
+            f"/join {second}", f"/leave {second}", "after leave", f"/join {first}", "third",
+            "/join", "after incomplete join", "/quit",
+        ]
+        client = await asyncio.create_subprocess_exec(
+            ROOT / "target/debug/nexis-cli", "ws", "--url", ws_url, "--token", owner, "--room", first,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(client.communicate(("\n".join(commands) + "\n").encode()), 20)
+        finally:
+            if client.returncode is None:
+                client.kill()
+                await client.wait()
+        assert client.returncode == 0 and owner.encode() not in output
+        for room, expected in [(first, ["first", "third"]), (second, ["second"])]:
+            history = await http.get(f"/v1/rooms/{room}/messages")
+            assert history.status_code == 200
+            assert [(row["sender"], row["text"]) for row in history.json()] == [("m1-owner", text) for text in expected]
+        assert output.count(b"Join a room before sending messages.") == 3
+    passed("CLI sends only to confirmed rooms across joins, rejection, leave and re-entry")
+
+
 async def python_sdk_checks(base: str, ws_url: str, tokens: dict[str, str]) -> None:
     async with NexisClient(base) as client, NexisClient(base) as peer:
         await client.authenticate(tokens["owner"])
@@ -250,6 +282,7 @@ async def main() -> None:
                             pass
                         await asyncio.sleep(.05)
             await protocol_checks(base, ws_url, tokens, secret)
+            await cli_room_checks(base, ws_url, tokens["owner"])
             await python_sdk_checks(base, ws_url, tokens)
             for name, command in [("typescript-sdk", ["node", "sdk/typescript/tests/live_gateway.cjs"]),
                                   ("web-client", ["pnpm", "--filter", "@wisdoverse/nexus-web", "exec", "vitest", "run", "--config", "vitest.smoke.config.ts"]),

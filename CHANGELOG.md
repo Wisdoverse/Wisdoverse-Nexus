@@ -153,6 +153,11 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The interactive WebSocket CLI now waits for room acknowledgements and sends
+  messages in the gateway format. Leaving the selected room or failing to
+  switch rooms clears the send destination.
+  See [WebSocket room commands](docs/en/getting-started/development-guide.md#websocket-room-commands).
+
 - CLI tab completion now handles Unicode spaces without terminating the session.
 
 - The Rust HTTP JSON provider keeps its retry delay from wrapping or
