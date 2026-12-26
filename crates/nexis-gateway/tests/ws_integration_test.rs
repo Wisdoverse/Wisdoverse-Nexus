@@ -18,12 +18,9 @@ use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::{tungstenite::Message as WsMessage, MaybeTlsStream, WebSocketStream};
 
-const TEST_JWT_SECRET: &str = "test_secret_for_ws_integration_tests";
-
 /// Helper to generate a test JWT token
 fn generate_test_token(member_id: &str, member_type: &str) -> String {
-    let config = JwtConfig::new(TEST_JWT_SECRET, "nexis".to_string(), "nexis".to_string());
-    config
+    JwtConfig::cached()
         .generate_token(member_id, member_type)
         .expect("Failed to generate test token")
 }
@@ -127,8 +124,6 @@ impl TestClient {
 
 /// Start a test server and return its address
 async fn start_test_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
-
     let app = build_routes();
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -211,13 +206,14 @@ async fn ws_auth_with_expired_token_returns_error() {
     let mut client = TestClient::connect(addr).await;
 
     // Create an expired token (exp in the past)
+    let config = JwtConfig::cached();
     let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
     let claims = nexis_gateway::auth::Claims {
         sub: "expired_user".to_string(),
         exp: now - 3600, // Expired 1 hour ago
         iat: now - 7200,
-        iss: "nexis".to_string(),
-        aud: "nexis".to_string(),
+        iss: config.issuer.clone(),
+        aud: config.audience.clone(),
         member_type: "human".to_string(),
         #[cfg(feature = "multi-tenant")]
         tenant_id: None,
@@ -225,7 +221,7 @@ async fn ws_auth_with_expired_token_returns_error() {
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
+        &config.encoding_key,
     )
     .expect("encode token");
 
@@ -370,11 +366,7 @@ async fn ws_invalid_message_format_returns_error() {
 
 #[tokio::test]
 async fn ws_same_user_reconnect_closes_old_connection() {
-    let ws_state = WebSocketState::with_jwt_config(JwtConfig::new(
-        TEST_JWT_SECRET,
-        "nexis".to_string(),
-        "nexis".to_string(),
-    ));
+    let ws_state = WebSocketState::new();
 
     let (tx1, mut rx1) = tokio::sync::mpsc::channel(16);
     let (tx2, _rx2) = tokio::sync::mpsc::channel(16);

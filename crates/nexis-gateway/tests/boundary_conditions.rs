@@ -2,31 +2,14 @@ use std::collections::HashSet;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use nexis_gateway::build_routes;
+use nexis_gateway::{auth::JwtConfig, build_routes};
 use serde_json::Value;
 use tower::ServiceExt;
 
-const TEST_JWT_SECRET: &str = "test_secret_for_boundary_tests";
-
 fn auth_header() -> String {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp() as usize;
-    let claims = nexis_gateway::auth::Claims {
-        sub: "boundary-user".to_string(),
-        exp: now + 3600,
-        iat: now,
-        iss: "nexis".to_string(),
-        aud: "nexis".to_string(),
-        member_type: "human".to_string(),
-        #[cfg(feature = "multi-tenant")]
-        tenant_id: None,
-    };
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
-    )
-    .expect("encode test token");
-
+    let token = JwtConfig::cached()
+        .generate_token("boundary-user", "human")
+        .expect("encode test token");
     format!("Bearer {token}")
 }
 
@@ -69,7 +52,6 @@ async fn create_room(app: &axum::Router, auth: &str, name: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_room_creates_return_distinct_ids() {
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
     let app = build_routes();
     let auth = auth_header();
     let requests = (0..10)
@@ -90,9 +72,6 @@ async fn concurrent_room_creates_return_distinct_ids() {
 
 #[tokio::test]
 async fn rejects_oversized_messages() {
-    // Set JWT_SECRET for this test
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
-
     let app = build_routes();
     let auth = auth_header();
     let room_id = create_room(&app, &auth, "boundary-room").await;
@@ -123,9 +102,6 @@ async fn rejects_oversized_messages() {
 
 #[tokio::test]
 async fn supports_concurrent_message_writes() {
-    // Set JWT_SECRET for this test
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
-
     let app = build_routes();
     let auth = auth_header();
     let room_id = create_room(&app, &auth, "boundary-room").await;
@@ -195,9 +171,6 @@ async fn supports_concurrent_message_writes() {
 
 #[tokio::test]
 async fn recovers_after_bad_request_and_accepts_next_message() {
-    // Set JWT_SECRET for this test
-    std::env::set_var("JWT_SECRET", TEST_JWT_SECRET);
-
     let app = build_routes();
     let auth = auth_header();
     let room_id = create_room(&app, &auth, "boundary-room").await;
