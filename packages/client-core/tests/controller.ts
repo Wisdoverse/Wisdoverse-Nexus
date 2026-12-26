@@ -1,4 +1,5 @@
 export { testAgentSmoke } from "./agent-smoke";
+export { testMessageHistory } from "./history";
 
 import type {
   AgentCapabilities,

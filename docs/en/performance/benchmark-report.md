@@ -37,6 +37,55 @@ cargo bench -p nexis-meeting --bench sfu_benchmark
 cargo bench -p nexis-doc --bench crdt_benchmark
 ```
 
+## Client reconnect
+
+With 32,768 saved messages, Web recovered 52.12× faster and mobile recovered
+94.06× faster by the median paired ratio. The timer starts at
+`wsClient.connect(roomId)`. It includes WebSocket authentication, room entry,
+one HTTP history request and the message store update. It excludes rendering
+and native storage. [All 84 observations](/benchmarks/client-reconnect.csv)
+
+| Client | Saved messages | Before (ms) | After (ms) | Paired ratio | Range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Web | 32 | 44.89 | 41.70 | 1.33× | 0.32–1.97× |
+| Mobile | 32 | 75.88 | 61.99 | 1.18× | 1.04–1.46× |
+| Web | 2,048 | 99.81 | 58.56 | 1.98× | 1.33–4.07× |
+| Mobile | 2,048 | 105.04 | 16.87 | 6.24× | 3.77–9.77× |
+| Web | 32,768 | 12,833.51 | 220.85 | 52.12× | 36.88–88.93× |
+| Mobile | 32,768 | 24,503.26 | 262.33 | 94.06× | 40.37–144.30× |
+
+Each time is the median of six reconnects. Each ratio divides the old time
+by the new time for one pair. The table gives the median and range of these
+six ratios. Small rooms showed variable results on the shared machine.
+These results do not establish a system-wide speedup or QP-1 capacity.
+
+### Why the merge preserves order
+
+The old check searched the entire saved list for each missing ID.
+The new set contains exactly the saved IDs. For string IDs, set membership
+and the old equality test agree. The merge starts with every saved row,
+including duplicates. After each current row, the suffix contains all
+unmatched rows seen so far, in order. Appending only unmatched rows preserves
+this property. For `n` saved and `m` current messages, expected work is
+`O(n + m)` with up to `n` temporary IDs.
+
+### Repeat the reconnect comparison
+
+1. Install the locked dependencies in both checkouts. Use `3ca257c` for the baseline.
+2. Bundle both apps' message stores, session adapters and socket clients with Vite 8.4.0 in production mode.
+3. Use Node.js 24.18.0 for both versions. Supply the same synthetic session.
+4. Start one loopback gateway from the baseline workspace test build. Use in-memory rooms and a fixture limit of 1,000,000 requests per minute.
+5. Create one room per size. Send numbered messages in order without retry keys. Check every acknowledgement.
+6. Load each room once per build with an empty store. Exclude these 12 observations from the paired results.
+7. Restore the saved IDs in order with stale text. Append one unconfirmed message.
+8. Reconnect six times per build. Alternate the first build in each pair.
+9. Check each saved ID, sender, text and position. Check the pending tail and Web read status.
+
+All 72 reconnects returned the expected rows. Both builds transferred
+5,210,113 bytes of history for the largest room. The shared 12-CPU machine's
+one-minute load average went from 70 to 61. A separate profile at 32 and
+8,192 messages attributed 1,168 of 1,829 samples to the old nested search.
+
 ## Context window eviction
 
 The default window has 3,840 tokens available after reserving 256. Each
