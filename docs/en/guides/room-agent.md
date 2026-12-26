@@ -51,6 +51,8 @@ Rate-limited observation requests honor `Retry-After` within the client observat
 Web and mobile use the same controller for polling, retry, cancellation and access revocation.
 Each app sends requests through its own authenticated HTTP client.
 The controller test suite runs through the public entity API of each app.
+M2 runs each app's `smoke/agent.test.ts` with its own Vitest smoke config.
+Both entry points run the shared client-core scenario with their app's rooms API, session access, agent API and controller.
 
 ## Reproduction and evidence
 
