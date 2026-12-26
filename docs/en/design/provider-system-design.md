@@ -28,6 +28,25 @@ The two public Gemini types share one transport implementation. Downstream crate
 
 The stream starts open with zero terminal items. A delta or metadata keeps it open. The first terminal outcome closes it and increments one terminal counter. A closed stream emits nothing. These transitions preserve a total of one terminal item for a closed stream. Z3 also finds a counterexample for appending `Done` after an error. [Executable stream model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/provider_stream_terminal.smt2)
 
+## JSON request retries
+
+`HttpJsonProvider` and `OpenAIEmbeddingProvider` retry transport errors and
+HTTP 5xx responses. Only the embedding adapter also retries HTTP 429.
+Other HTTP errors and decode errors return immediately.
+Both adapters start with three retries and a 200 ms base delay by default.
+
+With a retry limit of `n`, the first attempt starts at zero retries.
+Each retry increments the counter only while it is below `n`.
+This bounds the loop at `n + 1` attempts.
+The delay multiplier doubles from one and stops at `u32::MAX`.
+The duration and reported attempt count saturate at their type limits.
+The final error includes the last failed response or transport error.
+
+The limit applies to one request path. If the JSON streaming endpoint
+returns HTTP 404, the fallback generation request starts its own budget.
+A queued task has a separate dispatch budget. The room assistant uses
+its own gateway policy.
+
 ## OpenAI embeddings
 
 A successful request returns one nonempty vector per input. The adapter checks every vector's width and places it at its reported index. Duplicate indices, missing rows, out-of-range indices and inconsistent widths produce a decode error. Callers receive the complete result in input order. An empty batch sends no request.

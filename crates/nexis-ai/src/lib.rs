@@ -80,14 +80,14 @@ pub struct ToolCallResponse {
     pub is_error: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum TaskKind {
     Generate(GenerateRequest),
     ToolCall(ToolCallRequest),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct QueuedTask {
     id: String,
     attempts: u32,
@@ -131,6 +131,7 @@ pub struct HttpJsonProvider {
     api_key: String,
     max_retries: u32,
     retry_base_delay: Duration,
+    retry_rate_limit: bool,
 }
 
 impl HttpJsonProvider {
@@ -144,6 +145,7 @@ impl HttpJsonProvider {
             api_key: api_key.into(),
             max_retries: 3,
             retry_base_delay: Duration::from_millis(200),
+            retry_rate_limit: false,
         }
     }
 
@@ -166,44 +168,38 @@ impl HttpJsonProvider {
         TReq: Serialize + Sync,
         TRes: DeserializeOwned,
     {
-        let mut last_error = None;
-        for attempt in 0..=self.max_retries {
-            match self.try_post_json(path, payload).await {
-                Ok(value) => return Ok(value),
-                Err(err) => {
-                    let retriable = is_retriable(&err);
-                    last_error = Some(err.to_string());
-                    if retriable && attempt < self.max_retries {
-                        sleep(backoff(self.retry_base_delay, attempt)).await;
-                        continue;
-                    }
-                    if retriable {
-                        return Err(ProviderError::RetryExhausted {
-                            attempts: attempt + 1,
-                            last_error: last_error
-                                .unwrap_or_else(|| "unknown retry error".to_string()),
-                        });
-                    }
-                    return Err(err);
-                }
+        let mut retries = 0;
+        let response = loop {
+            let error = match self.post_json(path, payload).await {
+                Ok(response) => break response,
+                Err(error) => error,
+            };
+            let retriable = is_retriable(&error)
+                || (self.retry_rate_limit
+                    && matches!(&error, ProviderError::HttpStatus { status: 429, .. }));
+            if !retriable {
+                return Err(error);
             }
-        }
-
-        Err(ProviderError::RetryExhausted {
-            attempts: self.max_retries + 1,
-            last_error: last_error.unwrap_or_else(|| "unknown retry error".to_string()),
-        })
+            if retries == self.max_retries {
+                return Err(ProviderError::RetryExhausted {
+                    attempts: retries.saturating_add(1),
+                    last_error: error.to_string(),
+                });
+            }
+            sleep(backoff(self.retry_base_delay, retries)).await;
+            retries += 1;
+        };
+        response
+            .json()
+            .await
+            .map_err(|error| ProviderError::Decode(error.to_string()))
     }
 
-    async fn try_post_json<TReq, TRes>(
+    async fn post_json<TReq: Serialize + Sync>(
         &self,
         path: &str,
         payload: &TReq,
-    ) -> Result<TRes, ProviderError>
-    where
-        TReq: Serialize + Sync,
-        TRes: DeserializeOwned,
-    {
+    ) -> Result<reqwest::Response, ProviderError> {
         let response = self
             .client
             .post(self.endpoint(path))
@@ -225,10 +221,7 @@ impl HttpJsonProvider {
             });
         }
 
-        response
-            .json::<TRes>()
-            .await
-            .map_err(|err| ProviderError::Decode(err.to_string()))
+        Ok(response)
     }
 }
 
@@ -318,7 +311,7 @@ impl ControlPlaneClient {
 
         match task {
             None => Ok(None),
-            Some(mut task) => match self.dispatch_task(task.clone()).await {
+            Some(mut task) => match self.dispatch_task(&task).await {
                 Ok(result) => Ok(Some(result)),
                 Err(err) if is_retriable(&err) => {
                     task.attempts += 1;
@@ -345,7 +338,7 @@ impl ControlPlaneClient {
             .push_back(task);
     }
 
-    async fn dispatch_task(&self, task: QueuedTask) -> Result<serde_json::Value, ProviderError> {
+    async fn dispatch_task(&self, task: &QueuedTask) -> Result<serde_json::Value, ProviderError> {
         #[derive(Debug, Deserialize)]
         struct ControlPlaneEnvelope {
             result: serde_json::Value,
@@ -356,7 +349,7 @@ impl ControlPlaneClient {
             TaskKind::ToolCall(_) => "/v1/tasks/tool-call",
         };
 
-        let envelope: ControlPlaneEnvelope = self.http.post_json_with_retry(path, &task).await?;
+        let envelope: ControlPlaneEnvelope = self.http.post_json_with_retry(path, task).await?;
         Ok(envelope.result)
     }
 }
@@ -417,7 +410,7 @@ impl AIProvider for MockProvider {
 }
 
 fn backoff(base: Duration, attempt: u32) -> Duration {
-    base.saturating_mul(1_u32 << attempt)
+    base.saturating_mul(1_u32.checked_shl(attempt).unwrap_or(u32::MAX))
 }
 
 fn is_retriable(err: &ProviderError) -> bool {
@@ -592,6 +585,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_provider_honors_retry_budget() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let server = MockServer::start_async().await;
+        for status in [400, 429, 503] {
+            for retries in [0, 1, 33] {
+                let retry_count = if status == 503 { retries } else { 0 };
+                let calls = AtomicU32::new(0);
+                let initial = server
+                    .mock_async(|when, then| {
+                        when.method(POST)
+                            .path("/v1/generate")
+                            .is_true(move |_| calls.fetch_add(1, Ordering::Relaxed) < retry_count);
+                        then.status(status).body("initial response");
+                    })
+                    .await;
+                let final_response = server
+                    .mock_async(|when, then| {
+                        when.method(POST).path("/v1/generate");
+                        then.status(status).body("final response");
+                    })
+                    .await;
+
+                let provider = HttpJsonProvider::new(server.base_url(), "test-key")
+                    .with_retry_policy(retries, Duration::ZERO);
+                let error = ProviderError::HttpStatus {
+                    status,
+                    body: "final response".to_string(),
+                };
+                let expected = if status == 503 {
+                    ProviderError::RetryExhausted {
+                        attempts: retries + 1,
+                        last_error: error.to_string(),
+                    }
+                } else {
+                    error
+                };
+
+                assert_eq!(provider.generate(request()).await.unwrap_err(), expected);
+                initial.assert_calls_async(retry_count as usize).await;
+                final_response.assert_async().await;
+                initial.delete_async().await;
+                final_response.delete_async().await;
+            }
+        }
+    }
+
+    #[test]
+    fn backoff_saturates_for_large_attempts() {
+        let base = Duration::from_millis(1);
+        assert_eq!(super::backoff(base, 0), base);
+        assert_eq!(super::backoff(base, 31), base * (1 << 31));
+        assert_eq!(super::backoff(base, 32), base * u32::MAX);
+        assert_eq!(super::backoff(base, u32::MAX), base * u32::MAX);
+        assert_eq!(super::backoff(Duration::ZERO, u32::MAX), Duration::ZERO);
+        assert_eq!(super::backoff(Duration::MAX, 1), Duration::MAX);
+    }
+
+    #[tokio::test]
     async fn task_queue_dispatches_tool_call_to_control_plane() {
         let server = MockServer::start_async().await;
         let dispatched = server
@@ -620,76 +672,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_queue_requeues_retriable_failures() {
-        let server = MockServer::start_async().await;
-        server
-            .mock_async(|when, then| {
-                when.method(POST).path("/v1/tasks/generate");
-                then.status(500).body("control plane unavailable");
-            })
-            .await;
+    async fn task_queue_retries_generate_with_stable_payload() {
+        let generated = json!({"content": "generated"});
+        let exhausted = ProviderError::RetryExhausted {
+            attempts: 2,
+            last_error: "retry exhausted after 1 attempts: http status 503: still unavailable"
+                .to_string(),
+        };
+        let bad_payload = ProviderError::HttpStatus {
+            status: 400,
+            body: "bad task payload".to_string(),
+        };
+        let transient = (500, "control plane unavailable", Ok(None));
+        let success = (
+            200,
+            r#"{"result":{"content":"generated"}}"#,
+            Ok(Some(generated)),
+        );
+        let failure = (503, "still unavailable", Err(exhausted));
+        let invalid = (400, "bad task payload", Err(bad_payload));
 
-        let queue = ControlPlaneClient::new(
-            HttpJsonProvider::new(server.base_url(), "test-key")
-                .with_retry_policy(0, Duration::from_millis(1)),
-        )
-        .with_retry_policy(2, Duration::from_millis(1));
-        queue.enqueue_generate("task_1", request());
+        for (budget, steps) in [
+            (2, vec![transient.clone(), success]),
+            (2, vec![transient, failure]),
+            (3, vec![invalid]),
+        ] {
+            let server = MockServer::start_async().await;
+            let mut requests = Vec::new();
+            for (attempts, (status, body, _)) in steps.iter().enumerate() {
+                requests.push(
+                    server
+                        .mock_async(|when, then| {
+                            when.method(POST)
+                                .path("/v1/tasks/generate")
+                                .json_body(json!({
+                                    "id": "task_1",
+                                    "attempts": attempts,
+                                    "kind": {"generate": {
+                                        "prompt": "hello", "model": "mock-1", "max_tokens": 64,
+                                        "temperature": 0.0, "metadata": null
+                                    }}
+                                }));
+                            then.status(*status).body(*body);
+                        })
+                        .await,
+                );
+            }
+            let unexpected = server
+                .mock_async(|_, then| {
+                    then.status(404);
+                })
+                .await;
 
-        let first = queue.drain_once().await.unwrap();
-        assert!(first.is_none());
-        assert_eq!(queue.queued_tasks(), 1);
-    }
+            let queue = ControlPlaneClient::new(
+                HttpJsonProvider::new(server.base_url(), "test-key")
+                    .with_retry_policy(0, Duration::ZERO),
+            )
+            .with_retry_policy(budget, Duration::ZERO);
+            queue.enqueue_generate("task_1", request());
 
-    #[tokio::test]
-    async fn task_queue_returns_retry_exhausted_after_limit() {
-        let server = MockServer::start_async().await;
-        server
-            .mock_async(|when, then| {
-                when.method(POST).path("/v1/tasks/generate");
-                then.status(500).body("control plane unavailable");
-            })
-            .await;
-
-        let queue = ControlPlaneClient::new(
-            HttpJsonProvider::new(server.base_url(), "test-key")
-                .with_retry_policy(0, Duration::from_millis(1)),
-        )
-        .with_retry_policy(2, Duration::from_millis(1));
-        queue.enqueue_generate("task_1", request());
-
-        queue.drain_once().await.unwrap();
-        let err = queue.drain_once().await.unwrap_err();
-
-        match err {
-            ProviderError::RetryExhausted { attempts, .. } => assert_eq!(attempts, 2),
-            other => panic!("unexpected error: {other:?}"),
+            for ((_, _, expected), request) in steps.into_iter().zip(&requests) {
+                request.assert_calls_async(0).await;
+                let pending = usize::from(expected == Ok(None));
+                assert_eq!(queue.drain_once().await, expected);
+                assert_eq!(queue.queued_tasks(), pending);
+                request.assert_calls_async(1).await;
+            }
+            assert_eq!(queue.drain_once().await, Ok(None));
+            for request in requests {
+                request.assert_calls_async(1).await;
+            }
+            unexpected.assert_calls_async(0).await;
         }
-        assert_eq!(queue.queued_tasks(), 0);
-    }
-
-    #[tokio::test]
-    async fn task_queue_does_not_requeue_client_errors() {
-        let server = MockServer::start_async().await;
-        server
-            .mock_async(|when, then| {
-                when.method(POST).path("/v1/tasks/generate");
-                then.status(400).body("bad task payload");
-            })
-            .await;
-
-        let queue = ControlPlaneClient::new(
-            HttpJsonProvider::new(server.base_url(), "test-key")
-                .with_retry_policy(0, Duration::from_millis(1)),
-        )
-        .with_retry_policy(3, Duration::from_millis(1));
-        queue.enqueue_generate("task_1", request());
-
-        let err = queue.drain_once().await.unwrap_err();
-        match err {
-            ProviderError::HttpStatus { status, .. } => assert_eq!(status, 400),
-            other => panic!("unexpected error: {other:?}"),
-        }
-        assert_eq!(queue.queued_tasks(), 0);
     }
 }

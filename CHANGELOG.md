@@ -153,6 +153,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The Rust HTTP JSON provider keeps its retry delay from wrapping or
+  panicking after 32 retries. Embeddings still retry HTTP 429.
+
 - Cancelling an operation on either gateway connection manager no longer
   leaves an uncounted connection or an occupied slot without a connection.
 

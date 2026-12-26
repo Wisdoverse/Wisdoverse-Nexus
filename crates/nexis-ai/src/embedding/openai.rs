@@ -3,7 +3,6 @@
 //! Implements the EmbeddingProvider trait for OpenAI's Embeddings API
 
 use async_trait::async_trait;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::time::Duration;
@@ -12,20 +11,16 @@ use crate::embedding::{
     BatchEmbeddingRequest, BatchEmbeddingResponse, EmbeddingProvider, EmbeddingRequest,
     EmbeddingResponse, EmbeddingUsage, DEFAULT_EMBEDDING_DIMENSION,
 };
-use crate::ProviderError;
+use crate::{HttpJsonProvider, ProviderError};
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "text-embedding-3-small";
 
 #[derive(Debug)]
 pub struct OpenAIEmbeddingProvider {
-    client: Client,
-    api_key: String,
-    base_url: String,
+    http: HttpJsonProvider,
     default_model: String,
     default_dimension: Option<usize>,
-    max_retries: u32,
-    retry_base_delay: Duration,
 }
 
 impl OpenAIEmbeddingProvider {
@@ -61,30 +56,19 @@ impl OpenAIEmbeddingProvider {
         default_model: String,
         default_dimension: Option<usize>,
     ) -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("Failed to create HTTP client");
-
         Self {
-            client,
-            api_key,
-            base_url,
+            http: HttpJsonProvider {
+                retry_rate_limit: true,
+                ..HttpJsonProvider::new(base_url, api_key)
+            },
             default_model,
             default_dimension,
-            max_retries: 3,
-            retry_base_delay: Duration::from_millis(200),
         }
     }
 
     pub fn with_retry_policy(mut self, max_retries: u32, retry_base_delay: Duration) -> Self {
-        self.max_retries = max_retries;
-        self.retry_base_delay = retry_base_delay;
+        self.http = self.http.with_retry_policy(max_retries, retry_base_delay);
         self
-    }
-
-    fn endpoint(&self, path: &str) -> String {
-        format!("{}{}", self.base_url.trim_end_matches('/'), path)
     }
 
     fn expected_dimension(&self, model: &str) -> Option<usize> {
@@ -126,52 +110,8 @@ impl OpenAIEmbeddingProvider {
             dimensions,
         };
 
-        let mut retries = 0;
-        loop {
-            match self.post(&body).await {
-                Ok(response) => return decode(response, count, expected),
-                Err(error) if !is_retriable(&error) => return Err(error),
-                Err(error) if retries == self.max_retries => {
-                    return Err(ProviderError::RetryExhausted {
-                        attempts: retries.saturating_add(1),
-                        last_error: error.to_string(),
-                    });
-                }
-                Err(_) => {
-                    tokio::time::sleep(backoff(self.retry_base_delay, retries)).await;
-                    retries += 1;
-                }
-            }
-        }
-    }
-
-    async fn post(
-        &self,
-        body: &EmbeddingRequestBody,
-    ) -> Result<EmbeddingResponseBody, ProviderError> {
-        let response = self
-            .client
-            .post(self.endpoint("/embeddings"))
-            .bearer_auth(&self.api_key)
-            .json(body)
-            .send()
-            .await
-            .map_err(|error| ProviderError::Transport(error.to_string()))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<unable to read body>".to_string());
-            return Err(ProviderError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        response
-            .json()
-            .await
-            .map_err(|error| ProviderError::Decode(error.to_string()))
+        let response = self.http.post_json_with_retry("/embeddings", &body).await?;
+        decode(response, count, expected)
     }
 }
 
@@ -219,18 +159,6 @@ struct EmbeddingData {
 struct OpenAIUsage {
     prompt_tokens: u32,
     total_tokens: u32,
-}
-
-fn is_retriable(err: &ProviderError) -> bool {
-    match err {
-        ProviderError::Transport(_) => true,
-        ProviderError::HttpStatus { status, .. } => *status >= 500 || *status == 429,
-        _ => false,
-    }
-}
-
-fn backoff(base: Duration, attempt: u32) -> Duration {
-    base.saturating_mul(1_u32.checked_shl(attempt).unwrap_or(u32::MAX))
 }
 
 fn decode(
@@ -527,13 +455,6 @@ mod tests {
             }
             mock.delete_async().await;
         }
-    }
-
-    #[test]
-    fn backoff_saturates_the_multiplier_for_large_attempts() {
-        let base = Duration::from_millis(1);
-        assert_eq!(backoff(base, 5), base * 32);
-        assert_eq!(backoff(base, u32::MAX), base * u32::MAX);
     }
 
     proptest! {
