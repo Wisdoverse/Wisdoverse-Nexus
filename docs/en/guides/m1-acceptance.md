@@ -59,6 +59,14 @@ planned 80% changed-line target or the QP-1 load/soak and operational objectives
 
 ## Client message recovery
 
+Web starts with the saved messages in the room details response.
+After WebSocket admission, Web requests history again to recover messages
+sent before the subscription started. A late details response can still
+provide the room name but cannot replace a successful history refresh.
+If the socket is unavailable, the initial details still provide history.
+An earlier room list request can finish while room details load. Only the
+current detail request can cause the page to report a missing room.
+
 Opening a room starts a new visit, even after returning to the same room.
 Leaving ends the visit. An automatic WebSocket reconnect keeps the visit and
 the Web retry queue. A write already sent to the gateway can still commit.

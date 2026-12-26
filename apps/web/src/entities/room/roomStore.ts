@@ -1,50 +1,57 @@
 import { create } from 'zustand'
-import type { Room } from '../../shared/api/endpoints/rooms'
-import { httpClient } from '../../shared/api/httpClient'
+import type { Message } from '../../shared/api/endpoints/messages'
+import { roomsApi, type Room } from '../../shared/api/endpoints/rooms'
 
 export type { Room }
 
 interface RoomsState {
   rooms: Room[]
   currentRoom: Room | null
+  detailFailed: boolean
   loading: boolean
   error: string | null
   fetchRooms: () => Promise<void>
-  fetchRoom: (id: string) => Promise<void>
+  fetchRoom: (id: string, receiveHistory?: (messages: Message[]) => void) => Promise<void>
   createRoom: (name: string, topic?: string) => Promise<Room | null>
   setCurrentRoom: (room: Room | null) => void
 }
 
+let detailRequest = 0
+
 export const useRoomsStore = create<RoomsState>((set) => ({
   rooms: [],
   currentRoom: null,
+  detailFailed: false,
   loading: false,
   error: null,
 
   fetchRooms: async () => {
     set({ loading: true, error: null })
     try {
-      const response = await httpClient.get<{ rooms: Room[]; total: number }>('/rooms')
-      set({ rooms: response.data.rooms, loading: false })
+      const { data: rooms } = await roomsApi.list()
+      set({ rooms, loading: false })
     } catch {
       set({ error: 'Failed to fetch rooms', loading: false })
     }
   },
 
-  fetchRoom: async (id: string) => {
-    set({ loading: true, error: null })
+  fetchRoom: async (id, receiveHistory) => {
+    const request = ++detailRequest
+    set({ currentRoom: null, detailFailed: false })
     try {
-      const response = await httpClient.get<Room>(`/rooms/${id}`)
-      set({ currentRoom: response.data, loading: false })
+      const { data: { messages, ...room } } = await roomsApi.get(id)
+      if (request !== detailRequest) return
+      set({ currentRoom: room })
+      receiveHistory?.(messages)
     } catch {
-      set({ error: 'Failed to fetch room', loading: false })
+      if (request !== detailRequest) return
+      set({ detailFailed: true })
     }
   },
 
   createRoom: async (name: string, topic?: string) => {
     try {
-      const response = await httpClient.post<Room>('/rooms', { name, topic })
-      const newRoom = response.data
+      const { data: newRoom } = await roomsApi.create(name, topic)
       set((state) => ({ rooms: [...state.rooms, newRoom] }))
       return newRoom
     } catch {
@@ -53,5 +60,8 @@ export const useRoomsStore = create<RoomsState>((set) => ({
     }
   },
 
-  setCurrentRoom: (room: Room | null) => set({ currentRoom: room }),
+  setCurrentRoom: (room) => {
+    detailRequest++
+    set({ currentRoom: room, detailFailed: false })
+  },
 }))

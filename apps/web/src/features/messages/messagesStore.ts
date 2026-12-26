@@ -1,5 +1,6 @@
 import { mergeMessageHistory } from '@wisdoverse/nexus-client-core'
 import { create } from 'zustand'
+import { useRoomsStore } from '../../entities/room'
 import { useAuthStore } from '../../entities/session'
 import type { Message } from '../../shared/api/endpoints/messages'
 import { httpClient } from '../../shared/api/httpClient'
@@ -33,6 +34,7 @@ interface MessagesState {
   offlineQueue: QueuedMessage[]
   setMessages: (messages: Message[]) => void
   addMessage: (message: Message) => void
+  enterRoom: (roomId: string) => Promise<void>
   fetchMessages: (roomId: string) => Promise<void>
   sendMessage: (roomId: string, text: string) => Promise<void>
   connect: (roomId: string) => void
@@ -45,6 +47,10 @@ interface MessagesState {
 
 function toRealtimeMessage(message: Message, deliveryStatus: MessageDeliveryStatus = 'delivered'): RealtimeMessage {
   return { ...message, deliveryStatus }
+}
+
+function mergeHistory(saved: Message[], current: RealtimeMessage[]): RealtimeMessage[] {
+  return mergeMessageHistory(saved.map((message) => toRealtimeMessage(message, 'read')), current)
 }
 
 function createLocalMessage(roomId: string, sender: string, text: string): RealtimeMessage {
@@ -61,7 +67,7 @@ function createLocalMessage(roomId: string, sender: string, text: string): Realt
 }
 
 function createVisit() {
-  return { historyRequest: 0, flushingKeys: new Set<string>() }
+  return { historyRequest: 0, recoveredHistory: false, flushingKeys: new Set<string>() }
 }
 
 let roomVisit = createVisit()
@@ -95,6 +101,15 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     })),
   setConnectionState: (state) => set({ connectionState: state }),
 
+  enterRoom: async (roomId) => {
+    get().connect(roomId)
+    const visit = roomVisit
+    await useRoomsStore.getState().fetchRoom(roomId, (messages) => {
+      if (visit !== roomVisit || visit.recoveredHistory) return
+      set((state) => ({ messages: mergeHistory(messages, state.messages) }))
+    })
+  },
+
   fetchMessages: async (roomId: string) => {
     const { activeRoomId } = get()
     if (activeRoomId !== null && activeRoomId !== roomId) return
@@ -104,11 +119,9 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     try {
       const response = await httpClient.get<Message[]>(`/rooms/${roomId}/messages`)
       if (visit !== roomVisit || request !== visit.historyRequest) return
+      visit.recoveredHistory = true
       set((state) => ({
-        messages: mergeMessageHistory(
-          response.data.map((message) => toRealtimeMessage(message, 'read')),
-          state.messages,
-        ),
+        messages: mergeHistory(response.data, state.messages),
         loading: false,
         unreadCount: 0,
       }))

@@ -7,20 +7,20 @@ import styles from './RoomDetailPage.module.css'
 
 export function RoomDetailPage() {
   const { roomId } = useParams<{ roomId: string }>()
-  const { currentRoom, fetchRoom } = useRoomsStore()
-  const { messages, loading, error, sendMessage, fetchMessages, connect, disconnect, connectionState, unreadCount, markAllRead } =
+  const { currentRoom, detailFailed, setCurrentRoom } = useRoomsStore()
+  const { messages, error, sendMessage, enterRoom, disconnect, connectionState, unreadCount, markAllRead } =
     useMessagesStore()
   const [messageText, setMessageText] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (roomId) {
-      fetchRoom(roomId)
-      connect(roomId)
-      fetchMessages(roomId)
+    if (!roomId) return
+    void enterRoom(roomId)
+    return () => {
+      setCurrentRoom(null)
+      disconnect()
     }
-    return () => disconnect()
-  }, [roomId, fetchRoom, fetchMessages, connect, disconnect, markAllRead])
+  }, [roomId, enterRoom, disconnect, setCurrentRoom])
 
   useEffect(() => {
     markAllRead()
@@ -36,12 +36,8 @@ export function RoomDetailPage() {
     await sendMessage(roomId, messageText.trim())
   }
 
-  if (!currentRoom && loading) {
-    return <div className={styles.container}>Loading...</div>
-  }
-
-  if (!currentRoom) {
-    return <div className={styles.container}>Room not found</div>
+  if (!currentRoom || currentRoom.id !== roomId) {
+    return <div className={styles.container}>{!roomId || detailFailed ? 'Room not found' : 'Loading...'}</div>
   }
 
   return (
