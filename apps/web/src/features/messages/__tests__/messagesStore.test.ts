@@ -130,19 +130,41 @@ describe('messagesStore', () => {
     expect(useMessagesStore.getState().offlineQueue).toHaveLength(0)
   })
 
-  it('retains an ambiguous failed write and retries using the same idempotency key', async () => {
-    await useMessagesStore.getState().sendMessage('room-1', 'retry')
-    const key = useMessagesStore.getState().offlineQueue[0].clientId
-    vi.mocked(httpClient.post).mockRejectedValueOnce(new Error('response lost'))
-    await useMessagesStore.getState().flushOfflineQueue()
-    expect(useMessagesStore.getState().offlineQueue[0].clientId).toBe(key)
-    vi.mocked(httpClient.post).mockResolvedValueOnce(axiosResponse({ id: 'saved', roomId: 'room-1', sender: 'tester', text: 'retry' }))
-    await useMessagesStore.getState().flushOfflineQueue()
-    expect(vi.mocked(httpClient.post).mock.calls.map((call) => call[1])).toEqual([
-      { roomId: 'room-1', text: 'retry', clientMessageId: key },
-      { roomId: 'room-1', text: 'retry', clientMessageId: key },
-    ])
-    expect(useMessagesStore.getState().messages[0].id).toBe('saved')
+  it.each([0, 1, 2])('skips confirmed sends across overlapping flushes with %i failed attempts', async (failures) => {
+    const store = useMessagesStore.getState()
+    const first = { id: 'first', roomId: 'room-1', sender: 'tester', text: 'first' }
+    const second = { ...first, id: 'second', text: 'second' }
+    const third = { ...first, id: 'third', text: 'third' }
+    let acknowledge!: (response: AxiosResponse<Message>) => void
+    const post = vi.mocked(httpClient.post)
+    post.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
+    if (failures > 0) post.mockRejectedValueOnce(new Error('response lost'))
+    else post.mockResolvedValueOnce(axiosResponse(second))
+    post.mockResolvedValueOnce(axiosResponse(third))
+    if (failures > 1) post.mockRejectedValueOnce(new Error('still unavailable'))
+    post.mockResolvedValue(axiosResponse(second))
+
+    await store.sendMessage('room-1', first.text)
+    await store.sendMessage('room-1', second.text)
+    const firstFlush = store.flushOfflineQueue()
+    await store.sendMessage('room-1', third.text)
+    const queue = useMessagesStore.getState().offlineQueue
+    await store.flushOfflineQueue()
+    acknowledge(axiosResponse(first))
+    await firstFlush
+
+    if (failures === 2) {
+      expect(useMessagesStore.getState().offlineQueue).toEqual([queue[1]])
+      expect(useMessagesStore.getState().messages[1].deliveryStatus).toBe('failed')
+      await store.flushOfflineQueue()
+    }
+
+    const requests = queue.map(({ clientId, roomId, text }) => ({ clientMessageId: clientId, roomId, text }))
+    expect(post.mock.calls.map((call) => call[1])).toEqual([...requests, ...Array(failures).fill(requests[1])])
+    expect(useMessagesStore.getState().messages).toEqual(
+      [first, second, third].map((message) => ({ ...message, deliveryStatus: 'delivered' })),
+    )
+    expect(useMessagesStore.getState().offlineQueue).toHaveLength(0)
   })
 
   it('tracks unread count and marks messages as read', () => {
