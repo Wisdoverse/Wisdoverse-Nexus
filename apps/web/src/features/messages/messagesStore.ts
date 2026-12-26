@@ -60,7 +60,19 @@ function createLocalMessage(roomId: string, sender: string, text: string): Realt
   }
 }
 
-const flushingKeys = new Set<string>()
+function createVisit() {
+  return { historyRequest: 0, flushingKeys: new Set<string>() }
+}
+
+let roomVisit = createVisit()
+
+const emptyRoom = {
+  messages: [],
+  loading: false,
+  error: null,
+  unreadCount: 0,
+  offlineQueue: [],
+}
 
 function confirmMessage(messages: RealtimeMessage[], localId: string, saved: Message): RealtimeMessage[] {
   const confirmed = toRealtimeMessage(saved)
@@ -72,13 +84,9 @@ function confirmMessage(messages: RealtimeMessage[], localId: string, saved: Mes
 }
 
 export const useMessagesStore = create<MessagesState>((set, get) => ({
-  messages: [],
-  loading: false,
-  error: null,
-  unreadCount: 0,
+  ...emptyRoom,
   connectionState: 'disconnected',
   activeRoomId: null,
-  offlineQueue: [],
 
   setMessages: (messages) => set({ messages: messages.map((message) => toRealtimeMessage(message, 'read')) }),
   addMessage: (message) =>
@@ -88,10 +96,14 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   setConnectionState: (state) => set({ connectionState: state }),
 
   fetchMessages: async (roomId: string) => {
+    const { activeRoomId } = get()
+    if (activeRoomId !== null && activeRoomId !== roomId) return
+    const visit = roomVisit
+    const request = ++visit.historyRequest
     set({ loading: true, error: null })
     try {
       const response = await httpClient.get<Message[]>(`/rooms/${roomId}/messages`)
-      if (get().activeRoomId && get().activeRoomId !== roomId) return
+      if (visit !== roomVisit || request !== visit.historyRequest) return
       set((state) => ({
         messages: mergeMessageHistory(
           response.data.map((message) => toRealtimeMessage(message, 'read')),
@@ -101,11 +113,15 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
         unreadCount: 0,
       }))
     } catch {
+      if (visit !== roomVisit || request !== visit.historyRequest) return
       set({ error: 'Failed to fetch messages', loading: false })
     }
   },
 
   sendMessage: async (roomId: string, text: string) => {
+    const { activeRoomId } = get()
+    if (activeRoomId !== null && activeRoomId !== roomId) return
+    const visit = roomVisit
     const sender = useAuthStore.getState().memberId || 'nexis:human:unknown'
     const localMessage = createLocalMessage(roomId, sender, text)
 
@@ -113,9 +129,6 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
 
     if (get().connectionState !== 'connected') {
       set((state) => ({
-        messages: state.messages.map((message) =>
-          message.id === localMessage.id ? { ...message, deliveryStatus: 'sending' } : message
-        ),
         offlineQueue: [...state.offlineQueue, { clientId: localMessage.id, roomId, text }],
       }))
       return
@@ -123,10 +136,12 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
 
     try {
       const response = await httpClient.post<Message>('/messages', { roomId, text, clientMessageId: localMessage.id })
+      if (visit !== roomVisit) return
       set((state) => ({
         messages: confirmMessage(state.messages, localMessage.id, response.data),
       }))
     } catch {
+      if (visit !== roomVisit) return
       set((state) => ({
         messages: state.messages.map((message) =>
           message.id === localMessage.id ? { ...message, deliveryStatus: 'failed' } : message
@@ -138,9 +153,12 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   },
 
   flushOfflineQueue: async () => {
-    const queueSnapshot = [...get().offlineQueue]
+    const visit = roomVisit
+    const { flushingKeys } = visit
+    const queueSnapshot = get().offlineQueue
 
     for (const queued of queueSnapshot) {
+      if (visit !== roomVisit) return
       if (flushingKeys.has(queued.clientId)) continue
       flushingKeys.add(queued.clientId)
       try {
@@ -149,12 +167,14 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
           clientMessageId: queued.clientId,
           text: queued.text,
         })
+        if (visit !== roomVisit) return
         set((state) => ({
           messages: confirmMessage(state.messages, queued.clientId, response.data),
           offlineQueue: state.offlineQueue.filter((item) => item.clientId !== queued.clientId),
           error: null,
         }))
       } catch {
+        if (visit !== roomVisit) return
         set((state) => ({
           messages: state.messages.map((message) =>
             message.id === queued.clientId ? { ...message, deliveryStatus: 'failed' } : message
@@ -217,13 +237,15 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   },
 
   connect: (roomId: string) => {
-    set({ activeRoomId: roomId, connectionState: 'connecting', messages: [], offlineQueue: [] })
+    roomVisit = createVisit()
+    set({ ...emptyRoom, activeRoomId: roomId, connectionState: 'connecting' })
     wsClient.connect(roomId)
   },
 
   disconnect: () => {
+    roomVisit = createVisit()
     wsClient.disconnect()
-    set({ connectionState: 'disconnected', activeRoomId: null })
+    set({ ...emptyRoom, connectionState: 'disconnected', activeRoomId: null })
   },
 }))
 

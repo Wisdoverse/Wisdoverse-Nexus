@@ -57,6 +57,22 @@ this historical evidence. A behavior change requires a fresh report for its
 own revision. Workspace coverage and benchmark success do not demonstrate the
 planned 80% changed-line target or the QP-1 load/soak and operational objectives.
 
+## Client message recovery
+
+Opening a room starts a new visit, even after returning to the same room.
+Leaving ends the visit. An automatic WebSocket reconnect keeps the visit and
+the Web retry queue. A write already sent to the gateway can still commit.
+The next history read can recover it.
+
+Each history request records its visit and its position in that visit.
+Only the latest request in the current visit can update messages or report
+a history failure. Each send and queued retry also checks its original visit
+before updating the store. A previous retry loop stops before the next write.
+
+The shared tests in `packages/client-core/tests/history.ts` reorder success
+and failure across refresh, departure and return. The app tests also cover
+late acknowledgements, unread counts and queued sends.
+
 ## Work-package traceability
 
 The IDs and responsibilities follow the [execution standard](roadmap-execution.md).

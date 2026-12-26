@@ -7,7 +7,7 @@ export default function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>();
   return (
     <div className={styles.layout}>
-      <RoomDetailPage />
+      <RoomDetailPage key={roomId} />
       {roomId && <AgentPanel roomId={roomId} />}
     </div>
   );
