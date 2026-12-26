@@ -177,6 +177,7 @@ fn gateway() -> tokio::process::Command {
 async fn request_and_stop(
     mut command: tokio::process::Command,
     endpoint: &str,
+    correlation_ids: &[&str],
     trace: &mut mpsc::UnboundedReceiver<ExportTraceServiceRequest>,
 ) -> String {
     use std::process::Stdio;
@@ -194,22 +195,24 @@ async fn request_and_stop(
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     timeout(Duration::from_secs(10), async {
-        loop {
-            let request = client
-                .get(format!(
-                    "http://{address}/health?input=synthetic-query-value"
-                ))
-                .header("x-correlation-id", "synthetic-http-request");
-            if let Ok(response) = request.send().await {
-                assert!(response.status().is_success());
-                assert_eq!(
-                    response.headers()["x-correlation-id"],
-                    "synthetic-http-request"
-                );
-                assert_eq!(response.text().await.unwrap(), "OK");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        for (index, &correlation_id) in correlation_ids.iter().enumerate() {
+            let response = loop {
+                let request = client
+                    .get(format!(
+                        "http://{address}/health?input=synthetic-query-value"
+                    ))
+                    .header("x-correlation-id", correlation_id);
+                match request.send().await {
+                    Ok(response) => break response,
+                    Err(error) if index == 0 && error.is_connect() => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    Err(error) => panic!("request {correlation_id} failed: {error}"),
+                }
+            };
+            assert!(response.status().is_success(), "{correlation_id}");
+            assert_eq!(response.headers()["x-correlation-id"], correlation_id);
+            assert_eq!(response.text().await.unwrap(), "OK", "{correlation_id}");
         }
     })
     .await
@@ -255,41 +258,54 @@ async fn request_and_stop(
 #[tokio::test]
 async fn gateway_flushes_http_trace_on_sigterm() {
     let (endpoint, mut trace) = collector(tonic::transport::Server::builder(), "http").await;
-    let logs = request_and_stop(gateway(), &endpoint, &mut trace).await;
+    let correlation_ids: [String; 3] =
+        std::array::from_fn(|index| format!("synthetic-http-request-{index}"));
+    let ids = correlation_ids.each_ref().map(String::as_str);
+    let logs = request_and_stop(gateway(), &endpoint, &ids, &mut trace).await;
     assert!(
         !logs.contains("OpenTelemetry tracer shutdown failed"),
         "{logs}"
     );
 
-    let request = timeout(Duration::from_secs(5), trace.recv())
+    let mut exports = vec![timeout(Duration::from_secs(5), trace.recv())
         .await
         .expect("collector timed out")
-        .unwrap();
-    assert!(!format!("{request:?}").contains("synthetic-query-value"));
-    assert!(
-        request.resource_spans.iter().any(|batch| {
-            let resource = batch.resource.as_ref().unwrap();
-            has_attribute(
-                &resource.attributes,
-                "service.name",
-                "synthetic-gateway-process",
-            ) && batch
-                .scope_spans
+        .unwrap()];
+    while let Ok(export) = trace.try_recv() {
+        exports.push(export);
+    }
+    assert!(!format!("{exports:?}").contains("synthetic-query-value"));
+
+    let spans: Vec<_> = exports
+        .iter()
+        .flat_map(|export| &export.resource_spans)
+        .filter(|batch| {
+            batch.resource.as_ref().is_some_and(|resource| {
+                has_attribute(
+                    &resource.attributes,
+                    "service.name",
+                    "synthetic-gateway-process",
+                )
+            })
+        })
+        .flat_map(|batch| &batch.scope_spans)
+        .flat_map(|scope| &scope.spans)
+        .filter(|span| span.name == "gateway.http.request")
+        .collect();
+    assert_eq!(spans.len(), ids.len(), "{exports:?}");
+    for id in ids {
+        assert_eq!(
+            spans
                 .iter()
-                .flat_map(|scope| &scope.spans)
-                .any(|span| {
-                    span.name == "gateway.http.request"
-                        && has_attribute(&span.attributes, "method", "GET")
-                        && has_attribute(&span.attributes, "path", "/health")
-                        && has_attribute(
-                            &span.attributes,
-                            "correlation_id",
-                            "synthetic-http-request",
-                        )
-                })
-        }),
-        "{request:?}"
-    );
+                .filter(|span| span.parent_span_id.is_empty()
+                    && has_attribute(&span.attributes, "method", "GET")
+                    && has_attribute(&span.attributes, "path", "/health")
+                    && has_attribute(&span.attributes, "correlation_id", id))
+                .count(),
+            1,
+            "{id}: {exports:?}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -336,7 +352,8 @@ async fn gateway_validates_https_collector_certificate() {
         .unwrap();
     let (endpoint, mut trace) = collector(server, "https").await;
 
-    let untrusted = request_and_stop(gateway(), &endpoint, &mut trace).await;
+    let ids = ["synthetic-http-request"];
+    let untrusted = request_and_stop(gateway(), &endpoint, &ids, &mut trace).await;
     assert!(
         matches!(trace.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
         "{untrusted}"
@@ -347,7 +364,7 @@ async fn gateway_validates_https_collector_certificate() {
     std::fs::write(&bundle, cert).unwrap();
     let mut trusted = gateway();
     trusted.env("SSL_CERT_FILE", bundle);
-    let logs = request_and_stop(trusted, &endpoint, &mut trace).await;
+    let logs = request_and_stop(trusted, &endpoint, &ids, &mut trace).await;
     assert!(
         !logs.contains("OpenTelemetry tracer shutdown failed"),
         "{logs}"
@@ -401,7 +418,13 @@ async fn gateway_keeps_stdout_logging_with_an_unknown_exporter() {
     let (_, mut trace) = collector(tonic::transport::Server::builder(), "http").await;
     let mut command = gateway();
     command.env("NEXIS_OTEL_EXPORTER", "synthetic-unknown-exporter");
-    request_and_stop(command, "invalid-unused-endpoint", &mut trace).await;
+    request_and_stop(
+        command,
+        "invalid-unused-endpoint",
+        &["synthetic-http-request"],
+        &mut trace,
+    )
+    .await;
     assert!(matches!(
         trace.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)

@@ -136,9 +136,15 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
 | #169 | Room handler availability counts successful and unavailable completions. Zero counted traffic produces no ratio. | Promtool 2.48.0 runs 64 generated counter cases and five existing fixed cases. |
 | #171 | Registry lookup returns the exact requested version or confirms its absence. Invalid replies and temporary failures stop the lookup. | The SDK release tests check 52 generated version maps and 17 invalid or failed responses. |
+| #196 | Each sampled request exports one root HTTP span with its own correlation ID. Query values stay out of the export. | A loopback collector checks three requests after the gateway handles SIGTERM. |
 
 The #169 cases cover all seven counted room operations, ignored traffic, and ratios around the 5% alert threshold.
 Removing the positive-denominator guard in a temporary rule copy produced NaN in two fixed and 15 generated zero-traffic cases.
+The gateway test also checks every operation counter after each success and each HTTP 503 response.
+It closes a lazy PostgreSQL pool before the first query. This exercises the handler error path without a live database.
+Run `cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration`.
+Run the #196 process test on Unix with `cargo test --locked -p nexis-gateway --features otel --test otel_integration`.
+
 The #171 cases use synthetic responses and cover every insertion position among one to eight other versions.
 Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
 The registry cases require no live npm service.
