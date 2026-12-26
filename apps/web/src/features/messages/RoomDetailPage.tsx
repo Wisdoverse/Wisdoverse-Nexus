@@ -16,8 +16,8 @@ export function RoomDetailPage() {
   useEffect(() => {
     if (roomId) {
       fetchRoom(roomId)
-      fetchMessages(roomId)
       connect(roomId)
+      fetchMessages(roomId)
     }
     return () => disconnect()
   }, [roomId, fetchRoom, fetchMessages, connect, disconnect, markAllRead])
@@ -32,8 +32,8 @@ export function RoomDetailPage() {
 
   const handleSend = async () => {
     if (!messageText.trim() || !roomId) return
-    await sendMessage(roomId, messageText.trim())
     setMessageText('')
+    await sendMessage(roomId, messageText.trim())
   }
 
   if (!currentRoom && loading) {

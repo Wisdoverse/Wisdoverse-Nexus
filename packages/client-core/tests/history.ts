@@ -8,9 +8,12 @@ interface Message {
 }
 
 interface HistoryStore {
-  fetch: (response: Promise<Message[]>) => Promise<void>
+  fetch: (response: Promise<Message[]>, roomId?: string) => Promise<void>
   receive: (message: Message) => void
   read: () => Message[]
+  status: () => { loading: boolean; error: string | null }
+  connect: (roomId: string) => void
+  disconnect: () => void
   view?: (message: Message, status: 'read' | 'delivered') => Message
 }
 
@@ -28,7 +31,7 @@ function rows(ids: string[], source: string): Message[] {
 
 export function testMessageHistory(
   { expect, it }: Vitest,
-  { fetch, receive, read, view = (message) => message }: HistoryStore,
+  { fetch, receive, read, status, connect, disconnect, view = (message) => message }: HistoryStore,
 ) {
   it.each([
     ['empty histories', 0, 0, 0],
@@ -50,9 +53,54 @@ export function testMessageHistory(
 
     await fetch(Promise.resolve(saved))
     expect(read()).toEqual(expected)
+    expect(status()).toEqual({ loading: false, error: null })
 
     await fetch(Promise.resolve(saved))
     expect(read()).toEqual(expected)
+    expect(status()).toEqual({ loading: false, error: null })
+  })
+
+  it.each(['refresh', 'revisit', 'disconnect'] as const)(
+    'ignores older history completion after a %s',
+    async (transition) => {
+      connect('room-1')
+      let respond!: (messages: Message[]) => void
+      let reject!: (error: Error) => void
+      const olderSuccess = fetch(new Promise((resolve) => { respond = resolve }))
+      const olderFailure = fetch(new Promise((_resolve, rejectRequest) => { reject = rejectRequest }))
+      if (transition === 'revisit') {
+        connect('room-2')
+        connect('room-1')
+      }
+      if (transition === 'disconnect') disconnect()
+      expect(status()).toEqual({ loading: transition === 'refresh', error: null })
+
+      let complete!: (messages: Message[]) => void
+      const latest = fetch(new Promise((resolve) => { complete = resolve }))
+      reject(new Error('older failure'))
+      await olderFailure
+      expect(status()).toEqual({ loading: true, error: null })
+
+      const latestMessage = message('latest', 'current visit')
+      complete([latestMessage])
+      await latest
+      respond([message('stale', 'older request')])
+      await olderSuccess
+      expect(read()).toEqual([view(latestMessage, 'read')])
+      expect(status()).toEqual({ loading: false, error: null })
+    },
+  )
+
+  it('keeps the latest history failure after an older success', async () => {
+    connect('room-1')
+    let respond!: (messages: Message[]) => void
+    const older = fetch(new Promise((resolve) => { respond = resolve }))
+    await fetch(Promise.reject(new Error('latest failure')))
+    respond([message('stale', 'older request')])
+    await older
+
+    expect(read()).toEqual([])
+    expect(status()).toEqual({ loading: false, error: 'Failed to fetch messages' })
   })
 
   it('merges realtime arrivals during a history fetch', async () => {

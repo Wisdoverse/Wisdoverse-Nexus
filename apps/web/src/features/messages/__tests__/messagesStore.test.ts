@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AxiosHeaders } from 'axios'
+import { AxiosHeaders, type AxiosResponse } from 'axios'
 import { testMessageHistory } from '@wisdoverse/nexus-client-core/testing'
 import { useMessagesStore, type Message } from '../messagesStore'
 import { resetAuthStore, useAuthStore } from '../../../entities/session'
@@ -12,15 +12,17 @@ vi.mock('../../../shared/api/httpClient', () => ({
   },
 }))
 
-function fetchHistory(response: Promise<Message[]>) {
-  vi.mocked(httpClient.get).mockImplementationOnce(async () => ({
-    data: await response,
-    status: 200,
-    statusText: 'OK',
-    headers: {},
-    config: { headers: new AxiosHeaders() },
-  }))
-  return useMessagesStore.getState().fetchMessages('room-1')
+vi.mock('../../../shared/ws/wsClient', () => ({
+  wsClient: { connect: vi.fn(), disconnect: vi.fn(), setHandlers: vi.fn() },
+}))
+
+function axiosResponse<T>(data: T): AxiosResponse<T> {
+  return { data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } }
+}
+
+function fetchHistory(response: Promise<Message[]>, roomId = 'room-1') {
+  vi.mocked(httpClient.get).mockImplementationOnce(async () => axiosResponse(await response))
+  return useMessagesStore.getState().fetchMessages(roomId)
 }
 
 describe('messagesStore', () => {
@@ -33,15 +35,6 @@ describe('messagesStore', () => {
     })
 
     useMessagesStore.getState().disconnect()
-    useMessagesStore.setState({
-      messages: [],
-      loading: false,
-      error: null,
-      unreadCount: 0,
-      connectionState: 'disconnected',
-      offlineQueue: [],
-    })
-
     vi.mocked(httpClient.post).mockReset()
     vi.mocked(httpClient.get).mockReset()
   })
@@ -50,6 +43,12 @@ describe('messagesStore', () => {
     fetch: fetchHistory,
     receive: (message) => useMessagesStore.getState().handleRealtimeEvent({ type: 'message', payload: message }),
     read: () => useMessagesStore.getState().messages,
+    status: () => {
+      const { loading, error } = useMessagesStore.getState()
+      return { loading, error }
+    },
+    connect: useMessagesStore.getState().connect,
+    disconnect: useMessagesStore.getState().disconnect,
     view: (message, deliveryStatus) => ({ ...message, deliveryStatus }),
   })
 
@@ -88,19 +87,10 @@ describe('messagesStore', () => {
   })
 
   it('queues outgoing messages while offline and flushes them when recovered', async () => {
-    vi.mocked(httpClient.post).mockResolvedValueOnce({
-      data: {
-        id: 'server-1',
-        roomId: 'room-1',
-        sender: 'nexis:human:tester',
-        text: 'hello',
-        timestamp: new Date().toISOString(),
-      },
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-      config: {},
-    } as any)
+    vi.mocked(httpClient.post).mockResolvedValueOnce(axiosResponse({
+      id: 'server-1', roomId: 'room-1', sender: 'nexis:human:tester', text: 'hello',
+      timestamp: new Date().toISOString(),
+    }))
 
     await useMessagesStore.getState().sendMessage('room-1', 'hello')
 
@@ -126,14 +116,14 @@ describe('messagesStore', () => {
   })
 
   it('flushes each key once and keeps the confirmed message when its websocket echo arrives first', async () => {
-    let acknowledge!: (response: any) => void
+    let acknowledge!: (response: AxiosResponse<Message>) => void
     vi.mocked(httpClient.post).mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
     await useMessagesStore.getState().sendMessage('room-1', 'hello')
     const firstFlush = useMessagesStore.getState().flushOfflineQueue()
     await useMessagesStore.getState().flushOfflineQueue()
     const saved = { id: 'saved', roomId: 'room-1', sender: 'nexis:human:tester', text: 'hello' }
     useMessagesStore.getState().handleRealtimeEvent({ type: 'message', payload: saved })
-    acknowledge({ data: saved })
+    acknowledge(axiosResponse(saved))
     await firstFlush
     expect(httpClient.post).toHaveBeenCalledTimes(1)
     expect(useMessagesStore.getState().messages).toEqual([{ ...saved, deliveryStatus: 'delivered' }])
@@ -146,7 +136,7 @@ describe('messagesStore', () => {
     vi.mocked(httpClient.post).mockRejectedValueOnce(new Error('response lost'))
     await useMessagesStore.getState().flushOfflineQueue()
     expect(useMessagesStore.getState().offlineQueue[0].clientId).toBe(key)
-    vi.mocked(httpClient.post).mockResolvedValueOnce({ data: { id: 'saved', roomId: 'room-1', sender: 'tester', text: 'retry' } } as any)
+    vi.mocked(httpClient.post).mockResolvedValueOnce(axiosResponse({ id: 'saved', roomId: 'room-1', sender: 'tester', text: 'retry' }))
     await useMessagesStore.getState().flushOfflineQueue()
     expect(vi.mocked(httpClient.post).mock.calls.map((call) => call[1])).toEqual([
       { roomId: 'room-1', text: 'retry', clientMessageId: key },
@@ -172,5 +162,53 @@ describe('messagesStore', () => {
     useMessagesStore.getState().markAllRead()
     expect(useMessagesStore.getState().unreadCount).toBe(0)
     expect(useMessagesStore.getState().messages[0].deliveryStatus).toBe('read')
+  })
+
+  it('ignores a failed send after returning to the same room', async () => {
+    const store = useMessagesStore.getState()
+    store.connect('room-1')
+    store.setConnectionState('connected')
+    let reject!: (error: Error) => void
+    vi.mocked(httpClient.post).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail }))
+    const sending = store.sendMessage('room-1', 'old')
+    store.handleRealtimeEvent({
+      type: 'message',
+      payload: { id: 'peer', roomId: 'room-1', sender: 'nexis:human:peer', text: 'old' },
+    })
+    expect(useMessagesStore.getState().unreadCount).toBe(1)
+    store.disconnect()
+    store.connect('room-1')
+    await store.sendMessage('room-1', 'new')
+    const { offlineQueue } = useMessagesStore.getState()
+
+    reject(new Error('old failure'))
+    await sending
+    expect(useMessagesStore.getState()).toMatchObject({ error: null, unreadCount: 0, offlineQueue })
+  })
+
+  it.each(['success', 'failure'] as const)('stops an old queue flush after its first %s', async (outcome) => {
+    const store = useMessagesStore.getState()
+    store.connect('room-1')
+    await store.sendMessage('room-1', 'first')
+    await store.sendMessage('room-1', 'second')
+    let complete!: () => void
+    vi.mocked(httpClient.post).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      complete = () => {
+        if (outcome === 'failure') reject(new Error('old failure'))
+        else resolve(axiosResponse({ id: 'saved', roomId: 'room-1', sender: 'tester', text: 'first' }))
+      }
+    }))
+    const flushing = store.flushOfflineQueue()
+    store.connect('room-2')
+    store.connect('room-1')
+    store.setConnectionState('connected')
+    vi.mocked(httpClient.post).mockRejectedValueOnce(new Error('current failure'))
+    await store.sendMessage('room-1', 'current')
+    const { messages, offlineQueue } = useMessagesStore.getState()
+
+    complete()
+    await flushing
+    expect(httpClient.post).toHaveBeenCalledTimes(2)
+    expect(useMessagesStore.getState()).toMatchObject({ messages, offlineQueue, error: 'Failed to send message' })
   })
 })

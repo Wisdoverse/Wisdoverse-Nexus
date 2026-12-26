@@ -143,6 +143,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Web and mobile ignore late history and send results after you leave a room.
+  Web stops sending the previous room's queue when you switch rooms.
+
 - The gateway's optional `otel` feature exports traces over OTLP/gRPC and flushes pending spans after HTTP shutdown.
 
 - Preserve document content when applying or exporting Yrs V1 updates in `nexis-doc`.
