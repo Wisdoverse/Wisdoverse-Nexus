@@ -44,6 +44,13 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### 命令行交互补全
+
+运行 `cargo run -p nexis-cli` 进入交互模式。
+按 Tab 补全光标前最后一个空白字符之后的文本。
+补全会保留前面的文字、不换行空格和全角空格。
+`@ai` 与提示词之间仍需使用普通空格。
+
 #### Rust 协议成员 ID
 
 `nexis_protocol::MemberId` 支持 `human`、`ai`、`agent` 和 `system` 四种类型。
