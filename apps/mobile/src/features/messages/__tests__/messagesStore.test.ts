@@ -1,22 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosHeaders, type AxiosResponse } from 'axios'
-
-vi.mock('zustand', () => ({
-  create: (creator: (set: (partial: unknown) => void, get: () => unknown) => unknown) => {
-    let state: Record<string, unknown> = {}
-    const setState = (partial: unknown) => {
-      if (typeof partial === 'function') {
-        const updater = partial as (s: Record<string, unknown>) => Record<string, unknown>
-        state = { ...state, ...updater(state) }
-      } else {
-        state = { ...state, ...(partial as Record<string, unknown>) }
-      }
-    }
-    const getState = () => state
-    state = creator(setState, getState) as Record<string, unknown>
-    return { getState }
-  },
-}))
+import { testMessageHistory } from '@wisdoverse/nexus-client-core/testing'
 
 vi.mock('../../../entities/session', () => ({
   useAuthStore: {
@@ -46,9 +30,18 @@ function axiosResponse<T>(data: T): AxiosResponse<T> {
 
 describe('messagesStore', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
-    useMessagesStore.getState().messages = []
-    useMessagesStore.getState().error = null
+    vi.mocked(messagesApi.list).mockReset()
+    vi.mocked(messagesApi.send).mockReset()
+    useMessagesStore.setState({ ...useMessagesStore.getInitialState(), activeRoomId: 'room-1' })
+  })
+
+  testMessageHistory({ expect, it }, {
+    fetch: (response) => {
+      vi.mocked(messagesApi.list).mockImplementationOnce(async () => axiosResponse(await response))
+      return useMessagesStore.getState().fetchMessages('room-1')
+    },
+    receive: (message) => useMessagesStore.getState().handleRealtimeEvent({ type: 'message', payload: message }),
+    read: () => useMessagesStore.getState().messages,
   })
 
   it('fetches messages into store', async () => {

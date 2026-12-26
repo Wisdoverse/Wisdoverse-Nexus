@@ -1,3 +1,4 @@
+import { mergeMessageHistory } from '@wisdoverse/nexus-client-core'
 import { create } from 'zustand'
 import { useAuthStore } from '../../entities/session'
 import type { Message } from '../../shared/api/endpoints/messages'
@@ -91,10 +92,14 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     try {
       const response = await httpClient.get<Message[]>(`/rooms/${roomId}/messages`)
       if (get().activeRoomId && get().activeRoomId !== roomId) return
-      set((state) => ({ messages: [
-        ...response.data.map((message) => toRealtimeMessage(message, 'read')),
-        ...state.messages.filter((message) => !response.data.some((saved) => saved.id === message.id)),
-      ], loading: false, unreadCount: 0 }))
+      set((state) => ({
+        messages: mergeMessageHistory(
+          response.data.map((message) => toRealtimeMessage(message, 'read')),
+          state.messages,
+        ),
+        loading: false,
+        unreadCount: 0,
+      }))
     } catch {
       set({ error: 'Failed to fetch messages', loading: false })
     }

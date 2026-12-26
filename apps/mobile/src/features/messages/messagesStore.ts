@@ -1,3 +1,4 @@
+import { mergeMessageHistory } from '@wisdoverse/nexus-client-core'
 import { create } from 'zustand'
 
 import { messagesApi, type Message } from '../../shared/api/endpoints/messages'
@@ -41,8 +42,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     try {
       const response = await messagesApi.list(roomId)
       if (get().activeRoomId && get().activeRoomId !== roomId) return
-      set((state) => ({ messages: [...response.data,
-        ...state.messages.filter((message) => !response.data.some((saved) => saved.id === message.id))], loading: false }))
+      set((state) => ({ messages: mergeMessageHistory(response.data, state.messages), loading: false }))
     } catch {
       set({ error: 'Failed to fetch messages', loading: false })
     }

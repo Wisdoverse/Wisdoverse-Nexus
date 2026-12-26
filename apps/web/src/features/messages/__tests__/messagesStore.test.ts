@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useMessagesStore } from '../messagesStore'
+import { AxiosHeaders } from 'axios'
+import { testMessageHistory } from '@wisdoverse/nexus-client-core/testing'
+import { useMessagesStore, type Message } from '../messagesStore'
 import { resetAuthStore, useAuthStore } from '../../../entities/session'
 import { httpClient } from '../../../shared/api/httpClient'
 
@@ -9,6 +11,17 @@ vi.mock('../../../shared/api/httpClient', () => ({
     post: vi.fn(),
   },
 }))
+
+function fetchHistory(response: Promise<Message[]>) {
+  vi.mocked(httpClient.get).mockImplementationOnce(async () => ({
+    data: await response,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config: { headers: new AxiosHeaders() },
+  }))
+  return useMessagesStore.getState().fetchMessages('room-1')
+}
 
 describe('messagesStore', () => {
   beforeEach(() => {
@@ -31,6 +44,47 @@ describe('messagesStore', () => {
 
     vi.mocked(httpClient.post).mockReset()
     vi.mocked(httpClient.get).mockReset()
+  })
+
+  testMessageHistory({ expect, it }, {
+    fetch: fetchHistory,
+    receive: (message) => useMessagesStore.getState().handleRealtimeEvent({ type: 'message', payload: message }),
+    read: () => useMessagesStore.getState().messages,
+    view: (message, deliveryStatus) => ({ ...message, deliveryStatus }),
+  })
+
+  it('keeps failed and pending messages in order when history arrives', async () => {
+    const store = useMessagesStore.getState()
+    store.setConnectionState('connected')
+    vi.mocked(httpClient.post).mockRejectedValueOnce(new Error('network'))
+    await store.sendMessage('room-1', 'failed')
+    store.setConnectionState('disconnected')
+
+    let respond!: (messages: Message[]) => void
+    const pending = fetchHistory(new Promise((resolve) => { respond = resolve }))
+    await store.sendMessage('room-1', 'pending')
+    const incoming = { id: 'next', roomId: 'room-1', sender: 'nexis:human:peer', text: 'next' }
+    store.handleRealtimeEvent({ type: 'message', payload: incoming })
+    const { messages: [failed, queued], offlineQueue } = useMessagesStore.getState()
+    expect(failed.deliveryStatus).toBe('failed')
+    expect(queued.deliveryStatus).toBe('sending')
+    expect(useMessagesStore.getState().unreadCount).toBe(1)
+
+    const saved = { ...incoming, id: 'saved', text: 'saved' }
+    respond([saved])
+    await pending
+
+    expect(useMessagesStore.getState()).toMatchObject({
+      loading: false,
+      unreadCount: 0,
+      offlineQueue,
+    })
+    expect(useMessagesStore.getState().messages).toEqual([
+      { ...saved, deliveryStatus: 'read' },
+      failed,
+      queued,
+      { ...incoming, deliveryStatus: 'delivered' },
+    ])
   })
 
   it('queues outgoing messages while offline and flushes them when recovered', async () => {

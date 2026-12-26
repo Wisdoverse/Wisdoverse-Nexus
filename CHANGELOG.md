@@ -44,6 +44,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- Web and mobile now match saved messages by ID during reconnect.
+  Large rooms recover faster while pending messages keep their order.
+  See the [reconnect measurements](docs/en/performance/benchmark-report.md#client-reconnect).
+
 - Cargo now discovers the collaboration and provider regression checks.
   The testing guide documents the separate opt-in OpenAI checks.
 - In-memory room authorization and listings look up invited members directly.
