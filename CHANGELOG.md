@@ -161,6 +161,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Calendar events with empty or reversed time ranges no longer cause false conflicts.
+  Events that meet at a boundary still do not overlap.
+
 - Sharded pool metrics now count active connections across managers in the process.
   Dropping a manager releases its contributions, and the peak gauge stays nondecreasing.
 

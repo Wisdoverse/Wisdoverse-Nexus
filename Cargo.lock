@@ -2358,7 +2358,6 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "nexis-protocol",
- "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

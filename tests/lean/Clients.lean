@@ -69,11 +69,15 @@ theorem stable_append (known : Key → Bool) (acc current : List Row) :
     rw [List.foldl_cons, ih]
     cases h : known (key r) <;> simp [appendMissing, h]
 
+def indexedMerge (saved current : List Row) : List Row :=
+  let index := saved.foldl (insertKey key) (fun _ => false)
+  current.foldl (appendMissing key index) saved
+
 -- Exact list equality includes order, repeated IDs and every payload.
 theorem merge_matches_scan (saved current : List Row) :
-    let index := saved.foldl (insertKey key) (fun _ => false)
-    current.foldl (appendMissing key index) saved =
+    indexedMerge key saved current =
       saved ++ current.filter (fun row => !(saved.any (fun s => decide (key s = key row)))) := by
+  unfold indexedMerge
   dsimp only
   rw [stable_append]
   simp [lookup_matches_scan]

@@ -225,7 +225,8 @@ evidence from the solver models.
 
 ### Lean proofs
 
-Install the Lean version in `tests/lean/lean-toolchain`. Run the following command from the repository root.
+Install the Lean version in `tests/lean/lean-toolchain`. Use Node.js 24 for the history comparison.
+Run the following command from the repository root.
 
 ```bash
 bash scripts/check_lean.sh
@@ -250,9 +251,20 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | `Cli` | A new destination requires a matching join response after any finite sequence of unrelated frames. | M1 room command and response order tests |
 | `Meeting` | Grouped and flat media stores preserve the same observations across publish, subscribe and leave operations. | Meeting router tests for publication, subscription and departure |
 | `Observer` | The SDK cursor increases on delivery. Ordered fresh batches arrive in full. HTTP 429 waits respect their respective budgets. | TypeScript and Python agent observation suites |
+| `Calendar` | Two half-open ranges overlap exactly when they share a time. Empty and reversed ranges share no time. | `overlap_matches_half_open_membership_for_all_endpoint_orders` checks 256 combinations across a leap second. |
+| `Time` | Signed durations round-trip within the wire limits. Legal clock components round-trip through second 60. | `duration_wire_range_is_inclusive` and `clock_preserves_the_last_nanosecond_of_a_leap_second` |
+| `Workflow` | Completion from Created requires assignment and start. A sequential command trace returns at most one terminal notification. | `state_machine_matches_every_status_pair_and_notification` checks all 36 pairs. `blank_block_reason_leaves_task_unchanged` checks the rejected command. |
 
-These are models of the algorithms. Reviewers compare the definitions with the source manually.
+The runner uses `Clients.indexedMerge` to predict message positions for 961 pairs of histories.
+It compares the predictions with the TypeScript function that Web and mobile share.
+Each history contains zero to four messages with IDs from `a` and `β`.
+The original position distinguishes messages with the same ID.
+
+Reviewers also compare the models with the source manually.
 Lean does not verify the Rust, TypeScript or Python binaries.
+The calendar uses timestamp order. The clock proof covers arithmetic on components.
+The workflow models blank input as a Boolean and counts returned effects. Delivery requires a separate check.
+
 For example, the queue proof assumes that a worker completes only pending work.
 The gauge proof assumes exact additions and excludes absolute writes.
 The observer uses whole milliseconds. An input sequence of `[2, 1]` can drop event 1.

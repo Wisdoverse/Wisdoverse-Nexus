@@ -34,6 +34,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Check proofs and their axioms
         run: |
           version=$(cut -d: -f2 tests/lean/lean-toolchain)
