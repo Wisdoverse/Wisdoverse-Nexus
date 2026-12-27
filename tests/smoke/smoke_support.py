@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Iterable
+from contextlib import suppress
 import hashlib
 import hmac
 import json
@@ -67,10 +68,9 @@ async def run_client_smoke(
     except (TimeoutError, asyncio.CancelledError) as error:
         # pnpm and Vitest can leave workers holding the output pipe.
         process = await start
-        try:
+        # The last worker may exit between cancellation and the signal.
+        with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         output, _ = await (capture or process.communicate())
         if isinstance(error, asyncio.CancelledError):
             raise
