@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { useParams } from 'react-router-dom'
-import { useMessagesStore } from './messagesStore'
+import { useMessagesStore, type RealtimeMessage } from './messagesStore'
 import { useRoomsStore } from '../../entities/room'
 import { ConnectionState } from './ConnectionState'
 import styles from './RoomDetailPage.module.css'
@@ -43,6 +43,10 @@ export function RoomDetailPage() {
     return <div className={styles.container}>{!roomId || detailFailed ? 'Room not found' : 'Loading...'}</div>
   }
 
+  // Refresh memoized timestamps when the browser's default time format changes.
+  const { locale, timeZone, hourCycle, numberingSystem } = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions()
+  const timeFormatKey = `${locale}|${timeZone}|${hourCycle}|${numberingSystem}`
+
   return (
     <div className={styles.container}>
       <div className={styles.header}>
@@ -59,22 +63,7 @@ export function RoomDetailPage() {
         {messages.length === 0 ? (
           <div className={styles.empty}>No messages yet. Start the conversation!</div>
         ) : (
-          messages.map((msg) => (
-            <div key={msg.id} id={`message-${msg.id}`} className={`${styles.message} ${msg.sender.startsWith('nexis:ai:') ? styles.ai : ''}`}>
-              <div className={styles.sender}>{msg.sender}</div>
-              <div className={styles.text}>{msg.text}</div>
-              <div className={styles.meta}>
-                <span className={styles.time}>{msg.timestamp ? new Date(msg.timestamp).toLocaleTimeString() : ''}</span>
-                <span
-                  className={`${styles.status} ${msg.deliveryStatus === 'failed' ? styles.failed : ''} ${
-                    msg.deliveryStatus === 'sending' ? styles.sending : ''
-                  }`}
-                >
-                  {msg.deliveryStatus}
-                </span>
-              </div>
-            </div>
-          ))
+          messages.map((message) => <MessageRow key={message.id} message={message} timeFormatKey={timeFormatKey} />)
         )}
         <div ref={messagesEndRef} />
       </div>
@@ -95,5 +84,24 @@ export function RoomDetailPage() {
     </div>
   )
 }
+
+const MessageRow = memo(function MessageRow({ message }: { message: RealtimeMessage, timeFormatKey: string }) {
+  return (
+    <div id={`message-${message.id}`} className={`${styles.message} ${message.sender.startsWith('nexis:ai:') ? styles.ai : ''}`}>
+      <div className={styles.sender}>{message.sender}</div>
+      <div className={styles.text}>{message.text}</div>
+      <div className={styles.meta}>
+        <span className={styles.time}>{message.timestamp ? new Date(message.timestamp).toLocaleTimeString() : ''}</span>
+        <span
+          className={`${styles.status} ${message.deliveryStatus === 'failed' ? styles.failed : ''} ${
+            message.deliveryStatus === 'sending' ? styles.sending : ''
+          }`}
+        >
+          {message.deliveryStatus}
+        </span>
+      </div>
+    </div>
+  )
+})
 
 export default RoomDetailPage

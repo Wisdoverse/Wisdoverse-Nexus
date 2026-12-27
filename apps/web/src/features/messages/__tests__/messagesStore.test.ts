@@ -115,6 +115,50 @@ describe('messagesStore', () => {
     expect(useMessagesStore.getState().offlineQueue[0].clientId).toBe(failed.id)
   })
 
+  it.each([
+    ['direct', 'delivered'], ['queued', 'delivered'],
+    ['direct', 'failed'], ['queued', 'failed'],
+  ] as const)('keeps the %s result when a subscriber throws on %s', async (mode, outcome) => {
+    const store = useMessagesStore.getState()
+    const saved = { id: 'saved', roomId: 'room-1', sender: 'nexis:human:tester', text: 'hello' }
+    const post = vi.mocked(httpClient.post)
+    if (outcome === 'failed') post.mockRejectedValueOnce(new Error('response lost'))
+    post.mockResolvedValueOnce(axiosResponse(saved))
+    if (mode === 'queued') await store.sendMessage(saved.roomId, saved.text)
+    else store.setConnectionState('connected')
+
+    const notificationError = new Error('subscriber failed')
+    const unsubscribe = useMessagesStore.subscribe(({ messages }) => {
+      if (messages[0]?.deliveryStatus !== outcome) return
+      unsubscribe()
+      throw notificationError
+    })
+    try {
+      const delivery = mode === 'queued' ? store.flushOfflineQueue() : store.sendMessage(saved.roomId, saved.text)
+      await expect(delivery).rejects.toBe(notificationError)
+    } finally {
+      unsubscribe()
+    }
+
+    if (outcome === 'failed') {
+      const { messages, offlineQueue, error } = useMessagesStore.getState()
+      const clientId = messages[0].id
+      expect(messages[0].deliveryStatus).toBe('failed')
+      expect(offlineQueue).toEqual([{ roomId: saved.roomId, text: saved.text, clientId }])
+      expect(error).toBe(mode === 'queued' ? 'Failed to resend queued messages' : 'Failed to send message')
+      const request = { roomId: saved.roomId, text: saved.text, clientMessageId: clientId }
+      await store.flushOfflineQueue()
+      expect(post.mock.calls.map((call) => call[1])).toEqual([request, request])
+    }
+    expect(useMessagesStore.getState()).toMatchObject({
+      messages: [{ ...saved, deliveryStatus: 'delivered' }],
+      offlineQueue: [],
+      error: null,
+    })
+    await store.flushOfflineQueue()
+    expect(post).toHaveBeenCalledTimes(outcome === 'failed' ? 2 : 1)
+  })
+
   it('flushes each key once and keeps the confirmed message when its websocket echo arrives first', async () => {
     let acknowledge!: (response: AxiosResponse<Message>) => void
     vi.mocked(httpClient.post).mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve }))
@@ -144,8 +188,15 @@ describe('messagesStore', () => {
     if (failures > 1) post.mockRejectedValueOnce(new Error('still unavailable'))
     post.mockResolvedValue(axiosResponse(second))
 
-    await store.sendMessage('room-1', first.text)
-    await store.sendMessage('room-1', second.text)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(123)
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    try {
+      await store.sendMessage('room-1', first.text)
+      await store.sendMessage('room-1', second.text)
+    } finally {
+      random.mockRestore()
+      now.mockRestore()
+    }
     const firstFlush = store.flushOfflineQueue()
     await store.sendMessage('room-1', third.text)
     const queue = useMessagesStore.getState().offlineQueue
@@ -153,6 +204,7 @@ describe('messagesStore', () => {
     acknowledge(axiosResponse(first))
     await firstFlush
 
+    expect(queue[0].clientId).not.toBe(queue[1].clientId)
     if (failures === 2) {
       expect(useMessagesStore.getState().offlineQueue).toEqual([queue[1]])
       expect(useMessagesStore.getState().messages[1].deliveryStatus).toBe('failed')
@@ -167,23 +219,24 @@ describe('messagesStore', () => {
     expect(useMessagesStore.getState().offlineQueue).toHaveLength(0)
   })
 
-  it('tracks unread count and marks messages as read', () => {
-    useMessagesStore.getState().handleRealtimeEvent({
-      type: 'message',
-      payload: {
-        id: 'msg-1',
-        roomId: 'room-1',
-        sender: 'nexis:human:peer',
-        text: 'ping',
-        timestamp: new Date().toISOString(),
-      },
-    })
+  it('marks unread peer messages as read and keeps unchanged messages', () => {
+    const store = useMessagesStore.getState()
+    const peer = { id: 'msg-1', roomId: 'room-1', sender: 'nexis:human:peer', text: 'ping' }
+    store.setMessages([{ ...peer, id: 'history' }])
+    store.addMessage({ ...peer, id: 'mine', sender: 'nexis:human:tester', text: 'hello' })
+    store.handleRealtimeEvent({ type: 'message', payload: peer })
 
+    const [history, mine, incoming] = useMessagesStore.getState().messages
     expect(useMessagesStore.getState().unreadCount).toBe(1)
 
-    useMessagesStore.getState().markAllRead()
-    expect(useMessagesStore.getState().unreadCount).toBe(0)
-    expect(useMessagesStore.getState().messages[0].deliveryStatus).toBe('read')
+    store.markAllRead()
+
+    const { messages, unreadCount } = useMessagesStore.getState()
+    expect(unreadCount).toBe(0)
+    expect(messages[0]).toBe(history)
+    expect(messages[1]).toBe(mine)
+    expect(messages[2]).toEqual({ ...incoming, deliveryStatus: 'read' })
+    expect(incoming.deliveryStatus).toBe('delivered')
   })
 
   it('ignores a failed send after returning to the same room', async () => {

@@ -1,24 +1,25 @@
+import {
+  initialSessionData,
+  patchSessionData,
+  sessionData,
+  sessionNeedsRefresh,
+  type SessionData,
+} from '@wisdoverse/nexus-client-core/session'
 import { create, StateCreator } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
-import type { Session, User, SessionStatus } from '../../shared/api/endpoints/auth'
+import type { Session, SessionStatus } from '../../shared/api/endpoints/auth'
 import { configureSessionAccess } from '../../shared/session/sessionAccess'
 
-const REFRESH_THRESHOLD_MS = 60 * 1000
 const STORAGE_KEY = 'nexis-auth'
 
-interface AuthState {
-  token: string | null
-  memberId: string | null
-  tenantId: string | null
-  user: User | null
-  isAuthenticated: boolean
-  expiresAt: number | null
-  refreshExpiresAt: number | null
+interface AuthPersistState extends SessionData {
   lastActivityAt: number | null
-  status: SessionStatus
   roles: string[]
   permissions: string[]
   rememberMe: boolean
+}
+
+interface AuthState extends AuthPersistState {
   login: (session: Session) => void
   logout: () => void
   setTenantId: (tenantId: string) => void
@@ -32,21 +33,6 @@ interface AuthState {
   setRememberMe: (value: boolean) => void
 }
 
-type AuthPersistState = {
-  token: string | null
-  memberId: string | null
-  tenantId: string | null
-  user: User | null
-  isAuthenticated: boolean
-  expiresAt: number | null
-  refreshExpiresAt: number | null
-  lastActivityAt: number | null
-  status: SessionStatus
-  roles: string[]
-  permissions: string[]
-  rememberMe: boolean
-}
-
 type AuthStoreCreator = StateCreator<AuthState, [], [['zustand/persist', AuthPersistState]]>
 
 function getTargetStorage(rememberMe: boolean): Storage {
@@ -55,30 +41,16 @@ function getTargetStorage(rememberMe: boolean): Storage {
 
 function createAuthStore() {
   const authStoreCreator: AuthStoreCreator = (set, get) => ({
-    token: null,
-    memberId: null,
-    tenantId: null,
-    user: null,
-    isAuthenticated: false,
-    expiresAt: null,
-    refreshExpiresAt: null,
+    ...initialSessionData,
     lastActivityAt: null,
-    status: 'anonymous',
     roles: [],
     permissions: [],
     rememberMe: false,
 
     login: (session: Session) => {
       set({
-        token: session.token,
-        memberId: session.memberId,
-        tenantId: session.tenantId || null,
-        user: session.user || null,
-        isAuthenticated: true,
-        expiresAt: session.expiresAt ?? null,
-        refreshExpiresAt: session.refreshExpiresAt ?? null,
+        ...sessionData(session),
         lastActivityAt: Date.now(),
-        status: 'authenticated',
         roles: session.roles ?? [],
         permissions: session.permissions ?? [],
       })
@@ -86,15 +58,8 @@ function createAuthStore() {
 
     logout: () => {
       set({
-        token: null,
-        memberId: null,
-        tenantId: null,
-        user: null,
-        isAuthenticated: false,
-        expiresAt: null,
-        refreshExpiresAt: null,
+        ...initialSessionData,
         lastActivityAt: null,
-        status: 'anonymous',
         roles: [],
         permissions: [],
       })
@@ -106,12 +71,7 @@ function createAuthStore() {
 
     updateSession: (session: Partial<Session>) => {
       set((state) => ({
-        token: session.token ?? state.token,
-        memberId: session.memberId ?? state.memberId,
-        tenantId: session.tenantId ?? state.tenantId,
-        user: session.user ?? state.user,
-        expiresAt: session.expiresAt ?? state.expiresAt,
-        refreshExpiresAt: session.refreshExpiresAt ?? state.refreshExpiresAt,
+        ...patchSessionData(state, session),
         roles: session.roles ?? state.roles,
         permissions: session.permissions ?? state.permissions,
         lastActivityAt: Date.now(),
@@ -138,24 +98,10 @@ function createAuthStore() {
       return Date.now() >= expiresAt
     },
 
-    needsRefresh: () => {
-      const { expiresAt } = get()
-      if (!expiresAt) return false
-      return Date.now() >= expiresAt - REFRESH_THRESHOLD_MS
-    },
+    needsRefresh: () => sessionNeedsRefresh(get().expiresAt),
 
     setRememberMe: (value: boolean) => {
-      const currentRememberMe = get().rememberMe
-      if (currentRememberMe === value) return
-
-      const oldData = getTargetStorage(currentRememberMe).getItem(STORAGE_KEY)
-      getTargetStorage(currentRememberMe).removeItem(STORAGE_KEY)
-
-      set({ rememberMe: value })
-
-      if (oldData) {
-        getTargetStorage(value).setItem(STORAGE_KEY, oldData)
-      }
+      if (get().rememberMe !== value) set({ rememberMe: value })
     },
   })
 
@@ -261,8 +207,5 @@ export function resetAuthStore(): void {
 }
 
 export function setRememberMe(value: boolean): void {
-  const store = getStore()
-  if (store) {
-    store.getState().setRememberMe(value)
-  }
+  getStore().getState().setRememberMe(value)
 }

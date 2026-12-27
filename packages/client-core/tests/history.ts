@@ -33,6 +33,21 @@ export function testMessageHistory(
   { expect, it }: Vitest,
   { fetch, receive, read, status, connect, disconnect, view = (message) => message }: HistoryStore,
 ) {
+  async function checkRepeatedRefresh(current: Message[], saved: Message[]) {
+    const expected = [...saved, ...current.filter((row) => saved.every((other) => row.id !== other.id))]
+      .map((row) => view(row, 'read'))
+    const savedIds = saved.map((row) => row.id).join(', ')
+
+    await fetch(Promise.resolve(current))
+    Object.freeze(saved)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      Object.freeze(read())
+      await fetch(Promise.resolve(saved))
+      expect(read(), `saved IDs [${savedIds}], refresh ${attempt + 1}`).toEqual(expected)
+      expect(status()).toEqual({ loading: false, error: null })
+    }
+  }
+
   it.each([
     ['empty histories', 0, 0, 0],
     ['empty current history', 0, 3, 0],
@@ -45,62 +60,114 @@ export function testMessageHistory(
     const retained = rows([...currentOnly, ...currentOnly.slice(0, 1)], 'retained')
     const current = [...rows([...shared, ...shared.slice(0, 1)], 'stale'), ...retained]
     const saved = rows([...shared.slice().reverse(), ...ids('new', newCount), ...shared.slice(0, 1)], 'saved')
-    const expected = [...saved, ...retained].map((row) => view(row, 'read'))
-
-    await fetch(Promise.resolve(current))
-    Object.freeze(read())
-    Object.freeze(saved)
-
-    await fetch(Promise.resolve(saved))
-    expect(read()).toEqual(expected)
-    expect(status()).toEqual({ loading: false, error: null })
-
-    await fetch(Promise.resolve(saved))
-    expect(read()).toEqual(expected)
-    expect(status()).toEqual({ loading: false, error: null })
+    await checkRepeatedRefresh(current, saved)
   })
 
-  it.each(['refresh', 'revisit', 'disconnect'] as const)(
-    'ignores older history completion after a %s',
-    async (transition) => {
+  const shortLists = ['', 'a', 'b', 'aa', 'ab', 'ba', 'bb', 'aaa', 'aab', 'aba', 'abb', 'baa', 'bab', 'bba', 'bbb']
+  it.each(shortLists)('reconciles all short saved histories with current IDs "%s"', async (currentIds) => {
+    for (const savedIds of shortLists) {
       connect('room-1')
-      let respond!: (messages: Message[]) => void
-      let reject!: (error: Error) => void
-      const olderSuccess = fetch(new Promise((resolve) => { respond = resolve }))
-      const olderFailure = fetch(new Promise((_resolve, rejectRequest) => { reject = rejectRequest }))
+      await checkRepeatedRefresh(rows([...currentIds], 'current'), rows([...savedIds], 'saved'))
+    }
+  })
+
+  function startHistory(outcome: Message[] | Error) {
+    let settle!: () => void
+    const pending = fetch(new Promise((resolve, reject) => {
+      settle = () => {
+        if (outcome instanceof Error) reject(outcome)
+        else resolve(outcome)
+      }
+    }))
+    return async () => {
+      settle()
+      await pending
+    }
+  }
+
+  const completionOrders = [
+    ['first', 'second', 'latest'],
+    ['first', 'latest', 'second'],
+    ['second', 'first', 'latest'],
+    ['second', 'latest', 'first'],
+    ['latest', 'first', 'second'],
+    ['latest', 'second', 'first'],
+  ] as const
+  const outcomes = ['success', 'failure'] as const
+  const refreshCases = (['refresh', 'revisit', 'disconnect'] as const).flatMap((transition) =>
+    outcomes.flatMap((firstOutcome) => outcomes.flatMap((latestOutcome) =>
+      completionOrders.map((order) => ({ transition, firstOutcome, latestOutcome, order })),
+    )),
+  )
+
+  it.each(refreshCases)(
+    'keeps the latest history after $transition with first $firstOutcome, latest $latestOutcome and order $order',
+    async ({ transition, firstOutcome, latestOutcome, order }) => {
+      function expectState(messages: Message[], loading: boolean, error: string | null = null) {
+        expect(read()).toEqual(messages)
+        expect(status()).toEqual({ loading, error })
+      }
+
+      connect('room-1')
+      const live = message('live', 'before refresh')
+      receive(live)
+      let history = [view(live, 'delivered')]
+      expectState(history, false)
+
+      const olderResponses = [[message('stale', 'older request')], new Error('older failure')]
+      if (firstOutcome === 'failure') olderResponses.reverse()
+      const first = startHistory(olderResponses[0])
+      expectState(history, true)
+      const second = startHistory(olderResponses[1])
+      expectState(history, true)
+
       if (transition === 'revisit') {
         connect('room-2')
+        expectState([], false)
         connect('room-1')
       }
       if (transition === 'disconnect') disconnect()
-      expect(status()).toEqual({ loading: transition === 'refresh', error: null })
+      if (transition !== 'refresh') history = []
+      expectState(history, transition === 'refresh')
 
-      let complete!: (messages: Message[]) => void
-      const latest = fetch(new Promise((resolve) => { complete = resolve }))
-      reject(new Error('older failure'))
-      await olderFailure
-      expect(status()).toEqual({ loading: true, error: null })
+      const latestMessage = message('latest', 'latest request')
+      const latest = startHistory(latestOutcome === 'success' ? [latestMessage] : new Error('latest failure'))
+      expectState(history, true)
 
-      const latestMessage = message('latest', 'current visit')
-      complete([latestMessage])
-      await latest
-      respond([message('stale', 'older request')])
-      await olderSuccess
-      expect(read()).toEqual([view(latestMessage, 'read')])
-      expect(status()).toEqual({ loading: false, error: null })
+      const complete = { first, second, latest }
+      let loading = true
+      let error: string | null = null
+      for (const request of order) {
+        await complete[request]()
+        if (request === 'latest') {
+          loading = false
+          if (latestOutcome === 'success') history = [view(latestMessage, 'read'), ...history]
+          else error = 'Failed to fetch messages'
+        }
+        expectState(history, loading, error)
+      }
     },
   )
 
-  it('keeps the latest history failure after an older success', async () => {
+  it.each((['disconnect', 'revisit'] as const).flatMap((transition) =>
+    outcomes.map((outcome) => ({ transition, outcome })),
+  ))('ignores stale history $outcome after $transition without a new fetch', async ({ transition, outcome }) => {
     connect('room-1')
-    let respond!: (messages: Message[]) => void
-    const older = fetch(new Promise((resolve) => { respond = resolve }))
-    await fetch(Promise.reject(new Error('latest failure')))
-    respond([message('stale', 'older request')])
-    await older
+    const settle = startHistory(outcome === 'success' ? [message('stale', 'previous visit')] : new Error('stale failure'))
+    expect(status()).toEqual({ loading: true, error: null })
 
-    expect(read()).toEqual([])
-    expect(status()).toEqual({ loading: false, error: 'Failed to fetch messages' })
+    const live = message('live', 'current visit')
+    if (transition === 'revisit') {
+      connect('room-2')
+      connect('room-1')
+      receive(live)
+    } else {
+      disconnect()
+    }
+
+    await settle()
+    expect(read()).toEqual(transition === 'revisit' ? [view(live, 'delivered')] : [])
+    expect(status()).toEqual({ loading: false, error: null })
   })
 
   it('merges realtime arrivals during a history fetch', async () => {

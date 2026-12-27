@@ -89,7 +89,7 @@ describe('room entry', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }))
   }
 
-  it('sends trimmed drafts by click and Enter and keeps a new draft through confirmation', async () => {
+  it.each(['success', 'failure'] as const)('sends trimmed drafts and keeps a new draft after a send %s', async (outcome) => {
     const input = await mountActiveRoom()
     const first = deferResponse()
     const second = deferResponse()
@@ -112,8 +112,11 @@ describe('room entry', () => {
     expect(input.value).toBe('')
 
     await act(async () => typeDraft(input, '  Second message  '))
-    await act(async () => first.resolve({ ...saved, text: 'First message' }))
-    expect(input.value).toBe('  Second message  ')
+    await act(async () => {
+      if (outcome === 'success') first.resolve({ ...saved, text: 'First message' })
+      else first.reject(new Error('Send unavailable'))
+    })
+    expect(container.querySelector('input')?.value).toBe('  Second message  ')
 
     await act(async () => pressEnter(input, { isComposing: true }))
     expect(httpClient.post).toHaveBeenCalledTimes(1)
@@ -125,6 +128,57 @@ describe('room entry', () => {
     })
     expect(input.value).toBe('')
     await act(async () => second.resolve({ ...missed, text: 'Second message' }))
+  })
+
+  it('keeps a draft while peer messages arrive and an existing message status changes', async () => {
+    const input = await mountActiveRoom()
+    const { onMessage } = vi.mocked(wsClient.setHandlers).mock.calls[0][0]
+    await act(async () => typeDraft(input, 'Unsent draft'))
+
+    await act(async () => onMessage?.({ type: 'message', payload: saved }))
+    expect(container.querySelector('#message-saved')?.textContent).toContain('Saved message')
+    expect(container.querySelector('#message-saved span:last-child')?.textContent).toBe('read')
+    await act(async () => onMessage?.({ type: 'message', payload: missed }))
+    expect(container.querySelector('#message-missed')?.textContent).toContain('Missed message')
+    expect(container.querySelector('input')?.value).toBe('Unsent draft')
+
+    await act(async () => onMessage?.({
+      type: 'message_status', payload: { messageId: saved.id, status: 'delivered' },
+    }))
+    expect(container.querySelector('#message-saved span:last-child')?.textContent).toBe('delivered')
+    expect(container.querySelector('#message-missed span:last-child')?.textContent).toBe('read')
+    expect(container.querySelector('input')?.value).toBe('Unsent draft')
+  })
+
+  it('refreshes timestamps for already-read messages when the time zone changes before an arrival', async () => {
+    let timeZone = 'UTC'
+    const resolveOptions = Intl.DateTimeFormat.prototype.resolvedOptions
+    const resolvedOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
+      this: Intl.DateTimeFormat,
+    ) {
+      return { ...resolveOptions.call(this), timeZone }
+    })
+    const formatTime = Date.prototype.toLocaleTimeString
+    const toLocaleTimeString = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(function (this: Date) {
+      return formatTime.call(this, 'en-US', { timeZone })
+    })
+    const timestamp = '2026-10-01T12:00:00Z'
+
+    try {
+      await mountActiveRoom()
+      const { onMessage } = vi.mocked(wsClient.setHandlers).mock.calls[0][0]
+      await act(async () => onMessage?.({ type: 'message', payload: { ...saved, timestamp } }))
+      expect(container.querySelector('#message-saved span:first-child')?.textContent).toBe('12:00:00 PM')
+      expect(container.querySelector('#message-saved span:last-child')?.textContent).toBe('read')
+
+      timeZone = 'America/Los_Angeles'
+      await act(async () => onMessage?.({ type: 'message', payload: { ...missed, timestamp } }))
+      expect(container.querySelector('#message-missed span:first-child')?.textContent).toBe('5:00:00 AM')
+      expect(container.querySelector('#message-saved span:first-child')?.textContent).toBe('5:00:00 AM')
+    } finally {
+      toLocaleTimeString.mockRestore()
+      resolvedOptions.mockRestore()
+    }
   })
 
   it('keeps the active draft through history refresh and resets it on room navigation', async () => {

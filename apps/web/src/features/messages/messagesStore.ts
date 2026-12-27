@@ -53,8 +53,10 @@ function mergeHistory(saved: Message[], current: RealtimeMessage[]): RealtimeMes
   return mergeMessageHistory(saved.map((message) => toRealtimeMessage(message, 'read')), current)
 }
 
+let messageSequence = 0n
+
 function createLocalMessage(roomId: string, sender: string, text: string): RealtimeMessage {
-  const clientId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const clientId = `local-${Date.now()}-${++messageSequence}-${Math.random().toString(36).slice(2, 8)}`
   return {
     id: clientId,
     clientId,
@@ -67,7 +69,7 @@ function createLocalMessage(roomId: string, sender: string, text: string): Realt
 }
 
 function createVisit() {
-  return { historyRequest: 0, recoveredHistory: false, attemptedEntries: new WeakSet<QueuedMessage>() }
+  return { historyRequest: Symbol(), recoveredHistory: false, attemptedEntries: new WeakSet<QueuedMessage>() }
 }
 
 let roomVisit = createVisit()
@@ -87,6 +89,34 @@ function confirmMessage(messages: RealtimeMessage[], localId: string, saved: Mes
   }
   return messages.flatMap((message) => message.id === localId ? [confirmed]
     : message.id === saved.id ? [] : [message])
+}
+
+async function deliver(entry: QueuedMessage, visit: typeof roomVisit, mode: 'send' | 'retry') {
+  const { roomId, text, clientId } = entry
+  let saved: Message
+  try {
+    const response = await httpClient.post<Message>('/messages', { roomId, text, clientMessageId: clientId })
+    saved = response.data
+  } catch {
+    if (visit !== roomVisit) return
+    visit.attemptedEntries.delete(entry)
+    useMessagesStore.setState((state) => ({
+      messages: state.messages.map((message) =>
+        message.id === clientId ? { ...message, deliveryStatus: 'failed' } : message
+      ),
+      error: mode === 'retry' ? 'Failed to resend queued messages' : 'Failed to send message',
+      offlineQueue: mode === 'retry' ? state.offlineQueue : [...state.offlineQueue, entry],
+    }))
+    return
+  }
+  if (visit !== roomVisit) return
+  useMessagesStore.setState((state) => ({
+    messages: confirmMessage(state.messages, clientId, saved),
+    ...(mode === 'retry' && {
+      offlineQueue: state.offlineQueue.filter((item) => item !== entry),
+      error: null,
+    }),
+  }))
 }
 
 export const useMessagesStore = create<MessagesState>((set, get) => ({
@@ -113,20 +143,20 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
   fetchMessages: async (roomId: string) => {
     const { activeRoomId } = get()
     if (activeRoomId !== null && activeRoomId !== roomId) return
-    const visit = roomVisit
-    const request = ++visit.historyRequest
+    const request = Symbol()
+    roomVisit.historyRequest = request
     set({ loading: true, error: null })
     try {
       const response = await httpClient.get<Message[]>(`/rooms/${roomId}/messages`)
-      if (visit !== roomVisit || request !== visit.historyRequest) return
-      visit.recoveredHistory = true
+      if (request !== roomVisit.historyRequest) return
+      roomVisit.recoveredHistory = true
       set((state) => ({
         messages: mergeHistory(response.data, state.messages),
         loading: false,
         unreadCount: 0,
       }))
     } catch {
-      if (visit !== roomVisit || request !== visit.historyRequest) return
+      if (request !== roomVisit.historyRequest) return
       set({ error: 'Failed to fetch messages', loading: false })
     }
   },
@@ -140,28 +170,12 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
 
     set((state) => ({ messages: [...state.messages, localMessage], error: null }))
 
-    if (get().connectionState !== 'connected') {
-      set((state) => ({
-        offlineQueue: [...state.offlineQueue, { clientId: localMessage.id, roomId, text }],
-      }))
-      return
-    }
-
-    try {
-      const response = await httpClient.post<Message>('/messages', { roomId, text, clientMessageId: localMessage.id })
-      if (visit !== roomVisit) return
-      set((state) => ({
-        messages: confirmMessage(state.messages, localMessage.id, response.data),
-      }))
-    } catch {
-      if (visit !== roomVisit) return
-      set((state) => ({
-        messages: state.messages.map((message) =>
-          message.id === localMessage.id ? { ...message, deliveryStatus: 'failed' } : message
-        ),
-        error: 'Failed to send message',
-        offlineQueue: [...state.offlineQueue, { clientId: localMessage.id, roomId, text }],
-      }))
+    if (visit !== roomVisit) return
+    const entry = { clientId: localMessage.id, roomId, text }
+    if (get().connectionState === 'connected') {
+      await deliver(entry, visit, 'send')
+    } else {
+      set((state) => ({ offlineQueue: [...state.offlineQueue, entry] }))
     }
   },
 
@@ -175,28 +189,7 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
       // Successful entries stay marked while older snapshots hold them.
       if (attemptedEntries.has(queued)) continue
       attemptedEntries.add(queued)
-      try {
-        const response = await httpClient.post<Message>('/messages', {
-          roomId: queued.roomId,
-          clientMessageId: queued.clientId,
-          text: queued.text,
-        })
-        if (visit !== roomVisit) return
-        set((state) => ({
-          messages: confirmMessage(state.messages, queued.clientId, response.data),
-          offlineQueue: state.offlineQueue.filter((item) => item.clientId !== queued.clientId),
-          error: null,
-        }))
-      } catch {
-        if (visit !== roomVisit) return
-        set((state) => ({
-          messages: state.messages.map((message) =>
-            message.id === queued.clientId ? { ...message, deliveryStatus: 'failed' } : message
-          ),
-          error: 'Failed to resend queued messages',
-        }))
-        attemptedEntries.delete(queued)
-      }
+      await deliver(queued, visit, 'retry')
     }
   },
 
@@ -243,7 +236,9 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     const currentMemberId = useAuthStore.getState().memberId
     set((state) => ({
       messages: state.messages.map((message) =>
-        message.sender === currentMemberId ? message : { ...message, deliveryStatus: 'read' }
+        message.sender === currentMemberId || message.deliveryStatus === 'read'
+          ? message
+          : { ...message, deliveryStatus: 'read' }
       ),
       unreadCount: 0,
     }))

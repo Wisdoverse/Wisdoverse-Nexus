@@ -114,6 +114,52 @@ The browser repeated the row checks after typing. A synthetic Enter
 event with `isComposing` set kept the draft at all four sizes.
 Native input methods need separate device checks.
 
+### Receiving messages in a Web room
+
+In rooms seeded with 8,192 messages, four new messages took a median of
+9,131 ms before the change and 6,703 ms after it. The Web store now keeps
+the same object for messages already marked as read. React can skip those
+rows when the browser's time format stays the same. On the next update,
+a change of locale or time zone refreshes existing timestamps.
+The list still visits every message.
+
+| Initial rows | Pairs | Faster batches | Elapsed ratio (range) | Script ratio |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 48 | 24 | 0.997× (0.179–4.849) | 0.880× |
+| 512 | 12 | 9 | 1.821× (0.635–4.658) | 3.031× |
+| 2,048 | 12 | 8 | 1.275× (0.407–3.346) | 2.645× |
+| 8,192 | 12 | 7 | 1.404× (0.309–4.084) | 3.504× |
+
+Ratios are medians of paired before/after times. Script time fell in 34 of
+36 pairs at 512 rows and above. Elapsed time varied on the shared host.
+At 8,192 rows, swapping the pages moved the median from 1.489× to 0.861×.
+At 32 rows, page-one/page-two medians for two copies of the same build
+were 0.676× for the original and 1.139× for the new build.
+These runs show less script work in large rooms. They do not establish a
+reliable elapsed-time improvement.
+
+Build the Web app with `pnpm --filter @wisdoverse/nexus-web build`. Compare
+`RoomDetailPage.tsx` blobs `6041212` and `d0fe4e6` and `messagesStore.ts`
+blobs `6dd9019` and `11e7d52`. The run used Node 24.24, headless Chromium 156
+and one local gateway built with `cargo build --locked -p nexis-gateway`
+at the tree merged in [#209](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/209).
+Use a separate room and invited viewer for each page. Post four messages
+in sequence, waiting for each WebSocket delivery to appear as read before
+the next post. Measure Chromium's elapsed and script time from the first
+post through two animation frames after the last update. Check the draft,
+delivery order, visible rows and server history against the acknowledged writes.
+
+The [224 timing samples](/benchmarks/web-arrival.csv) include a warm-up
+pair (0) followed by six pairs in alternating order per room. A is the
+original build and B is the new one. Each size used both AB and BA page
+assignments. At 32 rows we ran each assignment four times plus AA and BB
+controls. Each batch adds four rows to that room. We discarded an earlier
+version that kept stale timestamps. We also repeated an interrupted profile
+after Chromium reported a network change during login. The complete profile
+counted sender checks in the row component separately from the timing runs.
+For a batch starting with `n` rows, the count fell from
+`8n + 20` to 8. Each new row still renders on arrival and when marked read.
+
 ### Why the merge preserves order
 
 The old check searched the entire saved list for each missing ID.
