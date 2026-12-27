@@ -276,6 +276,32 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["status_counts"], {200: 1})
                 self.assertEqual(report["good_within_2s_of_schedule"], int(valid))
 
+    async def test_history_deadline_includes_json_decoding(self):
+        started = int(asyncio.get_running_loop().time()) + 1
+
+        class TimedHistory(httpx.Response):
+            def json(self):
+                nonlocal now
+                history = super().json()
+                now = started + elapsed
+                return history
+
+        for elapsed, outcome, good, p99_ms in (
+            (1.99, "success", 1, 1990), (2.0, "success", 1, 2000), (2.01, "timeout", 0, None),
+        ):
+            with self.subTest(elapsed=elapsed):
+                now = started
+                workload = self.workload(lambda _: TimedHistory(200, json=[]))
+                workload.clock = lambda: now
+                report = await self.request(workload, "history", 1)
+                self.assertEqual(report["outcomes"], {outcome: 1})
+                self.assertEqual(report["status_counts"], {200: 1})
+                self.assertEqual((report["attempted"], report["planned"]), (1, 1))
+                self.assertEqual(report["good_within_2s_of_attempt"], good)
+                self.assertEqual(report["good_within_2s_of_schedule"], good)
+                self.assertEqual(report["successful_http_latency"]["p99_ms"], p99_ms)
+                self.assertEqual(report["successful_schedule_to_response"]["p99_ms"], p99_ms)
+
     async def test_overlapping_history_requires_only_prior_acks_and_checks_known_ids(self):
         for label, ack_status, wait_for_ack, include, valid in (
             ("concurrent ACK may be absent", 201, True, None, True),
