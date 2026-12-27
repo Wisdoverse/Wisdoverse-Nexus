@@ -67,7 +67,7 @@ test("an existing version requires matching integrity and its own provenance", (
   assert.throws(() => publishRequired({ ...record, dist: { integrity } }, integrity), /provenance is missing/);
 });
 
-test("the verified SDK receipt preserves the original workflow and commit", () => {
+test("the verified SDK receipt preserves the original metadata across 12 orderings", () => {
   const repository = "https://github.com/Wisdoverse/Wisdoverse-Nexus";
   const workflow = ".github/workflows/release.yml";
   const ref = "refs/tags/v0.1.0";
@@ -83,11 +83,39 @@ test("the verified SDK receipt preserves the original workflow and commit", () =
   const encoded = (value) => ({
     predicateType, bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(value)).toString("base64") } },
   });
-  const audit = (entry) => ({ invalid: [], missing: [], verified: [entry] });
+  const audit = (...verified) => ({ invalid: [], missing: [], verified });
   const verified = { name, version, attestationBundles: [encoded(statement)] };
-  assert.deepEqual(sdkReceipt(record, integrity, audit(verified)), {
-    spec: `${name}@${version}`, integrity, repository, workflow, sourceSha,
-  });
+  const expected = { spec: `${name}@${version}`, integrity, repository, workflow, sourceSha };
+  assert.deepEqual(sdkReceipt(record, integrity, audit(verified)), expected);
+
+  const [subject] = statement.subject;
+  const build = statement.predicate.buildDefinition;
+  const [source] = build.resolvedDependencies;
+  const otherSubject = { name: "pkg:npm/other-package@0.1.0", digest: { sha512: "0".repeat(128) } };
+  const otherSource = { uri: `git+${repository}@refs/tags/v0.1.1`, digest: { gitCommit: "b".repeat(40) } };
+  const otherEntries = [
+    { name: "other-package", version, attestationBundles: [] },
+    { name, version: "0.1.1", attestationBundles: [] },
+  ];
+
+  let cases = 0;
+  for (const [subjectIndex, subjects] of [[subject, otherSubject], [otherSubject, subject]].entries()) {
+    for (const [sourceIndex, sources] of [[source, otherSource], [otherSource, source]].entries()) {
+      const bundle = encoded({
+        ...statement,
+        subject: subjects,
+        predicate: { buildDefinition: { ...build, resolvedDependencies: sources } },
+      });
+      const entry = { ...verified, attestationBundles: [bundle] };
+      for (let position = 0; position <= otherEntries.length; position += 1) {
+        const entries = otherEntries.toSpliced(position, 0, entry);
+        assert.deepEqual(sdkReceipt(record, integrity, audit(...entries)), expected,
+          `audit index ${position}, subject index ${subjectIndex}, source index ${sourceIndex}`);
+        cases += 1;
+      }
+    }
+  }
+  assert.equal(cases, 12);
   assert.throws(() => sdkReceipt(record, integrity, audit({ ...verified, name: "other-package" })), /did not verify/);
   assert.throws(() => sdkReceipt(record, integrity, audit({ ...verified, attestationBundles: [] })), /did not verify/);
   const wrongSubject = { ...statement, subject: [{ ...statement.subject[0], digest: { sha512: "0".repeat(128) } }] };

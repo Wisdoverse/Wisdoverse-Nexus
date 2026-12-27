@@ -130,6 +130,11 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 在临时副本中，目标版本缺失时返回首个版本会导致查询性质测试失败。
 注册表场景无需连接真实 npm 服务。
 
+回执测试针对一个已验证的合成 SDK 版本生成 12 种排列。
+目标版本在审计列表中有三个可选位置，另两个条目属于其他包或版本。
+目标包在主体列表中有两个可选位置，目标源码地址在依赖列表中也有两个可选位置。
+每种排列都必须返回原始包标识、完整性值、仓库、工作流和源提交。
+
 运行 `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts` 可检查移动端会话恢复。
 运行 `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses` 可检查网关关停。
 关停性质测试覆盖本机 HTTP 请求接纳并发出关停信号后的放行顺序。WebSocket 排空和进程信号需要单独验证。

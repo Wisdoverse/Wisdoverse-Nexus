@@ -149,6 +149,10 @@ The #171 cases use synthetic responses and cover every insertion position among 
 Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
 The registry cases require no live npm service.
 
+The receipt test uses 12 generated orderings for one synthetic verified SDK version.
+It checks three positions among two unrelated audit entries, two positions among named subjects, and two positions among source dependency URIs.
+Each ordering must return the original package spec, integrity, repository, workflow, and source commit.
+
 Run the mobile session property with `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts`.
 Run the gateway shutdown property with `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses`.
 The shutdown property covers loopback HTTP release orders after admission and the shutdown signal. WebSocket draining and process signals require separate tests.
