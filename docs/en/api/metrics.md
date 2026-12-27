@@ -43,6 +43,29 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_ai_latency_seconds` | AI provider latency histogram |
 | `nexis_ai_tokens_total` | AI provider token usage |
 
+## Sharded connection pools
+
+The pool connection metrics cover all sharded pool managers in one gateway
+process. Each live pool entry contributes one to the active gauge. Removal,
+cleanup, and manager drop release that contribution. The peak gauge records the
+highest combined active count. The total counter records successful admissions,
+including replacement if a generated connection ID collides.
+
+The legacy manager and the WebSocket router maintain separate counts.
+Use the absolute-count helpers only when no sharded manager reports to these gauges.
+Scrapes during pool operations can sample the metrics at different points in an update.
+
+Previously, two managers with one entry each could publish an active count of
+one. Dropping a manager could leave its last published count behind. A delayed
+peak update could overwrite a higher value. Pool entries now own their active
+contributions, and peak updates add only positive increments.
+
+The [gauge model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/models/pool_gauges.smt2)
+checks exact integer arithmetic. A recorded peak equals the displayed peak plus outstanding increments.
+When all updates finish, the displayed values match the active count and peak.
+This assumes every update completes and every count fits in both `usize` and the exact integer range of `f64`.
+Run `cargo test --locked -p nexis-gateway --test pool_metrics` to check the exported values.
+
 ## Dashboards and Alerts
 
 The HTTP metrics use route templates for the path label, such as `/v1/rooms/{id}`.

@@ -2,6 +2,7 @@
 //!
 //! Exposes metrics for monitoring gateway performance and health.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use lazy_static::lazy_static;
@@ -225,25 +226,26 @@ pub fn record_pool_connection_removed(count: usize) {
 
 /// Update peak connections if current is higher
 pub fn record_pool_peak_if_higher(current: usize) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static PEAK_TRACKER: AtomicU64 = AtomicU64::new(0);
+    static PEAK_TRACKER: AtomicUsize = AtomicUsize::new(0);
 
-    let current_u64 = current as u64;
-    let mut peak = PEAK_TRACKER.load(Ordering::Relaxed);
-    while current_u64 > peak {
-        match PEAK_TRACKER.compare_exchange_weak(
-            peak,
-            current_u64,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => {
-                POOL_CONNECTIONS_PEAK.set(current as f64);
-                break;
-            }
-            Err(p) => peak = p,
-        }
+    let previous_peak = PEAK_TRACKER.fetch_max(current, Ordering::Relaxed);
+    if current > previous_peak {
+        // Winning deltas can publish in any order without lowering the gauge.
+        POOL_CONNECTIONS_PEAK.add((current - previous_peak) as f64);
     }
+}
+
+static ACTIVE_POOL_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn track_pool_entry_added() {
+    let count = ACTIVE_POOL_ENTRIES.fetch_add(1, Ordering::Relaxed) + 1;
+    POOL_CONNECTIONS_ACTIVE.inc();
+    record_pool_peak_if_higher(count);
+}
+
+pub(crate) fn track_pool_entry_dropped() {
+    ACTIVE_POOL_ENTRIES.fetch_sub(1, Ordering::Relaxed);
+    POOL_CONNECTIONS_ACTIVE.dec();
 }
 
 /// Record a message sent via broadcast

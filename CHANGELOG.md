@@ -161,6 +161,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Sharded pool metrics now count active connections across managers in the process.
+  Dropping a manager releases its contributions, and the peak gauge stays nondecreasing.
+
 - The Web session store keeps the current “remember me” selection after a reload.
   Changing the selection no longer restores the previous storage setting.
 
