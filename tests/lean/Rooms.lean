@@ -192,4 +192,20 @@ theorem duplicateOverwriteCounterexample (base : Nat → Message Nat Nat) :
   intro candidate
   exact candidate.2.2 0 (by decide) rfl
 
+theorem pageBeforeInvitationCounts {Room : Type} (rows : List Room)
+    (visible : Room → Bool) (count : Room → Nat) (offset limit : Nat) :
+    let rooms := rows.filter visible
+    let attach := fun room => (room, count room)
+    let counted := rooms.map attach
+    (counted.length, (counted.drop offset).take limit) =
+      (rooms.length, ((rooms.drop offset).take limit).map attach) := by
+  simp only [List.length_map, List.map_take, List.map_drop]
+
+theorem pageBeforeVisibilityCounterexample :
+    let rows := ["hidden", "visible"]
+    let visible := fun room => room == "visible"
+    (rows.filter visible).take 1 = ["visible"] ∧
+    (rows.take 1).filter visible = [] := by
+  decide
+
 end Nexus.Rooms

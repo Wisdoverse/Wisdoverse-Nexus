@@ -191,6 +191,70 @@ async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
 
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
+async fn paginates_visible_rooms_with_explicit_invitation_counts() {
+    let fixture = Fixture::new().await;
+    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO rooms (id, name, creator_id, topic, created_at) VALUES
+             ('c', 'Overlap', 'owner', 'Planning', '2026-03-02 00:00:00+00'),
+             ('b', 'Owned', 'owner', NULL, '2026-03-02 00:00:00+00'),
+             ('a', 'Invited', 'other', 'Delivery', '2026-03-03 00:00:00+00'),
+             ('z', 'Hidden', 'other', NULL, '2026-03-01 00:00:00+00');
+         INSERT INTO room_members (room_id, member_id) VALUES
+             ('c', 'owner'), ('c', 'member'), ('a', 'member');",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let rooms = fixture.rooms();
+    let all = [
+        ("z", "Hidden", None, Some(0)),
+        ("b", "Owned", None, Some(0)),
+        ("c", "Overlap", Some("Planning"), Some(2)),
+        ("a", "Invited", Some("Delivery"), Some(1)),
+    ];
+    for (caller, visible) in [
+        (None, &all[..]),
+        (Some("owner"), &all[1..3]),
+        (Some("member"), &all[2..]),
+        (Some("outsider"), &all[..0]),
+    ] {
+        for offset in 0..=all.len() + 1 {
+            for limit in [0, 1, 2, all.len()] {
+                let page = match caller {
+                    Some(member_id) => rooms.list_rooms_for(member_id, limit, offset).await,
+                    None => rooms.list_rooms(limit, offset).await,
+                }
+                .unwrap();
+                let expected: Vec<_> = visible.iter().copied().skip(offset).take(limit).collect();
+                let actual: Vec<_> = page
+                    .rooms
+                    .iter()
+                    .map(|room| {
+                        (
+                            room.id.as_str(),
+                            room.name.as_str(),
+                            room.topic.as_deref(),
+                            room.member_count,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    (page.total, actual),
+                    (visible.len(), expected),
+                    "caller={caller:?}, limit={limit}, offset={offset}"
+                );
+            }
+        }
+    }
+    fixture.clean().await;
+}
+
+#[tokio::test]
+#[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn commits_retries_once_across_connections_and_reuses_keys_after_expiry() {
     let fixture = Fixture::new().await;
     initialize_schema_with_legacy_plaintext(&fixture.pool, false)
