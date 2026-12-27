@@ -276,6 +276,17 @@ async fn commits_retries_once_across_connections_and_reuses_keys_after_expiry() 
         reply_to: None,
     };
     let key = Some("retry\0key".to_string());
+    let owner_page = rooms.list_rooms_for("owner", 1, 0).await.unwrap();
+    assert_eq!(owner_page.total, 1);
+    assert_eq!(owner_page.rooms[0].id, room.id);
+    let member_page = rooms.list_rooms_for("member", 1, 0).await.unwrap();
+    assert_eq!(member_page.total, 1);
+    assert_eq!(member_page.rooms[0].member_count, Some(1));
+    for (member_id, offset, total) in [("other", 0, 0), ("member", 1, 1)] {
+        let empty_page = rooms.list_rooms_for(member_id, 1, offset).await.unwrap();
+        assert!(empty_page.rooms.is_empty());
+        assert_eq!(empty_page.total, total);
+    }
 
     let separate_pool = PgPoolOptions::new()
         .connect_with(fixture.options.clone())
