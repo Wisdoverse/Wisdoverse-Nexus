@@ -170,7 +170,12 @@ impl HttpJsonProvider {
     {
         let mut retries = 0;
         let response = loop {
-            let error = match self.post_json(path, payload).await {
+            let request = self
+                .client
+                .post(self.endpoint(path))
+                .bearer_auth(&self.api_key)
+                .json(payload);
+            let error = match send_checked(request).await {
                 Ok(response) => break response,
                 Err(error) => error,
             };
@@ -194,35 +199,29 @@ impl HttpJsonProvider {
             .await
             .map_err(|error| ProviderError::Decode(error.to_string()))
     }
+}
 
-    async fn post_json<TReq: Serialize + Sync>(
-        &self,
-        path: &str,
-        payload: &TReq,
-    ) -> Result<reqwest::Response, ProviderError> {
-        let response = self
-            .client
-            .post(self.endpoint(path))
-            .bearer_auth(&self.api_key)
-            .json(payload)
-            .send()
+async fn send_checked(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ProviderError> {
+    let response = request
+        .send()
+        .await
+        .map_err(|err| ProviderError::Transport(err.to_string()))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let body = response
+            .text()
             .await
-            .map_err(|err| ProviderError::Transport(err.to_string()))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<unable to read body>".to_string());
-            return Err(ProviderError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-
-        Ok(response)
+            .unwrap_or_else(|_| "<unable to read body>".to_string());
+        return Err(ProviderError::HttpStatus {
+            status: status.as_u16(),
+            body,
+        });
     }
+
+    Ok(response)
 }
 
 #[async_trait]
@@ -515,6 +514,76 @@ mod tests {
         let err = provider.generate(request()).await.unwrap_err();
 
         assert_eq!(err, ProviderError::MockQueueEmpty);
+    }
+
+    #[tokio::test]
+    async fn generation_preserves_http_errors_and_streams_never_follow_redirects() {
+        let server = MockServer::start();
+        let openai = super::OpenAIProvider::new("test-key", server.base_url(), "gpt-4");
+        let anthropic = super::AnthropicProvider::new("test-key", server.base_url(), "claude");
+        for (provider, path, body) in [
+            (
+                &openai as &dyn AIProvider,
+                "/chat/completions",
+                r#"{"error": {"message": "Invalid API key", "type": "invalid_request_error"}}"#,
+            ),
+            (
+                &anthropic,
+                "/messages",
+                r#"{"error": {"type": "authentication_error", "message": "Invalid API Key"}}"#,
+            ),
+        ] {
+            for redirect in [false, true] {
+                server.reset();
+                let target = if redirect { "/result" } else { path };
+                let error = server.mock(|when, then| {
+                    when.method(POST).path(target);
+                    then.status(401).body(body);
+                });
+                let first = redirect.then(|| {
+                    server.mock(|when, then| {
+                        when.method(POST).path(path);
+                        then.status(307).header("Location", target);
+                    })
+                });
+                assert_eq!(
+                    provider.generate(request()).await.unwrap_err(),
+                    ProviderError::HttpStatus {
+                        status: 401,
+                        body: body.to_owned()
+                    }
+                );
+                error.assert();
+                let mut stream = provider.generate_stream(request()).await.unwrap();
+                assert!(matches!(
+                    stream.next().await,
+                    Some(Err(ProviderError::Transport(_)))
+                ));
+                assert!(stream.next().await.is_none());
+                if let Some(first) = first {
+                    first.assert_calls(2);
+                    error.assert();
+                } else {
+                    error.assert_calls(2);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_success_is_not_retried() {
+        let server = MockServer::start();
+        let response = server.mock(|when, then| {
+            when.method(POST).path("/v1/generate");
+            then.status(200).body("{");
+        });
+        let provider = HttpJsonProvider::new(server.base_url(), "test-key")
+            .with_retry_policy(3, Duration::ZERO);
+        assert!(matches!(
+            provider.generate(request()).await,
+            Err(ProviderError::Decode(_))
+        ));
+        response.assert();
     }
 
     #[tokio::test]
