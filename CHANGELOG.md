@@ -161,6 +161,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The Web session store keeps the current “remember me” selection after a reload.
+  Changing the selection no longer restores the previous storage setting.
+
 - The CLI reports a missing or unusable OpenAI or Anthropic API key before
   sending a provider request. This applies to `test-provider`, `agent run`,
   and interactive `@ai`.

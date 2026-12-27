@@ -123,6 +123,18 @@ describe('mobile session lifecycle', () => {
     expect(useAuthStore.getState().isAuthenticated).toBe(false)
   })
 
+  it('keeps mobile hydration and the selected tenant during a partial update', async () => {
+    const store = useAuthStore.getState()
+    await store.login({ ...session, tenantId: 'example' })
+    store.setStatus('refreshing')
+    store.updateSession({ expiresAt: 0, refreshExpiresAt: 123 })
+    expect(useAuthStore.getState()).toMatchObject({
+      ...session, tenantId: 'example', expiresAt: 0, refreshExpiresAt: 123,
+      isHydrated: true, isAuthenticated: true, status: 'refreshing',
+    })
+    expect(store.needsRefresh()).toBe(false)
+  })
+
   it('clears the credential on logout', async () => {
     await useAuthStore.getState().login(session)
     await useAuthStore.getState().logout()

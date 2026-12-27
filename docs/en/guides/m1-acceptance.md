@@ -57,6 +57,23 @@ this historical evidence. A behavior change requires a fresh report for its
 own revision. Workspace coverage and benchmark success do not demonstrate the
 planned 80% changed-line target or the QP-1 load/soak and operational objectives.
 
+## Client session state
+
+Web and mobile share the session fields, partial updates and the one-minute refresh threshold.
+Web also stores roles, permissions and the latest activity time.
+Mobile keeps its own storage queue and validates saved sessions before it restores the account.
+
+The Web store writes the current selection and session to one storage area.
+It removes the previous copy after the write.
+Previously, changing the selection copied the old setting over the new one.
+For example, switching from session storage to local storage left `rememberMe` set to `false`.
+The next reload then ignored that local copy.
+
+The Web tests enumerate all 16 sequences of four storage selections.
+They check the stored fields after each selection and recreate the store before logout.
+These tests assume successful storage operations in a single tab.
+Run `pnpm --filter @wisdoverse/nexus-web exec vitest run src/features/auth/__tests__/authStore.test.ts`.
+
 ## Client message recovery
 
 Web starts with the saved messages in the room details response.
