@@ -215,9 +215,8 @@ async fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
 
-    tracing::info!("Listening on {}", addr);
-
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("Listening on {}", listener.local_addr()?);
 
     // Graceful shutdown setup
     let shutdown = async {
