@@ -247,7 +247,6 @@ class Workload:
         required_acks = self.room_ack_counts[room]
         status = None
         outcome = "success"
-        # The in-flight limit guarantees one exclusive client per attempt.
         http = self.clients.pop()
         try:
             async with asyncio.timeout_at(start + DEADLINE):
