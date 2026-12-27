@@ -264,6 +264,20 @@ retry deduplication and recovery. Retain `artifacts/m1/summary.json` and sanitiz
 logs with the tested revision. The [M1 report](m1-acceptance.md) separates these
 results from broader deployment, coverage and performance targets.
 
+### Smoke artifact regression test
+
+Run this test from the repository root.
+
+```bash
+python3 -m unittest discover -s tests/smoke -p 'test_smoke_support.py'
+```
+
+The M1 job runs this test with synthetic subprocesses before the live checks.
+Each Python runner removes its previous summary and logs at startup.
+The M1 client tests select the collaboration scenario. M2 selects the agent scenario.
+A timeout stops the client process group on Linux and records the failure in the current log.
+If a build fails before the Python runner starts, disregard the previous reports.
+
 ## Web browser paths
 
 From the repository root:

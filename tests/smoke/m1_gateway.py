@@ -15,7 +15,7 @@ import httpx
 import jsonschema
 import websockets
 from nexis import CreateRoomData, NexisClient, WebSocketConnection
-from smoke_support import loopback_port, token
+from smoke_support import loopback_port, reset_smoke_artifacts, run_client_smoke, run_smoke, token
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "artifacts/m1"
@@ -304,7 +304,14 @@ async def python_sdk_checks(base: str, ws_url: str, tokens: dict[str, str]) -> N
 
 
 async def main() -> None:
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    commands = [
+        ("typescript-sdk", ["node", "sdk/typescript/tests/live_gateway.cjs"]),
+        ("web-client", ["pnpm", "--filter", "@wisdoverse/nexus-web", "exec", "vitest", "run",
+                        "--config", "vitest.smoke.config.ts", "smoke/collaboration.test.ts"]),
+        ("mobile-client", ["pnpm", "--filter", "@wisdoverse/nexus-mobile", "exec", "vitest", "run",
+                           "--config", "vitest.smoke.config.ts", "smoke/collaboration.test.ts"]),
+    ]
+    reset_smoke_artifacts(ARTIFACTS, (name for name, _ in commands))
     secret = secrets.token_urlsafe(48)
     tokens = {"owner": token(secret, "m1-owner"), "peer": token(secret, "m1-peer"), "expired": token(secret, "m1-owner", exp=int(time.time()) - 1)}
     port = loopback_port()
@@ -333,20 +340,11 @@ async def main() -> None:
             await cli_room_checks(base, ws_url, tokens["owner"])
             await cli_http_checks(base, tokens["owner"], tokens["peer"])
             await python_sdk_checks(base, ws_url, tokens)
-            for name, command in [("typescript-sdk", ["node", "sdk/typescript/tests/live_gateway.cjs"]),
-                                  ("web-client", ["pnpm", "--filter", "@wisdoverse/nexus-web", "exec", "vitest", "run", "--config", "vitest.smoke.config.ts"]),
-                                  ("mobile-client", ["pnpm", "--filter", "@wisdoverse/nexus-mobile", "exec", "vitest", "run", "--config", "vitest.smoke.config.ts"])]:
-                process = await asyncio.create_subprocess_exec(*command, cwd=ROOT, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-                try:
-                    output, _ = await asyncio.wait_for(process.communicate(), 60)
-                except TimeoutError:
-                    process.kill()
-                    await process.wait()
-                    raise RuntimeError(f"{name} timed out") from None
-                text = output.decode(errors="replace")
-                for credential in [secret, *tokens.values()]: text = text.replace(credential, "[REDACTED]")
-                (ARTIFACTS / f"{name}.log").write_text(text)
-                if process.returncode: raise RuntimeError(f"{name} failed; see its sanitized artifact log")
+            for name, command in commands:
+                await run_client_smoke(
+                    name, command, cwd=ROOT, env=env, artifacts=ARTIFACTS,
+                    credentials=(secret, *tokens.values()), timeout=60,
+                )
                 passed(f"{name} real-gateway collaboration suite")
             report["passed"] = True
         except Exception as error:
@@ -366,4 +364,4 @@ async def main() -> None:
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("M1 smoke checks require assertions; do not use Python -O or PYTHONOPTIMIZE")
-    asyncio.run(main())
+    run_smoke(main)
