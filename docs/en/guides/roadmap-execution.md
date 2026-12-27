@@ -321,9 +321,16 @@ Report version 3 checks message IDs across all writes, including warm-up.
 Version 2 could count two distinct writes with the same ID as two successes.
 The second HTTP 201 now counts as `invalid_write_ack`. Both attempts remain in the denominator.
 
-The runner sends each sequence once. Initially, no ID belongs to a sequence.
-Only a valid acknowledgement can claim an unused ID. The runner records both directions without yielding.
-Each accepted pair therefore preserves a one-to-one mapping. Invalid acknowledgements leave it unchanged.
+The runner attempts each sequence at most once.
+It checks the ID and records both directions of the mapping without yielding.
+Only a valid acknowledgement can claim an unused ID.
+
+The [Lean model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/lean/Accounting.lean) starts with two empty maps.
+`Nexus.Qp1Ack.from_empty` proves that the maps remain inverses after any finite sequence of these updates.
+The version 2 counterexample assigns one ID to two sequences. No reverse lookup can recover both.
+The model assumes serialized updates and valid response fields. It does not verify the Python scheduler or HTTP parser.
+`test_only_first_valid_ack_can_claim_an_id` exercises both response orders in the runner.
+
 History checks use the mapping at validation time. WebSocket checks use it after the drain.
 An unconfirmed write can appear with an unclaimed ID. The runner cannot establish its final identity without an acknowledgement.
 

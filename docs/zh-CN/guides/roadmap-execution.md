@@ -370,9 +370,15 @@ M3 Durable Room Recovery CI 作业也会运行这组计数自检。
 第 2 版可能把使用同一 ID 的两次不同写入都记为成功。
 现在，第二条复用该 ID 的 HTTP 201 计入 `invalid_write_ack`。两次尝试都留在分母内。
 
-脚本只发送每个序号一次。最初没有序号占用 ID。
-只有有效回执可以占用空闲 ID。脚本在同一步写入正反两个方向的映射，期间不让出执行权。
-因此，每次接受回执后仍保持一一对应。无效回执不会改变映射。
+脚本对每个序号最多尝试一次。从核对 ID 到写完正反两个方向的映射，脚本都不会让出执行权。
+只有有效回执可以占用空闲 ID。
+
+[Lean 模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/lean/Accounting.lean)从两张空表开始。
+`Nexus.Qp1Ack.from_empty` 证明了经过任意有限次更新，两张表仍然互为逆映射。
+第 2 版的反例把同一个 ID 分给两个序号。此时，任何反向查找都无法同时还原这两个序号。
+模型假设更新串行执行、响应字段已通过校验。证明没有覆盖 Python 调度器或 HTTP 解析器。
+`test_only_first_valid_ack_can_claim_an_id` 在实际脚本中检查了回执到达的两种顺序。
+
 脚本在校验历史时使用当时已知的映射，在等待投递结束后核对 WebSocket 消息。
 未确认的写入仍可使用未占用的 ID。缺少回执时，脚本无法确定这条写入的最终 ID。
 

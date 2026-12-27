@@ -251,7 +251,7 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | Module | What Lean checks | Evidence from the implementation |
 | --- | --- | --- |
 | `Rooms` | Atomic room changes, first-match indexing and expiry of a monotone prefix, including deletions at equal timestamps | `cancelled_deletion_preserves_the_complete_room`, `retries_and_room_history_match_scan_model` |
-| `Accounting` | Queue conservation, decreasing retry budget, connection permits and delayed gauge additions | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers` |
+| `Accounting` | Queue conservation, decreasing retry budget, connection permits, delayed gauge additions and [one-to-one message IDs](roadmap-execution.md#local-room-workload) | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers`, `test_only_first_valid_ack_can_claim_an_id` |
 | `Context` | Prefix eviction equals repeated removal. Saturated totals require a recount. A recent selection retains the requested suffix. | `truncation_matches_repeated_front_removal`, `summary_replaces_only_the_selected_prefix` |
 | `Providers` | Discovery returns the total and ordered page of matching rows, including duplicates. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
 | `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. | Shared Web and mobile history tests and the Web retry tests |

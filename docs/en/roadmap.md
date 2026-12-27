@@ -144,7 +144,7 @@ production TS and TSX files. That comparison covers `apps/web/src`,
   Repeated chat mentions at 32,768 messages gave 681.85×, falling to 57.59× with setup and the first request.
   [Workloads and controls](performance/benchmark-report.md)
 - Z3 returned 21 `unsat` and 11 `sat` verdicts across 11 models.
-  Thirteen Lean modules contain 150 named theorems, including 13 private helpers.
+  Thirteen Lean modules contain 155 named theorems, including 13 private helpers.
   The checker compares 961 history pairs against the shared TypeScript merge.
   The proofs cover the stated models. They do not establish binary equivalence.
   [Proof scope](guides/testing.md#lean-proofs)
