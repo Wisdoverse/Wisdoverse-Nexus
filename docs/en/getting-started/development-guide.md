@@ -44,12 +44,48 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### HTTP room commands
+
+Set `NEXIS_SERVER` to the intended gateway and supply an externally issued
+member token to the CLI process through `NEXIS_CLI_TOKEN`. Use a short-lived
+evaluation token. Keep it out of command history. The `--server` flag overrides
+the environment URL. A configured token requires HTTPS except on `localhost`,
+`127.0.0.1` or `[::1]`. Authenticated requests do not follow redirects.
+
+```bash
+nexis-cli create-room planning
+nexis-cli send-message "$ROOM_ID" "$MEMBER_ID" "Review the agenda"
+```
+
+Use the returned room ID and the member ID from your session.
+The sender must match `GET /v1/auth/session`. Without the token, HTTP commands
+retain their anonymous behavior and the gateway rejects protected requests.
+
+In interactive mode, run `login <member_id>` before creating or joining a room.
+A failed or incomplete room change clears the destination. A token login,
+a switch of member or `logout` clears the previous session and room list.
+The first login on a legacy server without a token keeps the selected room.
+Login can read the process token again. Exit the process and unset the variable to stop using it.
+With a token, `@ai` displays a local preview. Review the text and use `send`
+to share it under your identity.
+
+Search accepts UUID room filters. The gateway's `room_` identifiers have no
+defined mapping to search UUIDs. The CLI rejects unsupported filters before
+sending the query. This includes interactive search in such a room.
+
 #### Interactive CLI completion
 
 Run `cargo run -p nexis-cli` without arguments.
 Press Tab to complete the text after the last whitespace character before the cursor.
 Completion keeps the preceding text, including nonbreaking and ideographic spaces.
 Use an ordinary space between `@ai` and a prompt.
+
+#### Direct AI provider commands
+
+Set `OPENAI_API_KEY` for `openai`. Set `ANTHROPIC_API_KEY` for `anthropic`.
+This applies to `test-provider`, `agent run`, and interactive `@ai`.
+If the key is missing, blank, or invalid UTF-8, the CLI reports the variable name and stops the command.
+Set `NEXIS_AI_PROVIDER` to select the provider for interactive `@ai`. The default is `openai`.
 
 #### WebSocket room commands
 

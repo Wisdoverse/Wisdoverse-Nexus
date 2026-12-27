@@ -3,8 +3,12 @@ use std::{env, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use futures::{SinkExt, StreamExt};
+use nexis_ai::{
+    compose_agent_prompt, AIProvider, AgentRegistry, AnthropicProvider, GenerateRequest,
+    OpenAIProvider, StreamChunk,
+};
 use nexis_protocol::websocket::{ClientMessage, ServerMessage};
-use reqwest::StatusCode;
+use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::time::timeout;
@@ -25,8 +29,10 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
+        env = "NEXIS_SERVER",
+        hide_env_values = true,
         default_value = "http://127.0.0.1:8080",
-        help = "Control Plane base HTTP URL"
+        help = "Gateway HTTP URL. Set NEXIS_CLI_TOKEN for authenticated HTTP commands"
     )]
     pub server: String,
     #[command(subcommand)]
@@ -209,9 +215,9 @@ struct InviteMemberRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InviteMemberResponse {
-    #[serde(rename = "roomId")]
+    #[serde(rename = "roomId", alias = "room_id")]
     pub room_id: String,
-    #[serde(rename = "memberId")]
+    #[serde(rename = "memberId", alias = "member_id")]
     pub member_id: String,
 }
 
@@ -242,17 +248,81 @@ pub struct SearchResultItem {
 
 impl CliClient {
     pub fn new(base_url: impl Into<String>) -> Self {
-        Self {
-            base_url: base_url.into(),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .build()
-                .expect("reqwest client should build"),
+        Self::build(base_url.into(), reqwest::Client::builder())
+            .expect("reqwest client should build")
+    }
+
+    fn build(base_url: String, builder: reqwest::ClientBuilder) -> Result<Self, CliError> {
+        let http = builder
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|error| CliError::HttpTransport(error.to_string()))?;
+        Ok(Self { base_url, http })
+    }
+
+    /// Use the CLI process token, if configured. Check any claimed sender before writing.
+    pub async fn from_env(base_url: String, member: Option<&str>) -> Result<Self, CliError> {
+        let token = match env::var("NEXIS_CLI_TOKEN") {
+            Ok(token) => token,
+            Err(env::VarError::NotPresent) => return Ok(Self::new(base_url)),
+            Err(_) => return Err(CliError::InvalidArgument("invalid NEXIS_CLI_TOKEN".into())),
+        };
+        let client = Self::with_token(base_url, &token)?;
+        if let Some(expected) = member {
+            #[derive(Deserialize)]
+            struct Session {
+                #[serde(rename = "memberId")]
+                member_id: String,
+            }
+            let session: Session = client.get_json("/v1/auth/session").await?;
+            if session.member_id != expected {
+                return Err(CliError::InvalidArgument(
+                    "member ID does not match the gateway session".into(),
+                ));
+            }
         }
+        Ok(client)
+    }
+
+    fn with_token(base_url: String, token: &str) -> Result<Self, CliError> {
+        let url = reqwest::Url::parse(&base_url)
+            .map_err(|_| CliError::InvalidArgument("invalid gateway URL".into()))?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(url.scheme() == "https" || (local && url.scheme() == "http"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(CliError::InvalidArgument(
+                "use gateway HTTPS or local HTTP without credentials, query or fragment".into(),
+            ));
+        }
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(CliError::InvalidArgument("invalid NEXIS_CLI_TOKEN".into()));
+        }
+        let mut value = header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| CliError::InvalidArgument("invalid NEXIS_CLI_TOKEN".into()))?;
+        value.set_sensitive(true);
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, value);
+        let builder = reqwest::Client::builder()
+            .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none());
+        Self::build(base_url, if local { builder.no_proxy() } else { builder })
     }
 
     fn endpoint(&self, path: &str) -> String {
         format!("{}{}", self.base_url.trim_end_matches('/'), path)
+    }
+
+    fn require_nonblank(value: &str, field: &str) -> Result<(), CliError> {
+        if value.trim().is_empty() {
+            return Err(CliError::InvalidArgument(format!(
+                "{field} cannot be empty"
+            )));
+        }
+        Ok(())
     }
 
     pub async fn create_room(
@@ -260,11 +330,7 @@ impl CliClient {
         name: String,
         topic: Option<String>,
     ) -> Result<CreateRoomResponse, CliError> {
-        if name.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "room name cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(&name, "room name")?;
 
         let payload = CreateRoomRequest { name, topic };
         self.post_json("/v1/rooms", &payload).await
@@ -287,21 +353,9 @@ impl CliClient {
         text: String,
         reply_to: Option<String>,
     ) -> Result<SendMessageResponse, CliError> {
-        if room_id.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "room id cannot be empty".to_string(),
-            ));
-        }
-        if sender.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "sender cannot be empty".to_string(),
-            ));
-        }
-        if text.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "message text cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(&room_id, "room id")?;
+        Self::require_nonblank(&sender, "sender")?;
+        Self::require_nonblank(&text, "message text")?;
 
         let payload = SendMessageRequest {
             room_id,
@@ -319,21 +373,13 @@ impl CliClient {
         reply_to: String,
         text: String,
     ) -> Result<SendMessageResponse, CliError> {
-        if reply_to.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "reply_to message id cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(&reply_to, "reply_to message id")?;
         self.send_message_with_reply(room_id, sender, text, Some(reply_to))
             .await
     }
 
     pub async fn get_room(&self, room_id: &str) -> Result<RoomInfoResponse, CliError> {
-        if room_id.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "room id cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(room_id, "room id")?;
         self.get_json(&format!("/v1/rooms/{room_id}")).await
     }
 
@@ -342,16 +388,8 @@ impl CliClient {
         room_id: &str,
         member_id: &str,
     ) -> Result<InviteMemberResponse, CliError> {
-        if room_id.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "room id cannot be empty".to_string(),
-            ));
-        }
-        if member_id.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "member id cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(room_id, "room id")?;
+        Self::require_nonblank(member_id, "member id")?;
         let payload = InviteMemberRequest {
             member_id: member_id.to_string(),
         };
@@ -366,11 +404,7 @@ impl CliClient {
         room_id: Option<uuid::Uuid>,
         min_score: Option<f32>,
     ) -> Result<SearchResponse, CliError> {
-        if query.trim().is_empty() {
-            return Err(CliError::InvalidArgument(
-                "query cannot be empty".to_string(),
-            ));
-        }
+        Self::require_nonblank(query, "query")?;
         let payload = SearchRequest {
             query: query.to_string(),
             limit,
@@ -385,41 +419,31 @@ impl CliClient {
         TReq: Serialize + Sync,
         TRes: for<'de> Deserialize<'de>,
     {
-        let response = self
-            .http
-            .post(self.endpoint(path))
-            .json(payload)
-            .send()
-            .await
-            .map_err(|err| CliError::HttpTransport(err.to_string()))?;
-
-        if response.status() != StatusCode::OK && response.status() != StatusCode::CREATED {
-            let status = response.status().as_u16();
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<unable to read body>".to_string());
-            return Err(CliError::HttpStatus { status, body });
-        }
-
-        response
-            .json::<TRes>()
-            .await
-            .map_err(|err| CliError::Decode(err.to_string()))
+        let request = self.http.post(self.endpoint(path)).json(payload);
+        Self::send_json(request, &[StatusCode::OK, StatusCode::CREATED]).await
     }
 
     async fn get_json<TRes>(&self, path: &str) -> Result<TRes, CliError>
     where
         TRes: for<'de> Deserialize<'de>,
     {
-        let response = self
-            .http
-            .get(self.endpoint(path))
+        let request = self.http.get(self.endpoint(path));
+        Self::send_json(request, &[StatusCode::OK]).await
+    }
+
+    async fn send_json<TRes>(
+        request: reqwest::RequestBuilder,
+        success: &[StatusCode],
+    ) -> Result<TRes, CliError>
+    where
+        TRes: for<'de> Deserialize<'de>,
+    {
+        let response = request
             .send()
             .await
             .map_err(|err| CliError::HttpTransport(err.to_string()))?;
 
-        if response.status() != StatusCode::OK {
+        if !success.contains(&response.status()) {
             let status = response.status().as_u16();
             let body = response
                 .text()
@@ -654,10 +678,16 @@ fn ws_event(
     }
 }
 
+pub fn parse_room_filter(room: Option<&str>) -> Result<Option<uuid::Uuid>, CliError> {
+    room.map(str::parse)
+        .transpose()
+        .map_err(|_| CliError::InvalidArgument("room id must be a UUID".into()))
+}
+
 pub async fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Commands::CreateRoom { name, topic } => {
-            let client = CliClient::new(cli.server);
+            let client = CliClient::from_env(cli.server, None).await?;
             let created = client.create_room(name, topic).await?;
             Ok(format!("room created: {} ({})", created.id, created.name))
         }
@@ -666,7 +696,7 @@ pub async fn run(cli: Cli) -> Result<String, CliError> {
             sender,
             text,
         } => {
-            let client = CliClient::new(cli.server);
+            let client = CliClient::from_env(cli.server, Some(&sender)).await?;
             let sent = client.send_message(room_id, sender, text).await?;
             Ok(format!("message sent: {}", sent.id))
         }
@@ -693,8 +723,8 @@ pub async fn run(cli: Cli) -> Result<String, CliError> {
             room,
             min_score,
         } => {
-            let client = CliClient::new(cli.server);
-            let room_id = room.and_then(|r| r.parse::<uuid::Uuid>().ok());
+            let room_id = parse_room_filter(room.as_deref())?;
+            let client = CliClient::from_env(cli.server, None).await?;
             let response = client.search(&query, limit, room_id, min_score).await?;
             let mut output = format!("Search results for: {}\n\n", response.query);
             if response.results.is_empty() {
@@ -720,35 +750,56 @@ pub async fn run(cli: Cli) -> Result<String, CliError> {
     }
 }
 
-fn resolve_agent_dir(dir: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    match dir {
-        Some(path) => Ok(path),
+fn load_agent_registry(dir: Option<PathBuf>) -> Result<AgentRegistry, CliError> {
+    let dir = match dir {
+        Some(path) => path,
         None => env::current_dir()
             .map(|path| path.join(".nexis").join("agents"))
-            .map_err(|err| CliError::InvalidArgument(format!("failed to resolve cwd: {err}"))),
-    }
+            .map_err(|err| CliError::InvalidArgument(format!("failed to resolve cwd: {err}")))?,
+    };
+    AgentRegistry::from_dir(&dir).map_err(|err| {
+        CliError::InvalidArgument(format!(
+            "failed to load agents from {}: {err}",
+            dir.display()
+        ))
+    })
+}
+
+#[doc(hidden)]
+pub fn provider_from_env(name: &str) -> Result<Box<dyn AIProvider>, CliError> {
+    let required_key = |variable| {
+        env::var(variable)
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| {
+                CliError::InvalidArgument(format!("set {variable} to a nonblank UTF-8 API key"))
+            })
+    };
+    let provider: Box<dyn AIProvider> = match name {
+        "openai" => {
+            let key = required_key("OPENAI_API_KEY")?;
+            Box::new(OpenAIProvider::with_env_defaults(key))
+        }
+        "anthropic" => {
+            let key = required_key("ANTHROPIC_API_KEY")?;
+            Box::new(AnthropicProvider::with_env_defaults(key))
+        }
+        _ => {
+            return Err(CliError::InvalidArgument(format!(
+                "Unknown provider: {name}"
+            )))
+        }
+    };
+    Ok(provider)
 }
 
 async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
-    use nexis_ai::{
-        compose_agent_prompt, AIProvider, AgentRegistry, AnthropicProvider, GenerateRequest,
-        OpenAIProvider, StreamChunk,
-    };
-    use std::sync::Arc;
-
     match command {
         AgentCommands::List(args) => {
-            let dir = resolve_agent_dir(args.dir)?;
-            let registry = AgentRegistry::from_dir(&dir).map_err(|err| {
-                CliError::InvalidArgument(format!(
-                    "failed to load agents from {}: {err}",
-                    dir.display()
-                ))
-            })?;
-
+            let registry = load_agent_registry(args.dir)?;
             let ids = registry.list();
             if ids.is_empty() {
-                return Ok(format!("No agents found in {}", dir.display()));
+                return Ok(format!("No agents found in {}", registry.dir().display()));
             }
 
             let mut output = format!("Agents in {}:\n", registry.dir().display());
@@ -760,31 +811,16 @@ async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
             Ok(output)
         }
         AgentCommands::Run(args) => {
-            let dir = resolve_agent_dir(args.dir)?;
-            let registry = AgentRegistry::from_dir(&dir).map_err(|err| {
-                CliError::InvalidArgument(format!(
-                    "failed to load agents from {}: {err}",
-                    dir.display()
-                ))
-            })?;
+            let registry = load_agent_registry(args.dir)?;
             let agent = registry.get(&args.agent).ok_or_else(|| {
                 CliError::InvalidArgument(format!(
                     "agent `{}` not found in {}",
                     args.agent,
-                    dir.display()
+                    registry.dir().display()
                 ))
             })?;
 
-            let provider: Arc<dyn AIProvider> = match args.provider.as_str() {
-                "openai" => Arc::new(OpenAIProvider::from_env()),
-                "anthropic" => Arc::new(AnthropicProvider::from_env()),
-                other => {
-                    return Err(CliError::InvalidArgument(format!(
-                        "Unknown provider: {}",
-                        other
-                    )))
-                }
-            };
+            let provider = provider_from_env(&args.provider)?;
 
             let req = GenerateRequest {
                 prompt: compose_agent_prompt(agent, &args.prompt),
@@ -823,21 +859,9 @@ async fn run_agent_command(command: AgentCommands) -> Result<String, CliError> {
 }
 
 async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<String, CliError> {
-    use nexis_ai::{AIProvider, AnthropicProvider, GenerateRequest, OpenAIProvider};
-    use std::sync::Arc;
-
     println!("Testing {} provider...", provider);
 
-    let provider: Arc<dyn AIProvider> = match provider {
-        "openai" => Arc::new(OpenAIProvider::from_env()),
-        "anthropic" => Arc::new(AnthropicProvider::from_env()),
-        _ => {
-            return Err(CliError::InvalidArgument(format!(
-                "Unknown provider: {}",
-                provider
-            )))
-        }
-    };
+    let provider = provider_from_env(provider)?;
 
     let req = GenerateRequest {
         prompt: prompt.to_string(),
@@ -849,7 +873,6 @@ async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<Str
 
     if stream {
         println!("Streaming response:\n");
-        use futures::StreamExt;
         let mut stream = provider
             .generate_stream(req)
             .await
@@ -857,8 +880,8 @@ async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<Str
 
         while let Some(chunk) = stream.next().await {
             match chunk.map_err(|e| CliError::HttpTransport(e.to_string()))? {
-                nexis_ai::StreamChunk::Delta { text } => print!("{}", text),
-                nexis_ai::StreamChunk::Done => println!(),
+                StreamChunk::Delta { text } => print!("{}", text),
+                StreamChunk::Done => println!(),
             }
         }
         Ok("Stream completed".to_string())
@@ -878,12 +901,15 @@ async fn test_provider(provider: &str, prompt: &str, stream: bool) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::{
-        connect_websocket_once, run, AgentCommands, AgentListArgs, AgentRunArgs, Cli, CliClient,
-        CliError, Commands,
+        connect_websocket_once, parse_room_filter, run, AgentCommands, AgentListArgs, AgentRunArgs,
+        Cli, CliClient, CliError, Commands, InviteMemberResponse,
     };
     use clap::{CommandFactory, Parser};
     use futures::{SinkExt, StreamExt};
-    use httpmock::{Method::POST, MockServer};
+    use httpmock::{
+        Method::{GET, POST},
+        MockServer,
+    };
     use serde_json::json;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1063,43 +1089,165 @@ constraints: []
         }
     }
 
-    #[tokio::test]
-    async fn get_room_rejects_empty_id() {
-        let client = CliClient::new("http://127.0.0.1:8080");
-        let error = client.get_room("").await.unwrap_err();
-        match error {
-            CliError::InvalidArgument(message) => {
-                assert!(message.contains("room id cannot be empty"));
-            }
-            other => panic!("unexpected error: {other:?}"),
+    #[test]
+    fn cli_token_is_scoped_to_https_or_local_http_and_excluded_from_debug() {
+        let marker = "synthetic-token";
+        for url in [
+            "https://service.example",
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "http://[::1]",
+        ] {
+            let client = CliClient::with_token(url.into(), marker).unwrap();
+            assert!(!format!("{client:?}").contains(marker));
+        }
+        for url in [
+            "http://service.example",
+            "https://user@service.example",
+            "http://localhost.example",
+            "https://service.example/?key",
+        ] {
+            assert!(CliClient::with_token(url.into(), marker).is_err());
+        }
+        for token in ["", " ", "two words", "a\nb"] {
+            assert!(CliClient::with_token("https://service.example".into(), token).is_err());
         }
     }
 
     #[tokio::test]
-    async fn create_room_calls_control_plane_http_endpoint() {
+    async fn rejects_blank_fields_in_validation_order() {
+        fn check<T: std::fmt::Debug>(result: Result<T, CliError>, field: &str) {
+            let CliError::InvalidArgument(message) = result.unwrap_err() else {
+                panic!("unexpected error for {field}");
+            };
+            assert_eq!(message, format!("{field} cannot be empty"));
+        }
+
+        let client = CliClient::new("invalid-server");
+        for blank in ["", " \t\n", "\u{00a0}\u{2003}"] {
+            let empty = || blank.to_string();
+            check(client.create_room(empty(), None).await, "room name");
+            check(
+                client.send_message(empty(), empty(), empty()).await,
+                "room id",
+            );
+            check(
+                client.send_message("r".into(), empty(), empty()).await,
+                "sender",
+            );
+            check(
+                client.send_message("r".into(), "s".into(), empty()).await,
+                "message text",
+            );
+            check(
+                client
+                    .reply_message(empty(), empty(), empty(), empty())
+                    .await,
+                "reply_to message id",
+            );
+            check(client.get_room(blank).await, "room id");
+            check(client.invite_member(blank, blank).await, "room id");
+            check(client.invite_member("r", blank).await, "member id");
+            check(client.search(blank, 10, None, None).await, "query");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_rejects_invalid_room_id_locally() {
+        assert_eq!(parse_room_filter(None).unwrap(), None);
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(parse_room_filter(Some(&id.to_string())).unwrap(), Some(id));
+        for room in ["", "not-a-uuid", "room_123", "\u{2003}"] {
+            let cli = Cli::parse_from([
+                "nexis-cli",
+                "--server",
+                "invalid-server",
+                "search",
+                "hello",
+                "--room",
+                room,
+            ]);
+            match run(cli).await.unwrap_err() {
+                CliError::InvalidArgument(message) => assert_eq!(message, "room id must be a UUID"),
+                other => panic!("unexpected error for {room:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn invite_response_accepts_gateway_and_legacy_json() {
+        for body in [
+            json!({"room_id": "room_1", "member_id": "member_1"}),
+            json!({"roomId": "room_1", "memberId": "member_1"}),
+        ] {
+            let invite: InviteMemberResponse = serde_json::from_value(body).unwrap();
+            assert_eq!(invite.room_id, "room_1");
+            assert_eq!(invite.member_id, "member_1");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_methods_accept_only_expected_success_statuses() {
         if !network_tests_enabled() {
             eprintln!("skipping network test: set NEXIS_RUN_NETWORK_TESTS=1 to enable");
             return;
         }
 
-        let server = MockServer::start_async().await;
-        let room_mock = server
-            .mock_async(|when, then| {
-                when.method(POST).path("/v1/rooms");
-                then.status(201)
-                    .json_body(json!({"id": "room_general", "name": "general"}));
-            })
-            .await;
+        let room_json = r#"{"id":"room_general","name":"general"}"#;
+        for (status, body, get_ok, post_ok) in [
+            (200, room_json, true, true),
+            (200, "invalid JSON", true, true),
+            (201, room_json, false, true),
+            (202, room_json, false, false),
+            (204, "", false, false),
+        ] {
+            let server = MockServer::start_async().await;
+            server
+                .mock_async(|when, then| {
+                    when.method(GET).path("/v1/rooms/room_general");
+                    then.status(status).body(body);
+                })
+                .await;
+            server
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path("/v1/rooms")
+                        .json_body(json!({"name": " general ", "topic": " team "}));
+                    then.status(status).body(body);
+                })
+                .await;
 
-        let client = CliClient::new(server.base_url());
-        let room = client
-            .create_room("general".to_string(), Some("team".to_string()))
-            .await
-            .unwrap();
+            let client = CliClient::new(server.base_url());
+            let get = client
+                .get_room("room_general")
+                .await
+                .map(|room| (room.id, room.name));
+            let post = client
+                .create_room(" general ".into(), Some(" team ".into()))
+                .await
+                .map(|room| (room.id, room.name));
 
-        room_mock.assert_async().await;
-        assert_eq!(room.id, "room_general");
-        assert_eq!(room.name, "general");
+            for (method, result, accepted) in [(GET, get, get_ok), (POST, post, post_ok)] {
+                match (accepted, result) {
+                    (true, Ok((id, name))) if body == room_json => {
+                        assert_eq!((id.as_str(), name.as_str()), ("room_general", "general"));
+                    }
+                    (true, Err(CliError::Decode(_))) if body != room_json => {}
+                    (
+                        false,
+                        Err(CliError::HttpStatus {
+                            status: actual_status,
+                            body: actual_body,
+                        }),
+                    ) => {
+                        assert_eq!((actual_status, actual_body.as_str()), (status, body));
+                    }
+                    (_, other) => {
+                        panic!("unexpected result for {method:?} HTTP {status}: {other:?}")
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

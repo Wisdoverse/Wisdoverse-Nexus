@@ -158,6 +158,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The CLI reports a missing or unusable OpenAI or Anthropic API key before
+  sending a provider request. This applies to `test-provider`, `agent run`,
+  and interactive `@ai`.
+
 - Token totals saturate at the platform maximum. The context manager skips
   utilization samples when reserved tokens leave zero capacity.
 - A deleted room context can receive messages again. Cancelling a pending
@@ -169,6 +173,14 @@ versions. Breaking changes must be called out in release notes.
   See [WebSocket room commands](docs/en/getting-started/development-guide.md#websocket-room-commands).
 
 - CLI tab completion now handles Unicode spaces without terminating the session.
+
+- Registering an AI provider while changing and reading the default provider
+  can no longer deadlock the registry.
+
+- The CLI accepts `NEXIS_CLI_TOKEN` for HTTP room commands. It checks sender
+  identity and reads gateway invite confirmations. Failed room changes clear
+  the send destination. Unsupported search filters now fail locally.
+  See [HTTP room commands](docs/en/getting-started/development-guide.md#http-room-commands).
 
 - The Rust HTTP JSON provider keeps its retry delay from wrapping or
   panicking after 32 retries. Embeddings still retry HTTP 429.

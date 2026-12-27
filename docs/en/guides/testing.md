@@ -77,6 +77,22 @@ the gateway JWT configuration. Keep examples aligned with the current `/v1/*` ro
 
 ### Provider and collaboration regression tests
 
+Run the OpenAI, Anthropic and Gemini adapter contracts against a local test server.
+
+```bash
+cargo test --locked -p nexis-mcp --test stream_contract
+```
+
+The tests check the request path, headers, and JSON body with default and explicit model settings.
+They check exact HTTP error statuses and the error message or raw response body.
+The OpenAI and Anthropic streams must return two ordered text chunks, one
+`Done` and then end. Malformed Anthropic error events must retain their
+decoding diagnostics, including the expected length for empty arrays.
+
+For #157, both public Gemini adapters receive responses with multipart text,
+no candidates or an empty list. Each adapter must use the requested or
+default model and return the expected text and finish reason or a decoding error.
+
 Run the offline checks from the repository root.
 
 ```bash

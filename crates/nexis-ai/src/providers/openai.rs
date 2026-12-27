@@ -31,7 +31,11 @@ impl OpenAIProvider {
     pub fn from_env() -> Self {
         let api_key =
             env::var("OPENAI_API_KEY").expect("OPENAI_API_KEY environment variable must be set");
+        Self::with_env_defaults(api_key)
+    }
 
+    /// Create an OpenAI provider with the supplied key and the environment's URL and model.
+    pub fn with_env_defaults(api_key: String) -> Self {
         let base_url = env::var("OPENAI_API_BASE").unwrap_or_else(|_| OPENAI_API_BASE.to_string());
 
         let default_model =
