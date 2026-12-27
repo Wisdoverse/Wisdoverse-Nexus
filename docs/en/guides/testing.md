@@ -264,6 +264,12 @@ retry deduplication and recovery. Retain `artifacts/m1/summary.json` and sanitiz
 logs with the tested revision. The [M1 report](m1-acceptance.md) separates these
 results from broader deployment, coverage and performance targets.
 
+The M1 runner also connects the CLI to a synthetic WebSocket peer on loopback.
+The peer sends an unrelated room confirmation and a message in both orders
+before it accepts or rejects the requested join.
+The test requires exactly one send to the accepted room and zero sends after rejection.
+Both outcomes must then join the recovery room.
+
 ### Smoke artifact regression test
 
 Run this test from the repository root.

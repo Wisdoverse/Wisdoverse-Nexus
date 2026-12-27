@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import hashlib
+from itertools import permutations, product
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import time
 import httpx
 import jsonschema
 import websockets
+from websockets.exceptions import ConnectionClosed
 from nexis import CreateRoomData, NexisClient, WebSocketConnection
 from smoke_support import loopback_port, reset_smoke_artifacts, run_client_smoke, run_smoke, token
 
@@ -259,6 +261,67 @@ async def cli_room_checks(base: str, ws_url: str, owner: str) -> None:
     passed("CLI sends only to confirmed rooms across joins, rejection, leave and re-entry")
 
 
+async def cli_join_order_checks() -> None:
+    fixture_token = "synthetic-cli-token"
+    interleaved = (
+        {"type": "room_joined", "room_id": "other"},
+        {"type": "new_message", "room_id": "initial", "message_id": "incoming",
+         "sender_id": "peer", "content": "interleaved message", "reply_to": None, "timestamp": 1},
+    )
+    for index, (events, accepted) in enumerate(product(permutations(interleaved), (True, False))):
+        marker = f"join-order-marker-{index}"
+        case = f"{[event['type'] for event in events]}, accepted={accepted}"
+        connected = asyncio.get_running_loop().create_future()
+
+        async def handler(ws):
+            connected.set_result(ws)
+            await ws.wait_closed()
+
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(run_cli(
+                    f"http://127.0.0.1:{port}", fixture_token,
+                    "ws", "--url", f"ws://127.0.0.1:{port}/ws", "--token", fixture_token,
+                    "--room", "initial", commands=("/join target", marker, "/join recovery", "/quit"),
+                ))
+                async with asyncio.timeout(5):
+                    ws = await connected
+
+                    async def expect(kind, **fields):
+                        frame = json.loads(await ws.recv())
+                        expected = {"type": kind, **fields}
+                        assert frame == expected, f"{case}: expected {expected}, got {frame}"
+
+                    async def reply(kind, **fields):
+                        await ws.send(json.dumps({"type": kind, **fields}))
+
+                    await expect("auth", token=f"Bearer {fixture_token}")
+                    await reply("auth_success", member_id="member", member_type="human")
+                    await expect("join_room", room_id="initial")
+                    await reply("room_joined", room_id="initial")
+                    await expect("join_room", room_id="target")
+                    for event in events:
+                        await ws.send(json.dumps(event))
+                    if accepted:
+                        await reply("room_joined", room_id="target")
+                        await expect("send_message", room_id="target", content=marker,
+                                     reply_to=None, client_message_id=None)
+                        await reply("message_accepted", room_id="target", message_id="accepted",
+                                    client_message_id=None)
+                    else:
+                        await reply("error", message="Room not found", code="NOT_FOUND")
+                    await expect("join_room", room_id="recovery")
+                    await reply("room_joined", room_id="recovery")
+                    try:
+                        extra = await ws.recv()
+                    except ConnectionClosed:
+                        pass
+                    else:
+                        raise AssertionError(f"{case}: unexpected frame after recovery join: {extra}")
+    passed("synthetic CLI peer verifies routing across interleaved join confirmations and rejections")
+
+
 async def python_sdk_checks(base: str, ws_url: str, tokens: dict[str, str]) -> None:
     async with NexisClient(base) as client, NexisClient(base) as peer:
         await client.authenticate(tokens["owner"])
@@ -339,6 +402,7 @@ async def main() -> None:
             await protocol_checks(base, ws_url, tokens, secret)
             await cli_room_checks(base, ws_url, tokens["owner"])
             await cli_http_checks(base, tokens["owner"], tokens["peer"])
+            await cli_join_order_checks()
             await python_sdk_checks(base, ws_url, tokens)
             for name, command in commands:
                 await run_client_smoke(
