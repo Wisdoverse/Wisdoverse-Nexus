@@ -16,6 +16,10 @@ use tokio::time::timeout;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
+#[cfg(unix)]
+#[path = "common/listener.rs"]
+mod listener;
+
 struct Collector(mpsc::UnboundedSender<ExportTraceServiceRequest>);
 
 #[tonic::async_trait]
@@ -182,58 +186,50 @@ async fn request_and_stop(
 ) -> String {
     use std::process::Stdio;
 
-    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = reservation.local_addr().unwrap();
-    drop(reservation);
-
-    let child = command
+    let mut child = command
         .env("NEXIS_OTEL_EXPORT_ENDPOINT", endpoint)
-        .env("NEXIS_BIND_ADDR", address.to_string())
+        .env("NEXIS_BIND_ADDR", "127.0.0.1:0")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    timeout(Duration::from_secs(10), async {
-        for (index, &correlation_id) in correlation_ids.iter().enumerate() {
-            let response = loop {
-                let request = client
-                    .get(format!(
-                        "http://{address}/health?input=synthetic-query-value"
-                    ))
-                    .header("x-correlation-id", correlation_id);
-                match request.send().await {
-                    Ok(response) => break response,
-                    Err(error) if index == 0 && error.is_connect() => {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                    Err(error) => panic!("request {correlation_id} failed: {error}"),
-                }
-            };
+    let logs = timeout(Duration::from_secs(10), async {
+        let (address, logs) = listener::address_and_logs(child.stdout.take().unwrap()).await;
+        for &correlation_id in correlation_ids {
+            let response = client
+                .get(format!(
+                    "http://{address}/health?input=synthetic-query-value"
+                ))
+                .header("x-correlation-id", correlation_id)
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("request {correlation_id} failed: {error}"));
             assert!(response.status().is_success(), "{correlation_id}");
             assert_eq!(response.headers()["x-correlation-id"], correlation_id);
             assert_eq!(response.text().await.unwrap(), "OK", "{correlation_id}");
         }
+        logs
     })
     .await
-    .expect("gateway did not start");
+    .expect("gateway startup or HTTP requests timed out");
     assert!(matches!(
         trace.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
 
-    let signal = tokio::process::Command::new("kill")
-        .args(["-TERM", &child.id().unwrap().to_string()])
-        .status()
-        .await
-        .unwrap();
-    assert!(signal.success());
-    let output = timeout(Duration::from_secs(10), child.wait_with_output())
-        .await
-        .expect("gateway did not stop")
-        .unwrap();
-    assert!(output.status.success());
-    let logs = String::from_utf8_lossy(&output.stdout);
+    let (status, logs) = timeout(Duration::from_secs(10), async {
+        let signal = tokio::process::Command::new("kill")
+            .args(["-TERM", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap();
+        assert!(signal.success());
+        (child.wait().await.unwrap(), logs.await.unwrap())
+    })
+    .await
+    .expect("gateway did not stop");
+    assert!(status.success(), "{status}\n{logs}");
     let mut records = logs
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
@@ -251,7 +247,7 @@ async fn request_and_stop(
         "{logs}"
     );
 
-    logs.into_owned()
+    logs
 }
 
 #[cfg(unix)]

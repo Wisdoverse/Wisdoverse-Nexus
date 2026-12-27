@@ -3,19 +3,24 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "common/listener.rs"]
+mod listener;
+
 fn startup_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nexis-gateway"));
     command
         .env("NEXIS_ENV", "production")
         .env("NEXIS_BIND_ADDR", "127.0.0.1:0")
-        .env("RUST_LOG", "error")
+        .env("NEXIS_LOG_LEVEL", "nexis_gateway=info")
+        .env("NEXIS_LOG_FORMAT", "json")
+        .env("NEXIS_OTEL_EXPORTER", "none")
         .env("JWT_SECRET", "synthetic-startup-probe-test-key")
         .env_remove("NEXIS_AGENT_ENABLED")
         .env_remove("NEXIS_ROOM_STORAGE")
         .env_remove("NEXIS_DATABASE_URL")
         .env_remove("NEXIS_ENCRYPTION_KEY")
         .env_remove("NEXIS_ENCRYPTION_ENABLED")
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
 }
@@ -33,6 +38,7 @@ fn startup_rejection(command: &mut Command) -> String {
     }
     let output = child.wait_with_output().expect("startup diagnostic");
     assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Listening on "));
     String::from_utf8(output.stderr).expect("startup diagnostic is UTF-8")
 }
 
@@ -115,16 +121,23 @@ fn invalid_postgres_url_fails_without_leaking_credentials() {
     assert!(!error.contains("synthetic-url-test-secret"));
 }
 
-#[tokio::test]
-async fn health_and_ready_probes_work_with_production_https_redirect_enabled() {
+#[test]
+fn an_occupied_address_fails_before_reporting_a_listener() {
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = reserved.local_addr().unwrap();
-    drop(reserved);
-    let mut child = startup_command()
-        .env("NEXIS_BIND_ADDR", addr.to_string())
+    let conflict = std::net::TcpListener::bind(addr).unwrap_err();
+    assert_eq!(conflict.kind(), std::io::ErrorKind::AddrInUse);
+    let error = startup_rejection(startup_command().env("NEXIS_BIND_ADDR", addr.to_string()));
+    assert!(error.contains(&conflict.to_string()), "{error}");
+}
+
+#[tokio::test]
+async fn health_and_ready_probes_work_with_production_https_redirect_enabled() {
+    let mut child = tokio::process::Command::from(startup_command())
         .env("NEXIS_DATABASE_URL", "ignored-in-default-memory-mode")
         .env("NEXIS_HTTPS_REDIRECT_ENABLED", "true")
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .unwrap();
     let client = reqwest::Client::builder()
@@ -133,21 +146,18 @@ async fn health_and_ready_probes_work_with_production_https_redirect_enabled() {
         .timeout(Duration::from_millis(500))
         .build()
         .unwrap();
-    let mut result = None;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if let Ok(response) = client.get(format!("http://{addr}/health")).send().await {
-            result = Some(response);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let ready_probe = client.get(format!("http://{addr}/ready")).send().await;
-    // Always reap the child before asserting, including startup/probe failures.
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let response = result.expect("gateway health probe becomes reachable");
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let (addr, logs) = listener::address_and_logs(child.stdout.take().unwrap()).await;
+        let health = client.get(format!("http://{addr}/health")).send().await;
+        let ready = client.get(format!("http://{addr}/ready")).send().await;
+        (health, ready, logs)
+    })
+    .await;
+    child.kill().await.unwrap();
+    let (health, ready, logs) = result.expect("gateway probes timed out");
+    logs.await.unwrap();
+    let response = health.expect("gateway health probe becomes reachable");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(response.text().await.unwrap(), "OK");
-    assert_eq!(ready_probe.unwrap().status(), reqwest::StatusCode::OK);
+    assert_eq!(ready.unwrap().status(), reqwest::StatusCode::OK);
 }
