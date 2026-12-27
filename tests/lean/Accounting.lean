@@ -102,3 +102,65 @@ theorem delayed_store_counterexample :
     (if first > high then first else shown) < shown := by decide
 
 end Nexus.Pool
+
+namespace Nexus.Qp1Ack
+
+structure Ids where
+  forward : Nat → Option String
+  reverse : String → Option Nat
+
+def Inverse (s : Ids) : Prop :=
+  ∀ seq id, s.forward seq = some id ↔ s.reverse id = some seq
+
+def empty : Ids := ⟨fun _ => none, fun _ => none⟩
+
+def claim (s : Ids) (seq : Nat) (id : String) : Ids :=
+  ⟨fun n => if n = seq then some id else s.forward n,
+   fun key => if key = id then some seq else s.reverse key⟩
+
+def acknowledge (s : Ids) (ack : Nat × String) : Ids :=
+  if s.forward ack.1 = none ∧ s.reverse ack.2 = none then claim s ack.1 ack.2 else s
+
+theorem acknowledge_preserves (s : Ids) (ack : Nat × String) (h : Inverse s) :
+    Inverse (acknowledge s ack) := by
+  unfold acknowledge
+  split
+  next fresh =>
+    intro seq id
+    have oldPair := h seq id
+    have oldSeq := h ack.1 id
+    have oldId := h seq ack.2
+    grind [claim]
+  next => exact h
+
+theorem claimed_id_unchanged (s : Ids) (seq owner : Nat) (id : String)
+    (claimed : s.reverse id = some owner) :
+    acknowledge s (seq, id) = s := by
+  simp [acknowledge, claimed]
+
+theorem trace_preserves (acks : List (Nat × String)) (s : Ids) (h : Inverse s) :
+    Inverse (acks.foldl acknowledge s) := by
+  induction acks generalizing s with
+  | nil => exact h
+  | cons ack rest ih => exact ih _ (acknowledge_preserves s ack h)
+
+theorem from_empty (acks : List (Nat × String)) :
+    Inverse (acks.foldl acknowledge empty) := by
+  apply trace_preserves
+  intro seq id
+  simp [empty]
+
+theorem v2_duplicate_id_counterexample :
+    let accept (forward : Nat → Option String) (seq : Nat) (id : String) (n : Nat) :=
+      if forward seq = none ∧ n = seq then some id else forward n
+    let forward := accept (accept empty.forward 0 "same") 1 "same"
+    forward 0 = some "same" ∧ forward 1 = some "same" ∧
+      ∀ reverse, ¬ Inverse ⟨forward, reverse⟩ := by
+  dsimp only
+  refine ⟨by decide, by decide, ?_⟩
+  intro reverse valid
+  have zero := (valid 0 "same").mp (by simp [empty])
+  have one := (valid 1 "same").mp (by simp [empty])
+  cases zero.symm.trans one
+
+end Nexus.Qp1Ack
