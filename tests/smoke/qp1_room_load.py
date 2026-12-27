@@ -125,6 +125,7 @@ class Workload:
         self.writes = self.total * self.write_rate
         self.sent_at = array("d", [0]) * self.writes
         self.ack_ids = [None] * self.writes
+        self.ack_index_by_id = {}
         self.ack_ordinals = array("I", [0]) * self.writes
         self.room_ack_counts = [0] * ROOMS
         self.event_ids = {}
@@ -207,6 +208,10 @@ class Workload:
                     sub.message_ids[slot] = self.event_ids.setdefault(message_id, message_id)
         sub.disconnected = True
 
+    def consistent_with_acks(self, index, message_id):
+        known = self.ack_ids[index]
+        return message_id == known if known is not None else message_id not in self.ack_index_by_id
+
     def valid_history(self, messages, room, required_acks):
         if not isinstance(messages, list) or len(messages) < required_acks:
             return False
@@ -218,7 +223,7 @@ class Workload:
             index = self.message_index(
                 room, message["roomId"], message["sender"], message["text"], message_id
             )
-            if message_id in seen_ids or index in seen_indices or self.ack_ids[index] not in (None, message_id):
+            if message_id in seen_ids or index in seen_indices or not self.consistent_with_acks(index, message_id):
                 return False
             seen_ids.add(message_id)
             seen_indices.add(index)
@@ -258,11 +263,13 @@ class Workload:
                 valid = (
                     message["roomId"] == room_id and message["sender"] == self.members[room][0]
                     and message["text"] == text and isinstance(message_id, str) and bool(message_id)
+                    and self.consistent_with_acks(index, message_id)
                 )
                 if not valid:
                     outcome = "invalid_write_ack"
                 else:
                     self.ack_ids[index] = message_id
+                    self.ack_index_by_id[message_id] = index
                     self.room_ack_counts[room] += 1
                     self.ack_ordinals[index] = self.room_ack_counts[room]
             elif kind == "room_list":
@@ -322,7 +329,7 @@ class Workload:
                     continue
                 ack = self.ack_ids[i]
                 outcomes["confirmed_write" if ack else "unconfirmed_write"] += 1
-                if arrival and ack not in (None, sub.message_ids[i // ROOMS]):
+                if arrival and not self.consistent_with_acks(i, sub.message_ids[i // ROOMS]):
                     outcomes["ack_id_mismatch"] += 1
                     continue
                 if not arrival:
@@ -459,7 +466,7 @@ def main():
     source = git("rev-parse", "HEAD").decode()
     gateway_revision = git("rev-parse", "--verify", "--end-of-options", f"{args.gateway_revision}^{{commit}}").decode()
     report = {
-        "schema_version": 2, "work_item": "RD-012",
+        "schema_version": 3, "work_item": "RD-012",
         "profile": "QP-1 smoke" if args.smoke else "QP-1 local memory measurement",
         "qualification": "not_established", "started_at": datetime.now(timezone.utc).isoformat(),
         "runner_revision": source,

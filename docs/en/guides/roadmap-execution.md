@@ -317,13 +317,23 @@ The 1 KiB message text includes a unique sequence number.
 The harness starts from empty rooms and retains warm-up writes. History reads include the full room history.
 The full run schedules 105,000 writes, including warm-up. It uses no retries or background deletions.
 
-Report version 2 includes JSON decoding and response validation in HTTP read latency.
+Report version 3 checks message IDs across all writes, including warm-up.
+Version 2 could count two distinct writes with the same ID as two successes.
+The second HTTP 201 now counts as `invalid_write_ack`. Both attempts remain in the denominator.
+
+The runner sends each sequence once. Initially, no ID belongs to a sequence.
+Only a valid acknowledgement can claim an unused ID. The runner records both directions without yielding.
+Each accepted pair therefore preserves a one-to-one mapping. Invalid acknowledgements leave it unchanged.
+History checks use the mapping at validation time. WebSocket checks use it after the drain.
+An unconfirmed write can appear with an unclaimed ID. The runner cannot establish its final identity without an acknowledgement.
+
+Versions 2 and 3 include JSON decoding and response validation in HTTP read latency.
 Each room list must show the subscriber's one fixture room. History must contain every write acknowledged
 before the read started. It can also contain concurrent and unacknowledged writes.
 The runner checks the room, sender, text, unique IDs and sequence numbers, and each ID known at validation time.
 It does not infer append order from acknowledgement order.
 An invalid HTTP 200 counts as `invalid_read_response` and stays in both denominators.
-Version 1 checked read status alone. Keep its results separate.
+Version 1 checked read status alone. Keep results from different versions separate.
 
 The schedule uses absolute times and a 160-request in-flight limit.
 It reports late launches and counts each expired or capacity-limited slot in the planned total.

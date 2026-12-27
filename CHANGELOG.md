@@ -161,6 +161,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The QP-1 workload runner rejects a message ID that another write already claimed.
+  [Report version 3](docs/en/guides/roadmap-execution.md#local-room-workload) keeps failed attempts in the success-rate denominator.
+
 - Two plugins registering the same name concurrently can no longer replace one
   another. The manager calls teardown on unload and on an initialized plugin
   that loses the registration race.
