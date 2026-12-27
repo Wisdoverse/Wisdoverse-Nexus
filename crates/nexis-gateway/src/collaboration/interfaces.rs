@@ -13,12 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::AuthenticatedUser;
 use crate::handlers::error_response;
 
-use super::application::{
-    AssignTaskCommand, CollaborationApplication, CollaborationApplicationError,
-    CompleteTaskCommand, ConflictCheckCommand, CreateCalendarEventCommand, CreateDocumentCommand,
-    CreateMeetingRoomCommand, CreateTaskCommand, GetDocumentContentCommand,
-    MeetingParticipantCommand, SyncDocumentCommand,
-};
+use super::{application, domain::CollaborationValidationError};
 
 #[cfg(test)]
 use super::domain::{
@@ -177,11 +172,9 @@ where
     }
 }
 
-impl From<CollaborationApplicationError> for CollaborationError {
-    fn from(error: CollaborationApplicationError) -> Self {
-        match error {
-            CollaborationApplicationError::Validation(message) => Self::BadRequest(message),
-        }
+impl From<CollaborationValidationError> for CollaborationError {
+    fn from(error: CollaborationValidationError) -> Self {
+        Self::BadRequest(error.into_message())
     }
 }
 
@@ -197,11 +190,11 @@ where
         )
         .route(
             "/v1/collaboration/meetings/rooms/{room_id}/join",
-            post(join_meeting_room),
+            post(meeting_participant),
         )
         .route(
             "/v1/collaboration/meetings/rooms/{room_id}/leave",
-            post(leave_meeting_room),
+            post(meeting_participant),
         )
         .route("/v1/collaboration/documents", post(create_document))
         .route(
@@ -235,8 +228,7 @@ async fn create_meeting_room(
     _ctx: CollaborationRequestContext,
     Json(payload): Json<CreateMeetingRoomRequest>,
 ) -> Result<(StatusCode, Json<CreateMeetingRoomResponse>), CollaborationError> {
-    let result = CollaborationApplication::new()
-        .create_meeting_room(CreateMeetingRoomCommand { name: payload.name })?;
+    let result = application::create_meeting_room(&payload.name)?;
     let response = CreateMeetingRoomResponse {
         room_id: result.room_id,
         name: result.name,
@@ -244,30 +236,12 @@ async fn create_meeting_room(
     Ok((StatusCode::CREATED, Json(response)))
 }
 
-async fn join_meeting_room(
+async fn meeting_participant(
     _ctx: CollaborationRequestContext,
     Path(room_id): Path<String>,
     Json(payload): Json<MeetingParticipantRequest>,
 ) -> Result<Json<MeetingParticipantResponse>, CollaborationError> {
-    let result = CollaborationApplication::new().join_meeting_room(MeetingParticipantCommand {
-        room_id,
-        user_id: payload.user_id,
-    })?;
-    Ok(Json(MeetingParticipantResponse {
-        room_id: result.room_id,
-        user_id: result.user_id,
-    }))
-}
-
-async fn leave_meeting_room(
-    _ctx: CollaborationRequestContext,
-    Path(room_id): Path<String>,
-    Json(payload): Json<MeetingParticipantRequest>,
-) -> Result<Json<MeetingParticipantResponse>, CollaborationError> {
-    let result = CollaborationApplication::new().leave_meeting_room(MeetingParticipantCommand {
-        room_id,
-        user_id: payload.user_id,
-    })?;
+    let result = application::meeting_participant(&room_id, &payload.user_id)?;
     Ok(Json(MeetingParticipantResponse {
         room_id: result.room_id,
         user_id: result.user_id,
@@ -278,9 +252,7 @@ async fn create_document(
     _ctx: CollaborationRequestContext,
     Json(payload): Json<CreateDocumentRequest>,
 ) -> Result<(StatusCode, Json<CreateDocumentResponse>), CollaborationError> {
-    let result = CollaborationApplication::new().create_document(CreateDocumentCommand {
-        title: payload.title,
-    })?;
+    let result = application::create_document(&payload.title)?;
     let response = CreateDocumentResponse {
         document_id: result.document_id,
         title: result.title,
@@ -293,10 +265,7 @@ async fn sync_document(
     Path(document_id): Path<String>,
     Json(payload): Json<SyncDocumentRequest>,
 ) -> Result<Json<DocumentContentResponse>, CollaborationError> {
-    let result = CollaborationApplication::new().sync_document(SyncDocumentCommand {
-        document_id,
-        content: payload.content,
-    })?;
+    let result = application::sync_document(&document_id, &payload.content)?;
     Ok(Json(DocumentContentResponse {
         document_id: result.document_id,
         content: result.content,
@@ -307,8 +276,7 @@ async fn get_document_content(
     _ctx: CollaborationRequestContext,
     Path(document_id): Path<String>,
 ) -> Result<Json<DocumentContentResponse>, CollaborationError> {
-    let result = CollaborationApplication::new()
-        .get_document_content(GetDocumentContentCommand { document_id })?;
+    let result = application::get_document_content(&document_id)?;
     Ok(Json(DocumentContentResponse {
         document_id: result.document_id,
         content: result.content,
@@ -319,9 +287,7 @@ async fn create_task(
     _ctx: CollaborationRequestContext,
     Json(payload): Json<CreateTaskRequest>,
 ) -> Result<(StatusCode, Json<CreateTaskResponse>), CollaborationError> {
-    let result = CollaborationApplication::new().create_task(CreateTaskCommand {
-        title: payload.title,
-    })?;
+    let result = application::create_task(&payload.title)?;
     let response = CreateTaskResponse {
         task_id: result.task_id,
         title: result.title,
@@ -334,10 +300,7 @@ async fn assign_task(
     Path(task_id): Path<String>,
     Json(payload): Json<AssignTaskRequest>,
 ) -> Result<Json<TaskAssignmentResponse>, CollaborationError> {
-    let result = CollaborationApplication::new().assign_task(AssignTaskCommand {
-        task_id,
-        assignee_id: payload.assignee_id,
-    })?;
+    let result = application::assign_task(&task_id, &payload.assignee_id)?;
     Ok(Json(TaskAssignmentResponse {
         task_id: result.task_id,
         assignee_id: result.assignee_id,
@@ -348,7 +311,7 @@ async fn complete_task(
     _ctx: CollaborationRequestContext,
     Path(task_id): Path<String>,
 ) -> Result<Json<CompleteTaskResponse>, CollaborationError> {
-    let result = CollaborationApplication::new().complete_task(CompleteTaskCommand { task_id })?;
+    let result = application::complete_task(&task_id)?;
     Ok(Json(CompleteTaskResponse {
         task_id: result.task_id,
         status: result.status,
@@ -360,11 +323,7 @@ async fn create_calendar_event(
     Json(payload): Json<CreateCalendarEventRequest>,
 ) -> Result<(StatusCode, Json<CreateCalendarEventResponse>), CollaborationError> {
     let result =
-        CollaborationApplication::new().create_calendar_event(CreateCalendarEventCommand {
-            title: payload.title,
-            starts_at: payload.starts_at,
-            ends_at: payload.ends_at,
-        })?;
+        application::create_calendar_event(&payload.title, payload.starts_at, payload.ends_at)?;
     let response = CreateCalendarEventResponse {
         event_id: result.event_id,
         title: result.title,
@@ -376,11 +335,7 @@ async fn check_calendar_conflicts(
     _ctx: CollaborationRequestContext,
     Json(payload): Json<ConflictCheckRequest>,
 ) -> Result<Json<ConflictCheckResponse>, CollaborationError> {
-    let result =
-        CollaborationApplication::new().check_calendar_conflicts(ConflictCheckCommand {
-            starts_at: payload.starts_at,
-            ends_at: payload.ends_at,
-        })?;
+    let result = application::check_calendar_conflicts(payload.starts_at, payload.ends_at)?;
     Ok(Json(ConflictCheckResponse {
         has_conflicts: result.has_conflicts,
     }))

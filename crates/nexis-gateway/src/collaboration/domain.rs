@@ -26,11 +26,11 @@ impl CollaborationValidationError {
     }
 }
 
-pub fn validate_required_text(
+pub fn validate_required_text<'a>(
     field: &str,
-    value: &str,
+    value: &'a str,
     max_len: usize,
-) -> Result<String, CollaborationValidationError> {
+) -> Result<&'a str, CollaborationValidationError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(CollaborationValidationError::new(format!(
@@ -43,7 +43,7 @@ pub fn validate_required_text(
         )));
     }
 
-    Ok(trimmed.to_string())
+    Ok(trimmed)
 }
 
 pub fn validate_identifier(
@@ -51,17 +51,7 @@ pub fn validate_identifier(
     value: &str,
     max_len: usize,
 ) -> Result<String, CollaborationValidationError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(CollaborationValidationError::new(format!(
-            "{field} is required"
-        )));
-    }
-    if trimmed.len() > max_len {
-        return Err(CollaborationValidationError::new(format!(
-            "{field} exceeds maximum length of {max_len} characters"
-        )));
-    }
+    let trimmed = validate_required_text(field, value, max_len)?;
     if !trimmed
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
