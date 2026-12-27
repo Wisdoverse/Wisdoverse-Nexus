@@ -1,5 +1,6 @@
 from array import array
 import asyncio
+import json
 import unittest
 
 import httpx
@@ -84,6 +85,90 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
         await workload.request(kind, index, workload.clock(), result)
         return http_report([result])
 
+    async def test_only_first_valid_ack_can_claim_an_id(self):
+        for pair in ((0, ROOMS), (ROOMS, 2 * ROOMS), (ROOMS, ROOMS + 1)):
+            for first, last in (pair, pair[::-1]):
+                for reuse in (False, True):
+                    with self.subTest(first=first, last=last, reuse=reuse):
+                        messages = [self.message(first), self.message(last)]
+                        if reuse:
+                            messages[1]["id"] = messages[0]["id"]
+                        responses = iter(messages)
+                        accepted = messages[:1] if reuse else messages
+
+                        def respond(request):
+                            if request.method == "POST":
+                                return httpx.Response(201, json=next(responses))
+                            room_id = request.url.path.split("/")[3]
+                            return httpx.Response(200, json=[m for m in accepted if m["roomId"] == room_id])
+
+                        workload = self.workload(respond)
+                        result = HttpResults(2)
+                        for index in (first, last):
+                            await workload.request("write", index, workload.clock(), result)
+
+                        report = http_report([result])
+                        outcomes = {"success": 1, "invalid_write_ack": 1} if reuse else {"success": 2}
+                        self.assertEqual(report["outcomes"], outcomes)
+                        self.assertEqual(report["status_counts"], {201: 2})
+                        self.assertEqual(report["planned"], 2)
+                        self.assertEqual(report["attempted"], 2)
+                        self.assertEqual(report["planned_success_fraction"], len(accepted) / 2)
+                        self.assertEqual(report["attempted_success_fraction"], len(accepted) / 2)
+                        for room in {first % ROOMS, last % ROOMS}:
+                            history = await self.request(workload, "history", 2 * room + 1)
+                            self.assertEqual(history["outcomes"], {"success": 1})
+
+    async def test_invalid_or_failed_writes_do_not_claim_an_id(self):
+        messages = [dict(self.message(i * ROOMS), id="shared-id") for i in range(3)]
+        responses = iter([
+            httpx.Response(201, json=dict(messages[0], sender="wrong-sender")),
+            httpx.Response(503, json=messages[1]),
+            httpx.Response(201, json=messages[2]),
+        ])
+        workload = self.workload(lambda _: next(responses))
+        for i, outcome in enumerate(("invalid_write_ack", "unexpected_status", "success")):
+            report = await self.request(workload, "write", i * ROOMS)
+            self.assertEqual(report["outcomes"], {outcome: 1})
+
+    async def test_delivery_checks_ids_against_acks_received_after_the_frames(self):
+        warmup, conflict, unconfirmed = [self.message(i * ROOMS) for i in range(3)]
+        conflict["id"] = warmup["id"]
+        warmup_started, finish_warmup = asyncio.Event(), asyncio.Event()
+
+        async def respond(request):
+            if json.loads(request.content)["text"] == warmup["text"]:
+                warmup_started.set()
+                await finish_warmup.wait()
+                return httpx.Response(201, json=warmup)
+            return httpx.Response(503)
+
+        async def frames():
+            for message in (conflict, unconfirmed, conflict):
+                yield json.dumps({"type": "new_message", "message_id": message["id"],
+                                  "room_id": message["roomId"], "sender_id": message["sender"],
+                                  "content": message["text"]})
+
+        workload = self.workload(respond)
+        workload.start = workload.clock()
+        slots = workload.writes // ROOMS
+        sub = Subscriber(0, 0, frames(), array("d", [0]) * slots, [None] * slots)
+        workload.subscribers.append(sub)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.request(workload, "write", 0))
+            await warmup_started.wait()
+            await self.request(workload, "write", ROOMS)
+            await self.request(workload, "write", 2 * ROOMS)
+            await workload.observe(sub)
+            finish_warmup.set()
+        report = workload.deliveries()
+        self.assertEqual(report["arrival_samples"], 1)
+        self.assertEqual(report["totals"]["received_without_http_ack"], 1)
+        self.assertEqual(report["totals"]["unconfirmed_write"], 2)
+        self.assertEqual(report["totals"]["ack_id_mismatch"], 1)
+        self.assertEqual(report["totals"]["duplicate_frames"], 1)
+        self.assertEqual(report["totals"]["invalid_frames_including_warmup"], 0)
+
     async def test_room_list_checks_the_fixture_and_preserves_http_counts(self):
         room = {"id": "room-0", "name": "qp1-room-0"}
         for label, body, valid in (
@@ -124,6 +209,7 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
             ("malformed row", [None, second], False),
             ("duplicate sequence", [first, second, unacknowledged, dict(unacknowledged, id="other")], False),
             ("duplicate id", [first, second, dict(unacknowledged, id=first["id"])], False),
+            ("other room's id", [first, second, dict(unacknowledged, id=other["id"])], False),
             ("unattempted", [first, second, self.message(3 * ROOMS)], False),
             ("cross room", [substituted, second], False),
             ("invalid envelope", {"messages": [first, second]}, False),
