@@ -50,3 +50,9 @@
   color: var(--text-secondary);
   font-size: 0.875rem;
 }
+
+@media (max-width: 768px) {
+  .createForm input {
+    min-width: 0;
+  }
+}

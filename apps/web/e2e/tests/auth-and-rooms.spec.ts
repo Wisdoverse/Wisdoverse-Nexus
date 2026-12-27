@@ -81,19 +81,19 @@ test.describe('Auth + Rooms flow', () => {
   })
 
   test('room controls and member details are reachable on a narrow screen', async ({ page }) => {
-    const viewport = { width: 390, height: 844 }
-    await page.setViewportSize(viewport)
+    await page.setViewportSize({ width: 390, height: 844 })
 
     const member = {
       id: 'member-1',
       name: 'Ada Test',
-      email: 'ada.member@example.test',
+      email: 'member.with.a.long.address.for.project.reviews@example.test',
       role: 'member',
       joinedAt: '2025-01-15T12:00:00Z',
     }
     await page.route('**/api/v1/auth/session', (route) => route.fulfill({
       json: {
         memberId: member.id,
+        user: { id: member.id, email: member.email },
         memberType: 'human',
         expiresAt: Date.now() + 60_000,
         refreshSupported: false,
@@ -109,22 +109,22 @@ test.describe('Auth + Rooms flow', () => {
     await page.getByRole('button', { name: 'Create Room' }).click()
 
     const navigation = page.getByRole('navigation')
-    const membersLink = navigation.getByRole('link', { name: 'Members' })
     await Promise.all([
       ...['Rooms', 'Members', 'Search'].map((name) => navigation.getByRole('link', { name })),
       page.getByPlaceholder('Room name'),
       page.getByRole('button', { name: 'Create', exact: true }),
+      page.getByRole('button', { name: 'Cancel' }),
+      page.getByRole('button', { name: 'Logout' }),
     ].map((control) => expect(control).toBeInViewport({ ratio: 1 })))
 
-    await membersLink.click()
-    const table = page.getByRole('table')
-    const nameCell = table.getByRole('cell', { name: member.name })
-    await expect(nameCell).toBeInViewport({ ratio: 1 })
-    await expect(table.getByRole('cell', { name: member.email })).toBeInViewport({ ratio: 1 })
-    await nameCell.hover()
-    await page.mouse.wheel(viewport.width, 0)
-    const joinedDate = await page.evaluate((joinedAt) => new Date(joinedAt).toLocaleDateString(), member.joinedAt)
-    await expect(table.getByRole('cell', { name: member.role, exact: true })).toBeInViewport({ ratio: 1 })
-    await expect(table.getByRole('cell', { name: joinedDate })).toBeInViewport({ ratio: 1 })
+    await navigation.getByRole('link', { name: 'Members' }).click()
+    const cells = page.getByRole('cell')
+    await expect(cells).toHaveCount(4)
+    for (const width of [390, 320, 768, 769]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const cell of await cells.all()) {
+        await expect(cell).toBeInViewport({ ratio: 1 })
+      }
+    }
   })
 })

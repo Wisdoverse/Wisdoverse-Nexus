@@ -29,3 +29,9 @@
 .button:hover {
   background: var(--color-primary-hover);
 }
+
+@media (max-width: 768px) {
+  .input {
+    min-width: 0;
+  }
+}
