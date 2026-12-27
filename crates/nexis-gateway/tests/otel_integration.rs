@@ -194,8 +194,14 @@ async fn request_and_stop(
         .unwrap();
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let logs = timeout(Duration::from_secs(10), async {
-        let (address, logs) = listener::address_and_logs(child.stdout.take().unwrap()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (address, logs) = tokio::time::timeout_at(
+        deadline,
+        listener::address_and_logs(child.stdout.take().unwrap()),
+    )
+    .await
+    .expect("gateway startup timed out");
+    tokio::time::timeout_at(deadline, async {
         for &correlation_id in correlation_ids {
             let response = client
                 .get(format!(
@@ -209,10 +215,9 @@ async fn request_and_stop(
             assert_eq!(response.headers()["x-correlation-id"], correlation_id);
             assert_eq!(response.text().await.unwrap(), "OK", "{correlation_id}");
         }
-        logs
     })
     .await
-    .expect("gateway startup or HTTP requests timed out");
+    .expect("gateway HTTP requests timed out");
     assert!(matches!(
         trace.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
