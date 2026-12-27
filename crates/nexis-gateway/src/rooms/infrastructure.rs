@@ -133,6 +133,20 @@ impl Default for RoomApplication {
 
 #[async_trait]
 impl RoomRepository for InMemoryRoomRepository {
+    async fn check_access(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        owner_only: bool,
+    ) -> Result<(), RoomCommandError> {
+        let store = self.store.read().await;
+        let stored = store.readable_room(room_id, Some(member_id))?;
+        if owner_only && stored.room.creator_id.as_deref() != Some(member_id) {
+            return Err(RoomCommandError::Forbidden);
+        }
+        Ok(())
+    }
+
     async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError> {
         Ok(self
             .store

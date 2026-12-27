@@ -102,6 +102,22 @@ pub enum RoomCommandError {
 
 #[async_trait]
 pub trait RoomRepository: Send + Sync {
+    async fn check_access(
+        &self,
+        room_id: &str,
+        member_id: &str,
+        owner_only: bool,
+    ) -> Result<(), RoomCommandError> {
+        let room = self.get_room(room_id).await?;
+        if room.creator_id.as_deref() == Some(member_id)
+            || (!owner_only && self.is_member(room_id, member_id).await?)
+        {
+            Ok(())
+        } else {
+            Err(RoomCommandError::Forbidden)
+        }
+    }
+
     async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError>;
     async fn active_room_count(&self) -> usize;
     async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError>;
@@ -247,14 +263,9 @@ impl RoomApplication {
         member_id: &str,
         owner_only: bool,
     ) -> Result<(), RoomCommandError> {
-        let room = self.repository.get_room(room_id).await?;
-        if room.creator_id.as_deref() == Some(member_id)
-            || (!owner_only && self.repository.is_member(room_id, member_id).await?)
-        {
-            Ok(())
-        } else {
-            Err(RoomCommandError::Forbidden)
-        }
+        self.repository
+            .check_access(room_id, member_id, owner_only)
+            .await
     }
 
     pub async fn active_room_count(&self) -> usize {

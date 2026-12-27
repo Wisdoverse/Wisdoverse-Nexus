@@ -48,6 +48,9 @@ versions. Breaking changes must be called out in release notes.
   Other participants keep their tracks and subscriptions.
   See the [meeting measurements](docs/en/performance/benchmark-report.md#meeting-departures).
 
+- The in-memory gateway checks room ownership and invitations under one read lock.
+  See the [access measurements](docs/en/performance/benchmark-report.md#checking-access-with-one-read-lock).
+
 - Web displays the history in the room details response and checks for
   missed messages after joining. This saves one full history download per visit.
 

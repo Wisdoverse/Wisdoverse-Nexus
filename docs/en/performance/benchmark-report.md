@@ -401,6 +401,41 @@ Large reads can delay writers while they share the repository lock.
 Both release libraries used Rust 1.99.0. The comparison ran on shared CPU 10.
 The one-minute load average ranged from 57 to 61. The timings have wide ranges.
 
+## Checking access with one read lock
+
+The in-memory repository now checks the owner and the invitation in one read.
+It borrows the room without copying its ID, name or topic. Previously, a
+non-owner check could read metadata and invitations at different times.
+
+Let `O` mean the member owns the room. Let `I` mean the member has an invitation.
+Let `A` denote an owner-only operation. For an existing room, read access requires `O ∨ I`.
+The additional owner check gives `(O ∨ I) ∧ (¬A ∨ O) = O ∨ (I ∧ ¬A)`.
+This matches the previous rule on one snapshot. A missing room still returns `RoomNotFound`.
+Other repositories keep the previous lookup sequence by default.
+The guard ends after the check. It cannot guarantee that a later operation sees the same state.
+
+The benchmark made 8,192 ordinary access checks for each of five member positions
+in rooms with 1, 32, 4,096 and 32,768 invitations. All 2,293,760 decisions matched,
+including warm-up. CPU time covers process startup, room creation, invitations,
+verification and all 163,840 checks in each process.
+
+| Per process | Before, ms | After, ms | Median paired ratio | Range |
+| --- | ---: | ---: | ---: | ---: |
+| User and system CPU time | 100.884 | 71.547 | 1.44× | 1.14–1.76× |
+| Elapsed time | 231.174 | 179.603 | 1.46× | 0.68–2.67× |
+
+After one warm-up pair, six pairs alternated which build ran first on shared CPU 10.
+The time columns show medians. Wall time varied in both directions.
+[Raw measurements](/benchmarks/room-access.csv) repeat each process total on 20 rows.
+Count each process once. These trials exclude database and network traffic.
+
+Use `crates/nexis-gateway/benches/room_membership.rs` with Rust 1.99.0.
+Both builds used the same lockfile, release settings and Tokio library.
+The `rooms/application.rs` and `rooms/infrastructure.rs` file pairs were
+`d3626ca2` and `47037ed4` before, and `c0d1e316` and `50a10d02` after.
+Run `cargo bench --locked -p nexis-gateway --bench room_membership` for the individual scenarios.
+For process totals, time the compiled executable separately from Cargo.
+
 ## In-memory room authorization
 
 At 32,768 invitations, the median batch mean for the last member fell from 542.751 µs to 0.481 µs per call.
