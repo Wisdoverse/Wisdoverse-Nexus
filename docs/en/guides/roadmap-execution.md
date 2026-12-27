@@ -252,6 +252,16 @@ Saturating the sum at the 32-bit maximum preserves the smaller capacity limit.
 Only a positive refill moves the clock. Each successful request then consumes one token.
 The map grants exclusive access to the entry throughout this update.
 
+For one bucket with no reset, let `B` denote the initial tokens and `t` the largest elapsed time since creation.
+Successful requests plus remaining tokens never exceed `B + floor(t × rate / w)`.
+Positive refills use disjoint time intervals, even when the clock moves back.
+Rounding down each credit and capping the total can only reduce the sum.
+
+The configured rate gives an upper bound. Requests can lose fractional credit when a refill advances the clock.
+Start with an empty bucket, capacity 84 and a rate of 84 per minute.
+Two attempts each second from second 1 through 60 admit 60 requests.
+All 120 attempts at second 60 admit 84.
+
 Run `cargo test --locked -p nexis-gateway --lib rate_limit`.
 The tests check 6,100 rate and time combinations, clock rollback and the maximum counter value.
 A router test gives one client a single token and disables refills.
