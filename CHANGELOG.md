@@ -44,6 +44,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- The PostgreSQL gateway now counts invitations only for the rooms on the requested page.
+  The visible total and room order stay the same. See the [page measurements](docs/en/performance/postgres-room-pages.md).
+
 - The Web room view reuses unchanged message rows when a new message arrives.
   See the [browser measurements](docs/en/performance/benchmark-report.md#receiving-messages-in-a-web-room).
 

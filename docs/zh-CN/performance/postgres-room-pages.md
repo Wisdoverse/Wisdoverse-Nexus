@@ -1,0 +1,105 @@
+# PostgreSQL 房间分页
+
+房主读取首页一个房间时，HTTP 请求的配对提速中位数为 13.25 倍，分页 SQL 为 219.58 倍。
+一次读取 1,000 个房间时，HTTP 请求的配对提速中位数为 2.85 倍。
+本次对照使用共享主机和一个已认证的读取客户端。[QP-1 负载](../guides/roadmap-execution.md)另有验收条件。
+
+## 页大小与实际工作量
+
+测试库有 2,048 个创建时间相同的房间。同一位房主能看到所有房间。
+每个房间都有 128 名受邀者。首尾两个房间还邀请了同一位读者。
+全库共有 262,146 条邀请记录。
+
+旧查询先关联所有邀请，再分组和分页。
+房主只取首页一个房间时，PostgreSQL 仍扫描了 262,146 条邀请，并按 2,048 个房间分组。
+新查询只做了一次邀请计数索引扫描，读取 129 条记录。
+偏移量为 2,048 的空页不执行邀请计数查询。
+
+### 已认证的 HTTP 请求
+
+客户端从发出 `GET /v1/rooms` 开始计时，直到收到响应的最后一个字节。
+耗时包括单独查询可见房间总数、读取分页和传输响应。
+计时结束后，客户端核对 HTTP 状态、连接、总数和每个房间的顺序及全部字段。
+
+| 身份 | 数量 | 偏移 | 旧版 (ms) | 新版 (ms) | 配对提速中位数 | 范围 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 房主 | 1 | 0 | 328.996 | 24.871 | 13.25× | 4.20–25.28× |
+| 房主 | 1 | 2,047 | 416.209 | 43.659 | 9.31× | 4.94–26.33× |
+| 房主 | 1 | 2,048 | 418.989 | 34.183 | 14.84× | 5.32–90.99× |
+| 房主 | 100 | 0 | 358.885 | 40.778 | 7.98× | 3.75–47.82× |
+| 房主 | 1000 | 0 | 379.009 | 127.363 | 2.85× | 1.31–7.07× |
+| 受邀者 | 1 | 0 | 115.880 | 29.444 | 5.81× | 1.43–22.27× |
+
+六对试验交替运行两个版本。每次试验启动一个网关，使用一条 HTTP 连接。
+每种场景先预热两次，再测十次请求。客户端校验所有响应。
+时间列先取每次试验的中位数，再取六次试验的中位数。
+提速列取六个配对耗时比的中位数，每对都用旧版耗时除以新版耗时。范围列出其中的最小值和最大值。
+[全部 720 次请求的耗时和二进制摘要](/benchmarks/postgres-room-pages-http.csv)
+
+### 单条分页 SQL
+
+| 身份 | 数量 | 偏移 | 旧版 (ms) | 新版 (ms) | 配对提速中位数 | 范围 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 房主 | 1 | 0 | 309.946 | 1.339 | 219.58× | 188.56–281.60× |
+| 房主 | 1 | 2,047 | 292.023 | 2.613 | 105.53× | 76.74–176.07× |
+| 房主 | 1 | 2,048 | 307.354 | 2.024 | 131.16× | 49.37–216.36× |
+| 房主 | 100 | 0 | 307.266 | 6.622 | 41.46× | 25.40–56.21× |
+| 房主 | 1000 | 0 | 324.986 | 72.856 | 4.58× | 3.60–7.16× |
+| 受邀者 | 1 | 0 | 52.418 | 1.078 | 49.56× | 31.66–83.15× |
+
+每种场景在同一会话中预热两对预编译语句，再测六对。
+表中只统计 PostgreSQL 执行分页查询的时间。计时不含生成执行计划、查询总数、网络传输和解码。
+房主只取首页一个房间时，共享缓冲区命中数从 1,686 降到 20。
+取 1,000 个房间时，命中数从 1,686 增至 3,399。大页需要更多索引查找。
+[全部 72 次执行的计时与缓冲区计数](/benchmarks/postgres-room-pages-sql.csv)
+
+## 结果为何一致
+
+房间主键保证每个房间只形成一个分组。旧查询用左连接统计非空成员 ID。
+每条邀请的成员 ID 都非空。因此，对匹配记录计数会得到相同的人数，没有记录时结果为零。
+只有存在显式邀请记录时，房主才计入受邀人数。
+
+网关在同一个只读、可重复读事务中查询可见总数和分页。
+可见性取决于房主和邀请记录。受邀人数不参与过滤，也不影响 `created_at` 和 `id` 的排序。
+创建时间相同时，唯一 ID 决定顺序。选取分页和最终输出都显式指定了这一顺序。
+
+[Rooms.lean](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/lean/Rooms.lean) 中的 `pageBeforeInvitationCounts` 证明了先分页再附加邀请人数的等价性。
+证明假设输入的可见房间顺序和每个房间的计数固定。
+如果先分页再过滤，第一行被隐藏时，只取一行的请求就会漏掉下一间可见房间。
+`pageBeforeVisibilityCounterexample` 验证了这个反例。
+
+PostgreSQL 测试 `paginates_visible_rooms_with_explicit_invitation_counts` 覆盖四种调用身份、六种偏移和四种页大小。
+Lean 只检查列表模型，未验证 SQL 优化器、迁移或 Rust 二进制。
+
+## 复现步骤
+
+使用 Rust 1.99.0 和两个版本各自的锁文件。
+为两个发布构建分别指定输出目录。准备阶段曾因共用缓存而得到两份旧版二进制。
+基准程序会拒绝摘要相同的文件。
+
+在包含基准程序的代码检出目录中执行下列命令。
+准备 Python 3.13 环境和 Docker。程序会自行创建并移除 PostgreSQL 容器。
+
+```bash
+git worktree add --detach ../pages-old 36d168b536ec9db0eb2b3ef6479931a4a4ca5e39
+git fetch origin 02cb5f7d5f261f1ccffe95d5a546fdd70dec2777
+git worktree add --detach ../pages-new 02cb5f7d5f261f1ccffe95d5a546fdd70dec2777
+for tree in ../pages-old ../pages-new; do
+  cargo build --locked --release --features persistence-sqlx -p nexis-gateway \
+    --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target"
+done
+python3 -m pip install -r tests/smoke/requirements.txt
+PYTHONPATH=sdk/python python3 tests/smoke/room_page_benchmark.py \
+  ../pages-old/target/release/nexis-gateway ../pages-new/target/release/nexis-gateway > pages.csv
+```
+
+共享主机使用 Debian 13 和 AMD EPYC 7763，进程可见 12 个 CPU。客户端和网关运行在同一主机。
+PostgreSQL 16.16 使用 `postgres:16-alpine` 镜像，容器限额为 2 个 CPU 和 1 GiB 内存。
+镜像摘要为 `sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585`。
+
+如需复现 SQL 对照，请另建空数据库并应用网关迁移。
+用 `psql -X -v ON_ERROR_STOP=1` 加载[相同的测试数据](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/smoke/room_page_fixture.sql)。
+为每种场景新建会话，使用 `plan_cache_mode=auto`。
+取两个版本 `SqlxRoomRepository::list_rooms` 中的第二条查询，以 `(text, bigint, bigint)` 为参数类型分别预编译。
+用 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) EXECUTE` 依次传入调用身份、页大小和偏移。
+第一对先运行旧版，第二对先运行新版，此后继续交替。记录执行时间和根节点的缓冲区计数。
