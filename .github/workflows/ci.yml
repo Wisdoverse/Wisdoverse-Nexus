@@ -28,6 +28,23 @@ defaults:
     shell: bash
 
 jobs:
+  lean:
+    name: Lean Invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check proofs and their axioms
+        run: |
+          version=$(cut -d: -f2 tests/lean/lean-toolchain)
+          dist="lean-${version#v}-linux"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/leanprover/lean4/releases/download/$version/$dist.tar.zst" \
+            -o "$RUNNER_TEMP/lean.tar.zst"
+          echo "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  $RUNNER_TEMP/lean.tar.zst" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/$dist/bin:$PATH" bash scripts/check_lean.sh
+
   # ============================================================================
   # Rust Format Check
   # ============================================================================
