@@ -161,6 +161,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The gateway logs its listening address after a successful bind.
+  When the configured port is zero, the log now shows the port assigned by the operating system.
+  On Unix, the gateway registers both shutdown signals before it starts listening.
+
 - Gateway benchmarks now authenticate HTTP writes and WebSocket connections.
   CI requires all nine gateway results. Cargo can run both [stress tests](tests/stress/README.md).
 
