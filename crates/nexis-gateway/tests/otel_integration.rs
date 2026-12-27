@@ -219,13 +219,8 @@ async fn request_and_stop(
     ));
 
     let (status, logs) = timeout(Duration::from_secs(10), async {
-        let signal = tokio::process::Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
-            .status()
-            .await
-            .unwrap();
-        assert!(signal.success());
-        (child.wait().await.unwrap(), logs.await.unwrap())
+        let status = listener::signal_and_wait(&mut child, "-TERM").await;
+        (status, logs.await.unwrap())
     })
     .await
     .expect("gateway did not stop");

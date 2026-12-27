@@ -36,3 +36,17 @@ pub async fn address_and_logs(stdout: ChildStdout) -> (SocketAddrV4, JoinHandle<
     });
     (address, logs)
 }
+
+#[cfg(unix)]
+pub async fn signal_and_wait(
+    child: &mut tokio::process::Child,
+    signal: &str,
+) -> std::process::ExitStatus {
+    let sent = tokio::process::Command::new("kill")
+        .args([signal, &child.id().unwrap().to_string()])
+        .status()
+        .await
+        .unwrap();
+    assert!(sent.success());
+    child.wait().await.unwrap()
+}

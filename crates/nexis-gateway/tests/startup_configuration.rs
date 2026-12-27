@@ -161,3 +161,23 @@ async fn health_and_ready_probes_work_with_production_https_redirect_enabled() {
     assert_eq!(response.text().await.unwrap(), "OK");
     assert_eq!(ready.unwrap().status(), reqwest::StatusCode::OK);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_signals_work_as_soon_as_the_gateway_announces_its_address() {
+    for signal in ["-TERM", "-INT"] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut child = tokio::process::Command::from(startup_command())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (_, logs) = listener::address_and_logs(child.stdout.take().unwrap()).await;
+            let status = listener::signal_and_wait(&mut child, signal).await;
+            let logs = logs.await.unwrap();
+            assert!(status.success(), "{signal}: {status}\n{logs}");
+            assert!(logs.contains("Server stopped"), "{signal}: {logs}");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("gateway did not stop after {signal}"));
+    }
+}
