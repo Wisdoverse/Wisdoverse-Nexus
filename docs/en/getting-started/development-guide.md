@@ -44,6 +44,13 @@ cargo run -p nexis-gateway
 cargo run -p nexis-cli -- --help
 ```
 
+#### Interactive CLI completion
+
+Run `cargo run -p nexis-cli` without arguments.
+Press Tab to complete the text after the last whitespace character before the cursor.
+Completion keeps the preceding text, including nonbreaking and ideographic spaces.
+Use an ordinary space between `@ai` and a prompt.
+
 #### Rust protocol member IDs
 
 `nexis_protocol::MemberId` accepts the type names `human`, `ai`, `agent`, and `system`.

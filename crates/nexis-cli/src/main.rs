@@ -8,27 +8,27 @@ use colored::Colorize;
 use futures::StreamExt;
 use nexis_ai::{AIProvider, AnthropicProvider, GenerateRequest, OpenAIProvider, StreamChunk};
 use nexis_cli::{CliClient, CliError, RoomInfoResponse};
-use rustyline::completion::{Completer, Pair};
+use rustyline::completion::Completer;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 
 const REPL_COMMANDS: &[&str] = &[
+    "@ai",
+    "create-room",
+    "exit",
+    "help",
+    "invite-member",
+    "join-room",
+    "list-members",
+    "list-rooms",
     "login",
     "logout",
-    "create-room",
-    "join-room",
-    "send",
-    "reply",
-    "invite-member",
-    "list-rooms",
-    "list-members",
-    "search",
-    "help",
-    "@ai",
-    "exit",
     "quit",
+    "reply",
+    "search",
+    "send",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,70 +61,46 @@ impl Highlighter for ReplHelper {}
 impl Validator for ReplHelper {}
 
 impl Completer for ReplHelper {
-    type Candidate = Pair;
+    type Candidate = &'static str;
 
     fn complete(
         &self,
         line: &str,
         pos: usize,
         _ctx: &Context<'_>,
-    ) -> rustyline::Result<(usize, Vec<Pair>)> {
-        let pos = pos.min(line.len());
+    ) -> rustyline::Result<(usize, Vec<Self::Candidate>)> {
+        let pos = line.floor_char_boundary(pos);
         let input = &line[..pos];
-        let start = input
-            .rfind(char::is_whitespace)
-            .map_or(0, |last_ws| last_ws + 1);
-        let prefix = &input[start..];
+        let prefix = input.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let start = pos - prefix.len();
 
-        let pairs = complete_candidates(prefix)
-            .into_iter()
-            .map(|candidate| Pair {
-                display: candidate.to_string(),
-                replacement: candidate.to_string(),
-            })
+        let candidates = REPL_COMMANDS
+            .iter()
+            .copied()
+            .filter(|command| command.starts_with(prefix))
             .collect();
-        Ok((start, pairs))
+        Ok((start, candidates))
     }
 }
 
 fn parse_command(line: &str) -> ReplCommand {
     let line = line.trim();
-    if line.is_empty() {
-        return ReplCommand::Empty;
+    match line {
+        "" => return ReplCommand::Empty,
+        "exit" | "quit" => return ReplCommand::Exit,
+        "help" | "?" => return ReplCommand::Help,
+        "logout" => return ReplCommand::Logout,
+        "list-rooms" => return ReplCommand::ListRooms,
+        "list-members" => return ReplCommand::ListMembers,
+        "@ai" => return ReplCommand::Unknown("usage: @ai <message>".to_string()),
+        _ => {}
     }
 
-    if line == "exit" || line == "quit" {
-        return ReplCommand::Exit;
-    }
-    if line == "help" || line == "?" {
-        return ReplCommand::Help;
-    }
-    if line == "logout" {
-        return ReplCommand::Logout;
-    }
-    if line == "list-rooms" {
-        return ReplCommand::ListRooms;
-    }
-    if line == "list-members" {
-        return ReplCommand::ListMembers;
-    }
-    if let Some(message) = line.strip_prefix("@ai ") {
-        let message = message.trim();
-        return if message.is_empty() {
-            ReplCommand::Unknown("usage: @ai <message>".to_string())
-        } else {
-            ReplCommand::Ai(message.to_string())
-        };
-    }
-    if line == "@ai" {
-        return ReplCommand::Unknown("usage: @ai <message>".to_string());
-    }
-
-    let mut parts = line.splitn(2, char::is_whitespace);
-    let command = parts.next().unwrap_or_default();
-    let tail = parts.next().map(str::trim).unwrap_or_default();
+    let (command, tail) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let tail = tail.trim();
 
     match command {
+        "@ai" if line.starts_with("@ai ") => ReplCommand::Ai(tail.to_string()),
         "login" if !tail.is_empty() => ReplCommand::Login(tail.to_string()),
         "login" => ReplCommand::Unknown("usage: login <member_id>".to_string()),
         "create-room" if !tail.is_empty() => ReplCommand::CreateRoom(tail.to_string()),
@@ -135,26 +111,20 @@ fn parse_command(line: &str) -> ReplCommand {
         "send" => ReplCommand::Unknown("usage: send <message>".to_string()),
         "search" if !tail.is_empty() => ReplCommand::Search(tail.to_string()),
         "search" => ReplCommand::Unknown("usage: search <query>".to_string()),
-        "reply" => {
-            let mut parts = tail.splitn(2, char::is_whitespace);
-            let message_id = parts.next().unwrap_or_default();
-            let message = parts.next().map(str::trim).unwrap_or_default();
-            if message_id.is_empty() || message.is_empty() {
+        "reply" | "invite-member" => match (command, tail.split_once(char::is_whitespace)) {
+            ("reply", Some((message_id, message))) => {
+                ReplCommand::Reply(message_id.to_string(), message.trim().to_string())
+            }
+            (_, Some((room_id, member_id))) => {
+                ReplCommand::InviteMember(room_id.to_string(), member_id.trim().to_string())
+            }
+            ("reply", None) => {
                 ReplCommand::Unknown("usage: reply <message_id> <message>".to_string())
-            } else {
-                ReplCommand::Reply(message_id.to_string(), message.to_string())
             }
-        }
-        "invite-member" => {
-            let mut parts = tail.splitn(2, char::is_whitespace);
-            let room_id = parts.next().unwrap_or_default();
-            let member_id = parts.next().map(str::trim).unwrap_or_default();
-            if room_id.is_empty() || member_id.is_empty() {
+            (_, None) => {
                 ReplCommand::Unknown("usage: invite-member <room_id> <member_id>".to_string())
-            } else {
-                ReplCommand::InviteMember(room_id.to_string(), member_id.to_string())
             }
-        }
+        },
         _ => ReplCommand::Unknown(format!("unknown command: {line}")),
     }
 }
@@ -487,17 +457,13 @@ fn history_file() -> PathBuf {
     PathBuf::from(".nexis-cli-history")
 }
 
-fn complete_candidates(prefix: &str) -> BTreeSet<&'static str> {
-    REPL_COMMANDS
-        .iter()
-        .copied()
-        .filter(|command| command.starts_with(prefix))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{complete_candidates, help_text, parse_command, ReplCommand};
+    use rustyline::completion::{Candidate, Completer};
+    use rustyline::history::DefaultHistory;
+    use rustyline::Context;
+
+    use super::{help_text, parse_command, ReplCommand, ReplHelper};
 
     #[test]
     fn parse_send_uses_message_tail() {
@@ -512,6 +478,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_ai_requires_a_literal_space_before_the_message() {
+        assert_eq!(
+            parse_command("@ai"),
+            ReplCommand::Unknown("usage: @ai <message>".to_string())
+        );
+        for separator in ['\t', '\u{a0}', '\u{3000}'] {
+            let line = format!("@ai{separator}summarize this");
+            assert_eq!(
+                parse_command(&line),
+                ReplCommand::Unknown(format!("unknown command: {line}"))
+            );
+        }
+    }
+
+    #[test]
+    fn parse_zero_argument_commands_reject_extra_text() {
+        for command in "exit quit help ? logout list-rooms list-members".split_whitespace() {
+            let line = format!("{command}\u{3000}extra");
+            assert_eq!(
+                parse_command(&line),
+                ReplCommand::Unknown(format!("unknown command: {line}"))
+            );
+        }
+    }
+
+    #[test]
     fn parse_login_requires_member_id() {
         let command = parse_command("login");
         assert_eq!(
@@ -521,14 +513,52 @@ mod tests {
     }
 
     #[test]
-    fn complete_candidates_matches_prefix() {
-        let lo_candidates = complete_candidates("lo");
-        assert!(lo_candidates.contains("login"));
-        assert!(lo_candidates.contains("logout"));
+    fn completion_replaces_only_the_prefix_after_unicode_whitespace() {
+        let history = DefaultHistory::new();
+        let context = Context::new(&history);
+        let all = "@ai create-room exit help invite-member join-room list-members list-rooms login logout quit reply search send";
+        for separator in (char::MIN..=char::MAX).filter(|c| c.is_whitespace()) {
+            let preceding = format!("東京{separator}");
+            let args = format!("id{separator}  example value  ");
+            let id = String::from("id");
+            let value = String::from("example value");
+            assert_eq!(
+                parse_command(&format!("reply {args}")),
+                ReplCommand::Reply(id.clone(), value.clone())
+            );
+            assert_eq!(
+                parse_command(&format!("invite-member {args}")),
+                ReplCommand::InviteMember(id, value)
+            );
+            for (prefix, expected) in [
+                ("", all),
+                ("lo", "login logout"),
+                ("li", "list-members list-rooms"),
+                ("@a", "@ai"),
+                ("未知", ""),
+            ] {
+                let line = format!("{preceding}{prefix}猫 rest");
+                let pos = preceding.len() + prefix.len();
+                let (start, choices) = ReplHelper.complete(&line, pos, &context).unwrap();
+                assert_eq!(start, preceding.len(), "{line:?} at byte {pos}");
+                assert!(choices
+                    .iter()
+                    .map(Candidate::display)
+                    .eq(expected.split_whitespace()));
+                assert!(choices
+                    .iter()
+                    .map(Candidate::replacement)
+                    .eq(expected.split_whitespace()));
+            }
+        }
+    }
 
-        let li_candidates = complete_candidates("li");
-        assert!(li_candidates.contains("list-rooms"));
-        assert!(li_candidates.contains("list-members"));
+    #[test]
+    fn completion_uses_the_previous_character_boundary_for_an_invalid_cursor() {
+        let history = DefaultHistory::new();
+        let context = Context::new(&history);
+        let completion = ReplHelper.complete("@a猫", 3, &context).unwrap();
+        assert_eq!(completion, (0, vec!["@ai"]));
     }
 
     #[test]

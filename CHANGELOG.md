@@ -153,6 +153,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- CLI tab completion now handles Unicode spaces without terminating the session.
+
 - The Rust HTTP JSON provider keeps its retry delay from wrapping or
   panicking after 32 retries. Embeddings still retry HTTP 429.
 
