@@ -141,6 +141,14 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #169 | Room handler availability counts successful and unavailable completions. Zero counted traffic produces no ratio. | Promtool 2.48.0 runs 64 generated counter cases and five existing fixed cases. |
 | #171 | Registry lookup returns the exact requested version or confirms its absence. Invalid replies and temporary failures stop the lookup. | The SDK release tests check 52 generated version maps and 17 invalid or failed responses. |
 | #196 | Each sampled request exports one root HTTP span with its own correlation ID. Query values stay out of the export. | A loopback collector checks three requests after the gateway handles SIGTERM. |
+| #167 | Dependent edits survive delivery in any order for the four-edit fixture. | `cross_client_dependencies_integrate_after_reordering` checks 24 orders and 120 restores. |
+| #170, #186 | Mention boundaries preserve the prompt. Duplicate task IDs count separately. | `matches_mention_case_and_order_without_matching_prefixes`, `repeated_task_ids_count_each_accepted_task`, `dropping_queue_drains_accepted_work_and_releases_service` |
+| #171, #189 | Readiness uses the build digest. Release notes use the publication receipt. The database test harness runs serially. | `scripts/test_workflow_contracts.py` checks direct workflow commands. All three checks failed on the earlier workflows. |
+| #197, #200 | Custom JWT claims must work in the fixtures. Unsupported tenant mode must reject room operations. | CI reruns three gateway suites with custom claims. `multi_tenant_core_rest_rejects_room_operations` and `multi_tenant_core_websocket_rejects_upgrade` check rejection. |
+| #203, #205 | Old room visits cannot replace current messages. Retry snapshots skip acknowledged messages. | `testMessageHistory`, Web queue schedules and `Clients.lean` |
+| #208, #210 | Cancelling a lock wait preserves the room and the connection capacity. | `cancelled_deletion_preserves_the_complete_room` and `canceling_lock_wait_preserves_membership_and_slots` |
+| #211, #212, #213 | Provider retries stay bounded. Unicode completion keeps its prefix. A room switch needs a matching response. | `http_provider_honors_retry_budget`, `completion_replaces_only_the_prefix_after_unicode_whitespace` and `cli_join_order_checks` |
+| #216, #217 | Pending summaries preserve the previous conversation. Provider selection and registration can finish together. | `cancelling_a_pending_summary_preserves_existing_messages` and `queued_selection_registration_and_lookup_all_complete` |
 
 The #169 cases cover all seven counted room operations, ignored traffic, and ratios around the 5% alert threshold.
 Removing the positive-denominator guard in a temporary rule copy produced NaN in two fixed and 15 generated zero-traffic cases.
@@ -207,6 +215,15 @@ The [queue accounting model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob
 Each accepted task reaches a terminal result if the worker keeps running and each service attempt returns.
 The attempt limit bounds in-place retries when the queue is full.
 Run `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` to check these cases and retry order after producer drop.
+
+The [follow-up inventory](/verification/retained-history.csv) links each later topic commit to a test, model or related check.
+Through `973ad4513`, 51 additional mainline commits and 88 topic commits bring the total to 438 distinct commits.
+Commit `dad72af` also appears in the topic history of #188. Count it once.
+Each final topic tree matches the corresponding mainline tree.
+
+The inventory separates configuration and dependency checks from properties.
+A matching tree establishes the final file contents. It does not show that a test exercises each intermediate change.
+For example, the #197 CI matrix reruns the gateway suites under custom claims. It supplies no separate proof of fixture isolation.
 
 ### Connection pool capacity
 

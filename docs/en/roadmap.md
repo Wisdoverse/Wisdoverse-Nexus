@@ -95,28 +95,29 @@ agent action; require human approval for writes and external side effects.
 
 ### Results and remaining gates
 
-Across the 13 tracked file extensions below, the refactor tree has **55,125 lines**, 102 fewer than before the refactor. The 26,763-line target remains open.
+The current source snapshot contains **56,353 lines** across 13 extensions.
+It exceeds the original baseline by 2,827 lines. The target of 26,763 lines remains open.
 
 | Source snapshot | Lines | Files |
 | --- | ---: | ---: |
 | Original baseline `5ffd1ca` | 53,526 | 410 |
-| Before the refactor `acf2de3` | 55,227 | 427 |
-| Refactor Git tree `8d7628df8ef92427ecb75f4c3cb1ed7c7f789176` | 55,125 | 408 |
+| Before the first refactor `acf2de3` | 55,227 | 427 |
+| First refactor `3ca257c` | 55,125 | 408 |
+| Current source `973ad4513` | 56,353 | 421 |
 
-The count includes test files, blank lines, and comments in tracked text files
-with the extensions below. Run the command from a Git clone that contains the
-refactor tree.
+Count tracked text files, including tests, comments and blank lines.
+Run this command from a Git clone that contains the specified commit.
 
 ```sh
-revision=8d7628df8ef92427ecb75f4c3cb1ed7c7f789176
+revision=973ad4513
 git grep -I -c -e '^' "$revision" -- '*.rs' '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' \
   '*.py' '*.sh' '*.sql' '*.proto' '*.css' '*.html' '*.vue' |
   awk -F: '{lines += $NF} END {print lines, NR}'
 ```
 
-Adding `.cjs` and `.smt2` increases the count from 55,599 lines in 436 files to 55,655 lines in 418 files (+56 lines).
-Add `'*.cjs' '*.smt2'` before the pipe to reproduce the supplemental count.
-Set `revision=acf2de3` to count the pre-refactor snapshot.
+Add `'*.cjs' '*.smt2'` before the pipe to count 57,062 lines in 435 files.
+Include `'*.lean'` as well to count 59,002 lines in 449 files.
+With all 16 extensions, `5ffd1ca` has 53,777 lines in 417 files.
 
 PR #171 recorded 55,187 source lines in the same inventory. Its separate
 client comparison found a 42.1% reduction, from 1,443 to 835 lines, in changed
@@ -136,64 +137,63 @@ production TS and TSX files. That comparison covers `apps/web/src`,
   overlapped for small rooms and for the creator fast path.
   The 100× end-to-end target remains unverified.
   [Room membership samples](/benchmarks/room-membership.csv)
-- Seven satisfiability modulo theories (SMT) models returned 12 `unsat` and six
-  `sat` verdicts under their stated assumptions. The queue model proves counter
-  conservation for serialized updates and representable counts. Submitting the
-  same ID twice exposes the old pending-count error. Four focused Rust cases
-  failed with the old queue. All twelve passed after the repair.
-- The original historical inventory covers 300 distinct commits. It includes
-  30 mainline commits, 176 archived commits, and 94 topic commits from 24
-  merged pull requests. The next 14 mainline commits through `acf2de3` include
-  five `fix` titles. The evidence includes generated behavior tests, lockfile
-  audits, and release workflow checks. Thirteen earlier mixed commits have
-  uncertain attribution. Unpreserved history and unmodeled behavior fall
-  outside the review.
-  [Historical regression coverage](guides/roadmap-execution.md#historical-regression-coverage)
+- Reconnecting with 65,536 saved messages gave median paired ratios of 129.98× on Web and 124.55× on mobile.
+  The test excludes rendering. At 32,768 messages, the ratios were 46.20× and 41.50×.
+  [Reconnect samples](/benchmarks/client-reconnect-scale.csv)
+- Removing 32,768 publishers with three tracks each gave an 811.41× departure ratio and 44.91× including setup.
+  Repeated chat mentions at 32,768 messages gave 681.85×, falling to 57.59× with setup and the first request.
+  [Workloads and controls](performance/benchmark-report.md)
+- Z3 returned 21 `unsat` and 11 `sat` verdicts across 11 models.
+  Thirteen Lean modules contain 150 named theorems, including 13 private helpers.
+  The checker compares 961 history pairs against the shared TypeScript merge.
+  The proofs cover the stated models. They do not establish binary equivalence.
+  [Proof scope](guides/testing.md#lean-proofs)
+- The history review covers 438 distinct retained commits through `973ad4513`.
+  Thirteen earlier mixed changes have uncertain attribution. Unpreserved history and unmodeled behavior remain outside the review.
+  [Regression evidence](guides/roadmap-execution.md#historical-regression-coverage)
 
-The shared-host room workflow measured candidate tree
-`9fa0a577c31def426cabdfeb7640abf3e3cf954c` (source commit `0499b2b`).
-It completed 5 of 12 trials under the planned
-population rule (baseline 3 of 6, candidate 2 of 6). Only pair 6 met the rule
-in both runs. Within two seconds of the scheduled time, the baseline and
-candidate completed 377/420 and 299/420 planned HTTP requests. WebSocket
-deliveries met the deadline for 2,748/3,000 and 2,140/3,000 planned deliveries.
-The subscribers received 2,850 and 2,440 deliveries in total, respectively.
-The candidate had fewer on-time results in this run. One shared environment
-cannot establish the cause. The full-population comparison gate failed, so
-the results give no overall p50 speedup or evidence for the 100× target.
+[PR #223](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/223) passed all 26 reported checks on the source snapshot.
+The Rust workspace run passed 410 tests and ignored seven. Separate PostgreSQL jobs passed one API test and 12 storage tests.
+The Web suite passed 204 tests and the mobile suite passed 162. CI also passed 24 M1 groups and 158 M2 checks.
+Earlier local Web runs hit test or worker startup timeouts. A repeat passed all 204 tests with the original limits.
 
-The six pairs alternated build order and used identical synthetic load.
-The unchanged `tests/smoke/qp1_room_load.py` smoke run used ten rooms with
-ten subscribers each. Both builds used `cargo test --locked --workspace`,
-Rust 1.99.0, and default features. The baseline uses the updated lockfiles.
-The dedicated QP-1 qualification remains open.
-[All 12 first-round room workflow samples](/benchmarks/room-workflow.csv)
+#### Room workflow on a shared host
 
-A second round used the same baseline tree
-`1aa9918cf2821defce4e8c2e30e9bd3e281c1a4f` and the final candidate tree
-`8d7628df8ef92427ecb75f4c3cb1ed7c7f789176`. The two candidate binaries had
-different SHA-256 digests. Three of 12 trials met the full-population rule
-(baseline 1 of 6, final candidate 2 of 6). Only pair 1 met it in both runs.
-The baseline and final candidate completed 247/420 and 308/420 planned HTTP
-requests within two seconds of schedule. They delivered 1,874/3,000 and
-2,192/3,000 planned WebSocket messages on time. Subscribers received 2,390 and
-2,630 messages in total. The second round also missed the full-population gate.
-Both rounds are reported separately without an overall p50 speedup.
-[All 12 second-round room workflow samples](/benchmarks/room-workflow-final.csv)
+Each [earlier round](/benchmarks/room-workflow.csv) with [test builds](/benchmarks/room-workflow-final.csv) had one complete pair out of six.
+The release runs below use Rust 1.99.0 and `cargo build --locked --release -p nexis-gateway`.
+Successive pairs alternate the order of the original baseline `5ffd1ca` and the candidate.
+Each trial uses ten rooms with ten subscribers each, two seconds of warmup and five seconds of measurement.
+
+A complete trial requires 70 timely HTTP responses and 500 timely deliveries without duplicates or invalid messages.
+The deadline is two seconds from the scheduled time.
+Only a round with six complete pairs receives ratios.
+Each cell gives the median of baseline latency divided by candidate latency, followed by the range.
+A value below 1 means the candidate was slower.
+
+| Round | Candidate SHA-256 prefix | Trials recorded | Complete pairs | HTTP p50 | HTTP p95 | Delivery p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| first | `ed39dcd77bbe` | 12 | 2/6 | — | — | — |
+| repeat | `ed39dcd77bbe` | 12 | 6/6 | 1.34× (0.43–2.04) | 1.83× (0.41–2.89) | 1.77× (0.49–2.59) |
+| stack | `e356623e6c01` | 7 | 2/6 | — | — | — |
+| stack-repeat | `e356623e6c01` | 12 | 6/6 | 1.27× (0.53–2.59) | 1.36× (0.30–2.55) | 1.16× (0.35–2.46) |
+| final | `42c5e46e7b57` | 12 | 0/6 | — | — | — |
+
+The first four rounds used intermediate builds. A full disk interrupted `stack` after seven recorded trials.
+The final sample predates the plugin and billing changes. Its gateway crate and lockfile match `973ad4513`.
+Neither build completed all scheduled requests and deliveries in the last round. None of the six pairs qualified for comparison.
+Of 420 scheduled HTTP requests per build, 93 baseline requests and 32 candidate requests met the deadline.
+The [release samples](/benchmarks/gateway-release.csv) include failed trials and full binary digests.
+These measurements establish neither a 100× end-to-end speedup nor QP-1 qualification.
 
 The M1 multi-tenant regression test uses a synthetic token and first checks
 that the session GET returns HTTP 200. Eight inputs cover seven REST operations,
 including room creation with and without `tenant_id`. Each returns HTTP 503
 and `UNSUPPORTED_MODE`. The WebSocket upgrade returns HTTP 503.
 
-The first standard M1 run passed 19 groups before the Web test reached its
-one-second Vitest limit for observing the client state `connected`. The client
-sets that state on receipt of `room_joined`. The run captured no handshake frames. A direct rerun
-passed all 21 groups with the same command, time limits, and development
-gateway SHA. The first M2 run passed one group before the second scenario’s
-terminal-state poll reached its three-second limit while waiting for an HTTP
-response. The unchanged rerun passed 158 of 158 checks with 117 synthetic
-provider calls. The performance comparison used separate workspace test builds.
+The CLI WebSocket change passed 22 M1 groups and 158 M2 checks.
+Two local M2 attempts reached the 45-second client limit, first on mobile and then on Web.
+A repeat with the Node.js compilation cache passed with the same limit and gateway binary.
+PR #221 passed 24 M1 groups and 158 M2 checks, including authenticated CLI requests and join response ordering.
 
 Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The rate-limit properties exercise thresholds and keys at the domain boundary. HTTP throttling remains unverified by these properties.
 [Historical change](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/150)
