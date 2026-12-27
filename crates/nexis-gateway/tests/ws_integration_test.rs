@@ -7,33 +7,17 @@
 //! - Connection Management (reconnect, cleanup)
 
 use axum::extract::ws::Message;
-use futures::{SinkExt, StreamExt};
 use nexis_gateway::auth::JwtConfig;
 use nexis_gateway::connection::{ServerMessage, WebSocketState};
-use nexis_gateway::router::build_routes;
 use nexis_gateway::router::ws_router::RouterState;
 use serde_json::json;
-use std::net::SocketAddr;
 use std::time::Duration;
-use tokio::time::{sleep, timeout};
-use tokio::{net::TcpListener, sync::mpsc};
-use tokio_tungstenite::{tungstenite::Message as WsMessage, MaybeTlsStream, WebSocketStream};
+use tokio::{sync::mpsc, time::sleep};
 
-/// Helper to generate a test JWT token
-fn generate_test_token(member_id: &str, member_type: &str) -> String {
-    JwtConfig::cached()
-        .generate_token(member_id, member_type)
-        .expect("Failed to generate test token")
-}
+#[path = "common/ws.rs"]
+pub mod ws;
 
-/// Helper to create auth message
-fn auth_message(token: &str) -> String {
-    json!({
-        "type": "auth",
-        "token": format!("Bearer {}", token)
-    })
-    .to_string()
-}
+use ws::{generate_test_token, start_test_server, TestClient};
 
 fn join_room_message(room_id: &str) -> String {
     json!({
@@ -41,85 +25,6 @@ fn join_room_message(room_id: &str) -> String {
         "room_id": room_id
     })
     .to_string()
-}
-
-/// Test WebSocket client wrapper
-struct TestClient {
-    ws: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
-}
-
-impl TestClient {
-    async fn start() -> (Self, tokio::task::JoinHandle<()>) {
-        let (addr, handle) = start_test_server().await;
-        (Self::connect(addr).await, handle)
-    }
-
-    async fn authenticate(&mut self, token: &str) -> Option<ServerMessage> {
-        self.send(&auth_message(token)).await;
-        self.recv_message().await
-    }
-
-    /// Connect to WebSocket endpoint
-    async fn connect(addr: SocketAddr) -> Self {
-        let url = format!("ws://{}/ws", addr);
-        let (ws, _) = tokio_tungstenite::connect_async(&url)
-            .await
-            .expect("Failed to connect to WebSocket");
-        Self { ws }
-    }
-
-    /// Send a text message
-    async fn send(&mut self, text: &str) {
-        self.ws
-            .send(WsMessage::Text(text.into()))
-            .await
-            .expect("Failed to send message");
-    }
-
-    /// Receive a text message (with timeout)
-    async fn recv(&mut self) -> Option<String> {
-        loop {
-            match timeout(Duration::from_secs(5), self.ws.next()).await {
-                Ok(Some(Ok(WsMessage::Text(text)))) => return Some(text.to_string()),
-                Ok(Some(Ok(WsMessage::Close(_)))) => return None,
-                Ok(Some(Ok(WsMessage::Ping(_)))) | Ok(Some(Ok(WsMessage::Pong(_)))) => continue,
-                Ok(Some(Ok(_))) => continue, // Skip other non-text messages
-                Ok(Some(Err(_))) | Ok(None) => return None,
-                Err(_) => return None, // Timeout
-            }
-        }
-    }
-
-    /// Receive and parse as ServerMessage
-    async fn recv_message(&mut self) -> Option<ServerMessage> {
-        self.recv()
-            .await
-            .as_ref()
-            .and_then(|text| serde_json::from_str(text).ok())
-    }
-
-    /// Close the connection
-    async fn close(mut self) {
-        let _ = self.ws.close(None).await;
-    }
-}
-
-/// Start a test server and return its address
-async fn start_test_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    let app = build_routes();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("Failed to bind");
-    let addr = listener.local_addr().expect("Failed to get address");
-
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("Server failed");
-    });
-
-    // Give server time to start
-    sleep(Duration::from_millis(50)).await;
-
-    (addr, handle)
 }
 
 // =============================================================================
