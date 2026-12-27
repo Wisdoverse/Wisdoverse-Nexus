@@ -30,21 +30,21 @@ class IdleModel(Model):
         return False
 
 
-def expected_page(caller, limit, offset):
+def expected_page(caller, limit, offset, invitations):
     visible = range(1, 2049) if caller == "owner" else READER_ROOMS
-    rooms = [{"id": f"r{i:04d}", "name": f"Room {i}", "member_count": 128 + int(i in READER_ROOMS)}
+    rooms = [{"id": f"r{i:04d}", "name": f"Room {i}", "member_count": invitations + int(i in READER_ROOMS)}
              for i in visible[offset:offset + limit]]
     return {"rooms": rooms, "total": len(visible)}
 
 
-def measure(port, secret, pair, order, version, binary_digest):
+def measure(port, secret, pair, order, version, binary_digest, invitations):
     with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as http:
         http.connect()
         connection = http.sock
         for caller, limit, offset in CASES:
             path = f"/v1/rooms?limit={limit}&offset={offset}"
             headers = {"Authorization": f"Bearer {token(secret, caller)}"}
-            expected = expected_page(caller, limit, offset)
+            expected = expected_page(caller, limit, offset, invitations)
             case = f"Pair {pair} {version} {caller} {path}"
             print(case, file=sys.stderr, flush=True)
             for request in range(1, 13):
@@ -64,10 +64,10 @@ def measure(port, secret, pair, order, version, binary_digest):
                     reason = str(error) if isinstance(error, SmokeError) else type(error).__name__
                     raise SmokeError(f"{case} request {request}/12. {reason}") from None
                 if request > 2:
-                    yield pair, order, version, caller, limit, offset, request - 2, elapsed, binary_digest
+                    yield pair, order, version, caller, limit, offset, request - 2, elapsed, binary_digest, invitations
 
 
-def compare(binaries):
+def compare(binaries, invitations):
     digests = {name: digest(path) for name, path in binaries.items()}
     if digests["old"] == digests["candidate"]:
         raise SmokeError("The gateway binaries are identical. Build each revision in a separate target directory.")
@@ -91,10 +91,11 @@ def compare(binaries):
                     asyncio.run(gateway.start())
                     if not samples:
                         receipt = database.execute("psql", "-qXAt", "-v", "ON_ERROR_STOP=1",
+                                                   "-v", f"invitations={invitations}",
                                                    "-U", "nexis", "-d", "nexis", data=FIXTURE.read_bytes())
-                        if receipt.strip() != b"2048|262146":
+                        if receipt.strip() != f"2048|{2048 * invitations + 2}".encode():
                             raise SmokeError("Unexpected PostgreSQL fixture counts")
-                    samples.extend(measure(gateway.port, secret, pair, order, version, digests[version]))
+                    samples.extend(measure(gateway.port, secret, pair, order, version, digests[version], invitations))
     if model.errors:
         raise SmokeError("The provider received an unexpected connection")
     return samples
@@ -104,14 +105,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old", type=Path)
     parser.add_argument("candidate", type=Path)
-    binaries = {name: path.resolve() for name, path in vars(parser.parse_args()).items()}
+    parser.add_argument("--invitations", type=int, choices=(0, 1, 128), default=128,
+                        help="Synthetic invitations per room (default: %(default)s)")
+    args = parser.parse_args()
+    binaries = {"old": args.old.resolve(), "candidate": args.candidate.resolve()}
     if not __debug__:
         parser.error("The smoke helpers require assertions")
     for name, path in binaries.items():
         if not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f"The {name} gateway must be an executable file")
     try:
-        samples = compare(binaries)
+        samples = compare(binaries, args.invitations)
     except SmokeError as error:
         parser.exit(1, f"{error}\n")
     except AssertionError:
@@ -119,7 +123,7 @@ def main():
     except (Exception, KeyboardInterrupt) as error:
         parser.exit(1, f"Room page benchmark stopped. {type(error).__name__}\n")
     output = csv.writer(sys.stdout, lineterminator="\n")
-    output.writerow(("pair", "order", "version", "caller", "limit", "offset", "sample", "ns", "digest"))
+    output.writerow(("pair", "order", "version", "caller", "limit", "offset", "sample", "ns", "digest", "invitations"))
     output.writerows(samples)
 
 
