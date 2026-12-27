@@ -34,7 +34,7 @@
 每种场景先预热两次，再测十次请求。客户端校验所有响应。
 时间列先取每次试验的中位数，再取六次试验的中位数。
 提速列取六个配对耗时比的中位数，每对都用旧版耗时除以新版耗时。范围列出其中的最小值和最大值。
-[全部 720 次请求的耗时和二进制摘要](/benchmarks/postgres-room-pages-http.csv)
+[全部 2,160 次请求的耗时和二进制摘要](/benchmarks/postgres-room-pages-http.csv)
 
 ### 单条分页 SQL
 
@@ -51,7 +51,28 @@
 表中只统计 PostgreSQL 执行分页查询的时间。计时不含生成执行计划、查询总数、网络传输和解码。
 房主只取首页一个房间时，共享缓冲区命中数从 1,686 降到 20。
 取 1,000 个房间时，命中数从 1,686 增至 3,399。大页需要更多索引查找。
-[全部 72 次执行的计时与缓冲区计数](/benchmarks/postgres-room-pages-sql.csv)
+[全部 216 次执行的计时与缓冲区计数](/benchmarks/postgres-room-pages-sql.csv)
+
+### 邀请很少时
+
+上述表格使用每个房间 128 条普通邀请的数据。
+对照组改为零条或一条，仍保留受邀者在首尾两个房间的额外邀请。
+下表是房主在偏移零时的配对比值中位数，括号内为六对结果的范围。小于 1 表示新版更慢。
+
+| 每个房间的普通邀请数 | 页大小 | 分页 SQL | HTTP |
+| ---: | ---: | ---: | ---: |
+| 0 | 1 | 3.65× (2.61–5.50) | 1.99× (0.48–3.52) |
+| 0 | 1,000 | 1.05× (0.67–1.26) | 1.14× (0.38–2.57) |
+| 1 | 1 | 4.93× (1.57–10.57) | 1.60× (0.37–3.23) |
+| 1 | 1,000 | 0.92× (0.67–1.33) | 0.94× (0.41–6.65) |
+
+稀疏数据下，大页的 SQL 和 HTTP 范围都跨过 1，无法证明稳定提速。
+两个 CSV 用 `invitations` 区分三种密度。稀疏 SQL 对照使用单独的表，复制了原列定义和索引。
+HTTP 对照在新数据库中运行迁移。
+
+驱动支持设置邀请数后，又按默认的 128 条普通邀请复测了六对。
+第一页取一个房间时，HTTP 比值为 23.14× (18.13–38.20×)，取 1,000 个时为 3.74× (2.39–5.80×)。
+[独立复测的 720 次请求](/benchmarks/postgres-room-pages-repeat.csv)
 
 ## 结果为何一致
 
@@ -92,6 +113,9 @@ python3 -m pip install -r tests/smoke/requirements.txt
 PYTHONPATH=sdk/python python3 tests/smoke/room_page_benchmark.py \
   ../pages-old/target/release/nexis-gateway ../pages-new/target/release/nexis-gateway > pages.csv
 ```
+
+默认每个房间有 128 条普通邀请。复测稀疏数据时，分别使用 `--invitations 0` 和 `--invitations 1`。
+每轮保存到单独的 CSV 文件。直接使用 psql 时，分别加上 `-v invitations=0` 或 `-v invitations=1`。
 
 共享主机使用 Debian 13 和 AMD EPYC 7763，进程可见 12 个 CPU。客户端和网关运行在同一主机。
 PostgreSQL 16.16 使用 `postgres:16-alpine` 镜像，容器限额为 2 个 CPU 和 1 GiB 内存。

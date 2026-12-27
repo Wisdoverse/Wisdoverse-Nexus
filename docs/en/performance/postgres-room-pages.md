@@ -36,7 +36,7 @@ Each of six pairs alternated the build order. Each trial used one gateway and on
 For each case, the client checked two warmup requests and ten measured requests.
 The time columns show the medians of the six trial medians.
 The speedup column shows the median of the six paired old-to-new time ratios. The range covers those same ratios.
-[All 720 request times and binary digests](/benchmarks/postgres-room-pages-http.csv)
+[All 2,160 request times and binary digests](/benchmarks/postgres-room-pages-http.csv)
 
 ### Page statement alone
 
@@ -53,7 +53,30 @@ Each case used two warmup pairs and six measured pairs of prepared statements.
 The times cover PostgreSQL execution only. They exclude planning, the total, network transfer and decoding.
 The first owner page had 1,686 shared buffer hits before the change and 20 after it.
 For 1,000 rooms, the counts were 1,686 and 3,399. More index probes increased buffer accesses on large pages.
-[Timing and buffer counts from 72 executions](/benchmarks/postgres-room-pages-sql.csv)
+[Timing and buffer counts from 216 executions](/benchmarks/postgres-room-pages-sql.csv)
+
+### Sparse rooms
+
+The preceding tables use 128 invitations per room.
+The controls use zero or one per room and keep the two extra reader invitations.
+These are median paired ratios for the owner at offset zero. Parentheses give the range across six pairs.
+A ratio below one means the new build took longer.
+
+| Invitations per room | Limit | Page SQL | HTTP |
+| ---: | ---: | ---: | ---: |
+| 0 | 1 | 3.65× (2.61–5.50) | 1.99× (0.48–3.52) |
+| 0 | 1,000 | 1.05× (0.67–1.26) | 1.14× (0.38–2.57) |
+| 1 | 1 | 4.93× (1.57–10.57) | 1.60× (0.37–3.23) |
+| 1 | 1,000 | 0.92× (0.67–1.33) | 0.94× (0.41–6.65) |
+
+Both large-page ranges include parity at both low densities. The measurements show no consistent gain there.
+Both CSV files identify the three densities with `invitations`.
+The sparse SQL controls used separate tables with the same columns and indexes.
+The HTTP controls ran migrations on fresh databases.
+
+After adding the density option, we repeated the six pairs with the default 128 invitations per room.
+The first owner page had an HTTP ratio of 23.14× (18.13–38.20×) for one room and 3.74× (2.39–5.80×) for 1,000 rooms.
+[All 720 requests from the separate repeat](/benchmarks/postgres-room-pages-repeat.csv)
 
 ## Why the results agree
 
@@ -95,6 +118,11 @@ python3 -m pip install -r tests/smoke/requirements.txt
 PYTHONPATH=sdk/python python3 tests/smoke/room_page_benchmark.py \
   ../pages-old/target/release/nexis-gateway ../pages-new/target/release/nexis-gateway > pages.csv
 ```
+
+The default is 128 invitations per room.
+For the sparse controls, run the driver with `--invitations 0` and then with `--invitations 1`.
+Save each run to a separate CSV file.
+For direct psql runs, add `-v invitations=0` or `-v invitations=1`.
 
 The host ran Debian 13 on an AMD EPYC 7763 with 12 visible CPUs. The client and gateway shared the host.
 PostgreSQL 16.16 used the `postgres:16-alpine` image and limits of two CPUs and 1 GiB of memory.
