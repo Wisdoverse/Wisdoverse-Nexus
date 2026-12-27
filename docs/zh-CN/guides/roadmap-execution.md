@@ -138,6 +138,11 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 运行 `cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration`。
 在 Unix 上运行 `cargo test --locked -p nexis-gateway --features otel --test otel_integration`，验证 #196 的进程退出行为。
 
+旧测试提前释放预留端口，其他监听进程可能在网关启动前占用该端口。网关也会在绑定前就输出请求的地址。
+进程测试现在使用端口零，从子进程日志读取系统实际分配的地址。
+运行 `cargo test --locked -p nexis-gateway --test startup_configuration`，检查探针和端口占用场景。
+绑定失败时，日志中不得出现正在监听的消息。绑定成功后仍需单独检查就绪状态。
+
 #171 场景使用合成响应，在一至八个其他版本之间检查所请求版本的每个插入位置。
 在临时副本中，目标版本缺失时返回首个版本会导致查询性质测试失败。
 注册表场景无需连接真实 npm 服务。
