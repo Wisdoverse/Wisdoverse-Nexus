@@ -167,6 +167,13 @@ cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests
 逐项运行测试，避免测试之间争用该锁。
 每项测试内部的并发检查仍会运行。
 
+#### 工作流契约
+
+安装 `PyYAML==6.0.3`。在仓库根目录运行 `python3 scripts/test_workflow_contracts.py`。
+测试读取工作流参数和直接调用的命令，检查共用数据库的测试是否串行运行（#189）。
+测试也检查就绪探测是否使用构建产出的镜像摘要，发布说明是否复用 SDK 回执（#171）。
+这些检查不会执行工作流中的命令。实际发布和在线就绪状态仍需单独验收。
+
 #### OpenAI 实时检查
 
 在本地环境中设置获准使用的 `OPENAI_API_KEY`。

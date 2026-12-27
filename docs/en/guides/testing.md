@@ -150,6 +150,14 @@ The test schemas share a database-wide advisory lock for room writes.
 Run one test at a time to prevent lock contention between tests.
 Concurrency checks within each test still run.
 
+### Workflow contracts
+
+Install `PyYAML==6.0.3`. Run `python3 scripts/test_workflow_contracts.py` from the repository root.
+The tests read workflow inputs and direct commands without executing those commands.
+They check that the PostgreSQL job runs the shared database tests serially (#189).
+They also check that readiness uses the build image digest and release notes reuse the SDK receipt (#171).
+Publication and live readiness still require release evidence.
+
 ### Live OpenAI provider checks
 
 Set an approved `OPENAI_API_KEY` in your local environment. Set
