@@ -145,7 +145,7 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #167 | Dependent edits survive delivery in any order for the four-edit fixture. | `cross_client_dependencies_integrate_after_reordering` checks 24 orders and 120 restores. |
 | #170, #186 | Mention boundaries preserve the prompt. Duplicate task IDs count separately. | `matches_mention_case_and_order_without_matching_prefixes`, `repeated_task_ids_count_each_accepted_task`, `dropping_queue_drains_accepted_work_and_releases_service` |
 | #171, #189 | Readiness uses the build digest. Release notes use the publication receipt. The database test harness runs serially. | `scripts/test_workflow_contracts.py` checks direct workflow commands. All three checks failed on the earlier workflows. |
-| #197, #200 | Custom JWT claims must work in the fixtures. Unsupported tenant mode must reject room operations. | CI reruns three gateway suites with custom claims. `multi_tenant_core_rest_rejects_room_operations` and `multi_tenant_core_websocket_rejects_upgrade` check rejection. |
+| #197, #200 | Custom JWT claims must work in the fixtures. Unsupported tenant mode must reject room operations. | CI reruns four gateway suites with custom claims. The [benchmarks](../performance/benchmark-report.md#gateway-load-tests) also check these claims. `multi_tenant_core_rest_rejects_room_operations` and `multi_tenant_core_websocket_rejects_upgrade` check rejection. |
 | #203, #205 | Old room visits cannot replace current messages. Retry snapshots skip acknowledged messages. | `testMessageHistory`, Web queue schedules and `Clients.lean` |
 | #208, #210 | Cancelling a lock wait preserves the room and the connection capacity. | `cancelled_deletion_preserves_the_complete_room` and `canceling_lock_wait_preserves_membership_and_slots` |
 | #211, #212, #213 | Provider retries stay bounded. Unicode completion keeps its prefix. A room switch needs a matching response. | `http_provider_honors_retry_budget`, `completion_replaces_only_the_prefix_after_unicode_whitespace` and `cli_join_order_checks` |
@@ -157,6 +157,16 @@ The gateway test also checks every operation counter after each success and each
 It closes a lazy PostgreSQL pool before the first query. This exercises the handler error path without a live database.
 Run `cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration`.
 Run the #196 process test on Unix with `cargo test --locked -p nexis-gateway --features otel --test otel_integration`.
+
+The old test reserved a port and released it before starting the gateway.
+Another listener could take that port. The gateway also announced the requested address before binding.
+The process tests now use port zero and read the actual address from the child's log.
+Run `cargo test --locked -p nexis-gateway --test startup_configuration` to check the probes and an occupied port.
+A failed bind must produce no listening announcement. A successful bind still requires a separate readiness check.
+On Unix, Axum could serve a request before it polled the shutdown future.
+The gateway now registers `SIGTERM` and `SIGINT` before binding.
+The test sends each signal as soon as the gateway announces its address.
+Each process must stop gracefully.
 
 The #171 cases use synthetic responses and cover every insertion position among one to eight other versions.
 Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
@@ -322,9 +332,16 @@ Report version 3 checks message IDs across all writes, including warm-up.
 Version 2 could count two distinct writes with the same ID as two successes.
 The second HTTP 201 now counts as `invalid_write_ack`. Both attempts remain in the denominator.
 
-The runner sends each sequence once. Initially, no ID belongs to a sequence.
-Only a valid acknowledgement can claim an unused ID. The runner records both directions without yielding.
-Each accepted pair therefore preserves a one-to-one mapping. Invalid acknowledgements leave it unchanged.
+The runner attempts each sequence at most once.
+It checks the ID and records both directions of the mapping without yielding.
+Only a valid acknowledgement can claim an unused ID.
+
+The [Lean model](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/lean/Accounting.lean) starts with two empty maps.
+`Nexus.Qp1Ack.from_empty` proves that the maps remain inverses after any finite sequence of these updates.
+The version 2 counterexample assigns one ID to two sequences. No reverse lookup can recover both.
+The model assumes serialized updates and valid response fields. It does not verify the Python scheduler or HTTP parser.
+`test_only_first_valid_ack_can_claim_an_id` exercises both response orders in the runner.
+
 History checks use the mapping at validation time. WebSocket checks use it after the drain.
 An unconfirmed write can appear with an unclaimed ID. The runner cannot establish its final identity without an acknowledgement.
 

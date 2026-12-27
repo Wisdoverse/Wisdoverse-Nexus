@@ -126,7 +126,7 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | #167 | 四次有依赖的编辑在不同交付顺序下都能恢复。 | `cross_client_dependencies_integrate_after_reordering` 检查 24 种顺序和 120 次恢复。 |
 | #170、#186 | 提及匹配保留提示词，重复任务 ID 分别计数。 | `matches_mention_case_and_order_without_matching_prefixes`、`repeated_task_ids_count_each_accepted_task` 和 `dropping_queue_drains_accepted_work_and_releases_service` |
 | #171、#189 | 就绪检查使用构建摘要，发布说明复用发布回执，共用数据库的测试串行运行。 | `scripts/test_workflow_contracts.py` 检查工作流的直接命令。旧工作流上的三项检查均失败。 |
-| #197、#200 | 测试数据兼容自定义 JWT 声明。未支持的租户模式拒绝房间操作。 | CI 用自定义声明重跑三组网关测试。`multi_tenant_core_rest_rejects_room_operations` 和 `multi_tenant_core_websocket_rejects_upgrade` 检查拒绝行为。 |
+| #197、#200 | 测试数据兼容自定义 JWT 声明。未支持的租户模式拒绝房间操作。 | CI 用自定义声明重跑四组网关测试。[网关基准](../performance/benchmark-report.md#网关负载测试)也检查这些声明。`multi_tenant_core_rest_rejects_room_operations` 和 `multi_tenant_core_websocket_rejects_upgrade` 检查拒绝行为。 |
 | #203、#205 | 旧房间访问的结果不能覆盖当前消息。重试快照会跳过已确认的消息。 | `testMessageHistory`、Web 队列调度用例和 `Clients.lean` |
 | #208、#210 | 取消等待锁的操作后，房间和连接容量保持不变。 | `cancelled_deletion_preserves_the_complete_room` 和 `canceling_lock_wait_preserves_membership_and_slots` |
 | #211、#212、#213 | 提供方重试有上限，Unicode 补全保留前缀，切换房间需要匹配的响应。 | `http_provider_honors_retry_budget`、`completion_replaces_only_the_prefix_after_unicode_whitespace` 和 `cli_join_order_checks` |
@@ -138,6 +138,14 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 测试在首次查询前关闭延迟连接的 PostgreSQL 连接池，无需运行数据库即可覆盖处理器的错误路径。
 运行 `cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration`。
 在 Unix 上运行 `cargo test --locked -p nexis-gateway --features otel --test otel_integration`，验证 #196 的进程退出行为。
+
+旧测试提前释放预留端口，其他监听进程可能在网关启动前占用该端口。网关也会在绑定前就输出请求的地址。
+进程测试现在使用端口零，从子进程日志读取系统实际分配的地址。
+运行 `cargo test --locked -p nexis-gateway --test startup_configuration`，检查探针和端口占用场景。
+绑定失败时，日志中不得出现正在监听的消息。绑定成功后仍需单独检查就绪状态。
+在 Unix 上，Axum 可能先处理请求，再首次轮询关闭任务。
+网关现在会在绑定前注册 `SIGTERM` 和 `SIGINT`。
+测试在网关报告监听地址后立即发送信号，确认每个进程都能正常关闭。
 
 #171 场景使用合成响应，在一至八个其他版本之间检查所请求版本的每个插入位置。
 在临时副本中，目标版本缺失时返回首个版本会导致查询性质测试失败。
@@ -371,9 +379,15 @@ M3 Durable Room Recovery CI 作业也会运行这组计数自检。
 第 2 版可能把使用同一 ID 的两次不同写入都记为成功。
 现在，第二条复用该 ID 的 HTTP 201 计入 `invalid_write_ack`。两次尝试都留在分母内。
 
-脚本只发送每个序号一次。最初没有序号占用 ID。
-只有有效回执可以占用空闲 ID。脚本在同一步写入正反两个方向的映射，期间不让出执行权。
-因此，每次接受回执后仍保持一一对应。无效回执不会改变映射。
+脚本对每个序号最多尝试一次。从核对 ID 到写完正反两个方向的映射，脚本都不会让出执行权。
+只有有效回执可以占用空闲 ID。
+
+[Lean 模型](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/lean/Accounting.lean)从两张空表开始。
+`Nexus.Qp1Ack.from_empty` 证明了经过任意有限次更新，两张表仍然互为逆映射。
+第 2 版的反例把同一个 ID 分给两个序号。此时，任何反向查找都无法同时还原这两个序号。
+模型假设更新串行执行、响应字段已通过校验。证明没有覆盖 Python 调度器或 HTTP 解析器。
+`test_only_first_valid_ack_can_claim_an_id` 在实际脚本中检查了回执到达的两种顺序。
+
 脚本在校验历史时使用当时已知的映射，在等待投递结束后核对 WebSocket 消息。
 未确认的写入仍可使用未占用的 ID。缺少回执时，脚本无法确定这条写入的最终 ID。
 

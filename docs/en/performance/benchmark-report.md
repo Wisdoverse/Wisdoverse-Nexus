@@ -20,18 +20,34 @@ not as a guarantee.
 | Document CRDT domain | `crates/nexis-doc/benches/crdt_benchmark.rs` |
 | In-memory A2A discovery | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
 
+## Gateway load tests
+
+The [earlier workflow](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52137529826) passed after all three gateway targets failed.
+The room requests lacked valid credentials. The WebSocket client expected a text echo before authentication.
+CI now requires a successful gateway command and one timing for each of the nine cases.
+
+- Routing covers health, room creation and a message in one room.
+- Message batches contain 1, 10 or 100 sends. A fresh router and room isolate each batch.
+  The room setup and 100 sends share a rate limit of 100 by default. Set the test limit as shown below.
+- WebSocket batches connect and authenticate 1, 5 or 20 clients over loopback.
+  Each reply must identify the expected human member. The timer excludes server startup and client disposal.
+
+The changed fixtures start a new timing series.
+The HTTP benchmarks call the router directly. The [stress tests](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/stress/README.md) use loopback HTTP.
+Neither workload establishes [QP-1 qualification](../guides/roadmap-execution.md#qualification-profile-qp-1).
+
 ## Run Benchmarks
 
 ```bash
-cargo bench --workspace
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked --workspace
 ```
 
 Run a focused benchmark:
 
 ```bash
-cargo bench -p nexis-gateway --bench websocket_connections
-cargo bench -p nexis-gateway --bench message_throughput
-cargo bench -p nexis-gateway --bench routing
+cargo bench --locked -p nexis-gateway --bench websocket_connections
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked -p nexis-gateway --bench message_throughput
+cargo bench --locked -p nexis-gateway --bench routing
 cargo bench --locked -p nexis-gateway --bench room_membership
 cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark

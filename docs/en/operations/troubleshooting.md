@@ -123,9 +123,9 @@ kubectl logs -f deployment/nexis-gateway -n <namespace>
 Start with application metrics and repeatable benchmark commands:
 
 ```bash
-cargo bench -p nexis-gateway --bench websocket_connections
-cargo bench -p nexis-gateway --bench message_throughput
-cargo bench -p nexis-gateway --bench routing
+cargo bench --locked -p nexis-gateway --bench websocket_connections
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked -p nexis-gateway --bench message_throughput
+cargo bench --locked -p nexis-gateway --bench routing
 ```
 
 When reporting performance results, include hardware, OS, Rust version, commit

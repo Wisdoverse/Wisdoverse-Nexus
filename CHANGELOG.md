@@ -164,6 +164,13 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The gateway logs its listening address after a successful bind.
+  When the configured port is zero, the log now shows the port assigned by the operating system.
+  On Unix, the gateway registers both shutdown signals before it starts listening.
+
+- Gateway benchmarks now authenticate HTTP writes and WebSocket connections.
+  CI requires all nine gateway results. Cargo can run both [stress tests](tests/stress/README.md).
+
 - The QP-1 workload runner rejects a message ID that another write already claimed.
   [Report version 3](docs/en/guides/roadmap-execution.md#local-room-workload) keeps failed attempts in the success-rate denominator.
 

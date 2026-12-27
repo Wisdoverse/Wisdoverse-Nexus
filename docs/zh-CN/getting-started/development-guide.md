@@ -151,7 +151,8 @@ WebSocket 使用认证协议取代旧的文本回显。测试检查认证前拒�
 WebSocket 升级请求也返回 503，响应为纯文本。
 租户认证测试检查租户提取、同租户放行、跨租户拒绝和对应错误文本。
 
-CI 使用自定义 JWT 签发者和受众重新运行网关 API、边界和 WebSocket 测试，检查测试令牌是否使用网关配置。
+CI 用自定义 JWT 签发者和受众重跑网关 API、边界、WebSocket 和小规模压力测试。
+[网关基准](../performance/benchmark-report.md#网关负载测试)使用相同的声明。
 
 #### PostgreSQL 存储契约测试
 

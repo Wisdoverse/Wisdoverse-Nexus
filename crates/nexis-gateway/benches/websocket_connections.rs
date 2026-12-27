@@ -1,75 +1,62 @@
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use futures::{SinkExt, StreamExt};
-use nexis_gateway::build_routes;
-use tokio::net::TcpListener;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use std::{net::SocketAddr, time::Duration};
 
-async fn spawn_server() -> (String, tokio::task::JoinHandle<()>) {
-    let app = build_routes();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind benchmark listener");
-    let addr = listener.local_addr().expect("read local addr");
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .await
-            .expect("serve benchmark websocket app");
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
+use futures::future::join_all;
+use nexis_gateway::connection::ServerMessage;
+use tokio::{runtime::Builder, time::timeout};
+
+#[path = "../tests/common/ws.rs"]
+pub mod ws;
+
+use ws::{auth_message, generate_test_token, start_test_server, TestClient};
+
+async fn authenticate(addr: SocketAddr, clients: &[(String, String)]) -> Vec<TestClient> {
+    let connections = clients.iter().map(|(id, frame)| async move {
+        let mut client = TestClient::connect(addr).await;
+        client.send(frame).await;
+        let reply = client.recv_message().await.expect("receive auth reply");
+        assert!(
+            matches!(&reply, ServerMessage::AuthSuccess { member_id, member_type }
+                if member_id == id && member_type == "human"),
+            "unexpected auth reply for {id}: {reply:?}"
+        );
+        client
     });
-
-    (format!("ws://{addr}/ws"), handle)
+    timeout(Duration::from_secs(5), join_all(connections))
+        .await
+        .expect("authenticate WebSocket clients")
 }
 
 fn benchmark_websocket_connections(c: &mut Criterion) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
-        .expect("tokio runtime should build");
-
+        .unwrap();
+    let (addr, server) = runtime.block_on(start_test_server());
     let mut group = c.benchmark_group("websocket/connections");
-
-    for concurrent in [1usize, 5, 20] {
-        group.throughput(Throughput::Elements(concurrent as u64));
-        group.bench_function(BenchmarkId::new("connect_echo", concurrent), |b| {
-            b.iter(|| {
-                runtime.block_on(async {
-                    let (url, handle) = spawn_server().await;
-
-                    let tasks = (0..concurrent)
-                        .map(|idx| {
-                            let url = url.clone();
-                            tokio::spawn(async move {
-                                let (mut ws, _resp) =
-                                    connect_async(&url).await.expect("websocket should connect");
-                                ws.send(Message::Text(format!("ping-{idx}").into()))
-                                    .await
-                                    .expect("send benchmark frame");
-
-                                let reply = ws
-                                    .next()
-                                    .await
-                                    .expect("reply should exist")
-                                    .expect("reply should be valid websocket message");
-
-                                match reply {
-                                    Message::Text(text) => assert_eq!(text, format!("ping-{idx}")),
-                                    other => panic!("unexpected websocket reply: {other:?}"),
-                                }
-                            })
-                        })
-                        .collect::<Vec<_>>();
-
-                    for task in tasks {
-                        task.await.expect("websocket task should complete");
-                    }
-
-                    handle.abort();
-                });
-            });
+    for concurrent in [1u64, 5, 20] {
+        let clients: Vec<_> = (0..concurrent)
+            .map(|index| {
+                let id = format!("bench-user-{index}");
+                let frame = auth_message(&generate_test_token(&id, "human"));
+                (id, frame)
+            })
+            .collect();
+        group.throughput(Throughput::Elements(concurrent));
+        group.bench_function(BenchmarkId::new("connect_auth", concurrent), |b| {
+            b.iter_batched(
+                || (),
+                |_| runtime.block_on(authenticate(addr, &clients)),
+                BatchSize::PerIteration,
+            );
         });
     }
 
-    group.finish();
+    server.abort();
+    assert!(runtime
+        .block_on(server)
+        .is_err_and(|error| error.is_cancelled()));
 }
 
 criterion_group!(websocket_benches, benchmark_websocket_connections);

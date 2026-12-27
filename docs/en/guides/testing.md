@@ -115,7 +115,8 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_int
 | M1 with `multi-tenant` enabled | Room HTTP operations return 503 with JSON code `UNSUPPORTED_MODE`. A WebSocket upgrade returns 503 with a plain text response. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
 
-CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issuer and audience to check the token fixtures.
+CI reruns the gateway API, boundary, WebSocket and small stress tests with a custom JWT issuer and audience.
+The [gateway benchmarks](../performance/benchmark-report.md#gateway-load-tests) use the same claims.
 
 Keep `api_integration` in its own test process. It checks seven room
 operation counters before and after the first successful requests.
@@ -251,7 +252,7 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | Module | What Lean checks | Evidence from the implementation |
 | --- | --- | --- |
 | `Rooms` | Atomic room changes, first-match indexing, monotone expiry with tied timestamps and [counts after pagination](../performance/postgres-room-pages.md) | `cancelled_deletion_preserves_the_complete_room`, `retries_and_room_history_match_scan_model`, `paginates_visible_rooms_with_explicit_invitation_counts` |
-| `Accounting` | Queue conservation, decreasing retry budget, connection permits and delayed gauge additions | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers` |
+| `Accounting` | Queue conservation, decreasing retry budget, connection permits, delayed gauge additions and [one-to-one message IDs](roadmap-execution.md#local-room-workload) | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers`, `test_only_first_valid_ack_can_claim_an_id` |
 | `Context` | Prefix eviction equals repeated removal. Saturated totals require a recount. A recent selection retains the requested suffix. | `truncation_matches_repeated_front_removal`, `summary_replaces_only_the_selected_prefix` |
 | `Providers` | Discovery returns the total and ordered page of matching rows, including duplicates. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
 | `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. | Shared Web and mobile history tests and the Web retry tests |
@@ -404,10 +405,10 @@ Benchmarks are for investigation and capacity planning. Include hardware,
 commit SHA, and exact commands when sharing results.
 
 ```bash
-cargo bench --workspace
-cargo bench -p nexis-gateway --bench websocket_connections
-cargo bench -p nexis-gateway --bench message_throughput
-cargo bench -p nexis-gateway --bench routing
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked --workspace
+cargo bench --locked -p nexis-gateway --bench websocket_connections
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked -p nexis-gateway --bench message_throughput
+cargo bench --locked -p nexis-gateway --bench routing
 ```
 
 ## Pull Request Evidence
