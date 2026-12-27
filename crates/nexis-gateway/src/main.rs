@@ -274,8 +274,25 @@ mod tests {
         use std::collections::BTreeMap;
         use tokio::sync::{mpsc, oneshot};
 
+        let mut schedules = Vec::new();
+        let mut orders = vec![vec![]];
+        for id in 0..4 {
+            orders = orders
+                .iter()
+                .flat_map(|order| {
+                    (0..=order.len()).map(move |position| {
+                        let mut next = order.clone();
+                        next.insert(position, id);
+                        next
+                    })
+                })
+                .collect();
+            schedules.extend(orders.iter().cloned());
+        }
+
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        for batch_size in 1..=4 {
+        for order in schedules {
+            let batch_size = order.len();
             tokio::time::timeout(Duration::from_secs(5), async {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
@@ -298,14 +315,15 @@ mod tests {
                     shutdown_rx.await.unwrap();
                     observed_tx.send(()).unwrap();
                 }));
-                let requests: Vec<_> = (0..batch_size)
+                let mut requests: BTreeMap<_, _> = (0..batch_size)
                     .map(|id| {
                         let request = client.get(format!("http://{addr}/slow/{id}"));
-                        tokio::spawn(async move {
+                        let response = tokio::spawn(async move {
                             let response = request.send().await.unwrap();
                             assert_eq!(response.status(), reqwest::StatusCode::OK);
                             response.text().await.unwrap()
-                        })
+                        });
+                        (id, response)
                     })
                     .collect();
 
@@ -320,18 +338,19 @@ mod tests {
                 shutdown_tx.send(()).unwrap();
                 observed_rx.await.unwrap();
 
-                for (id, request) in requests.into_iter().enumerate() {
+                for id in &order {
                     assert!(
                         !server.is_finished(),
                         "shutdown dropped pending response {id}"
                     );
-                    releases.remove(&id).unwrap().send(()).unwrap();
-                    assert_eq!(request.await.unwrap(), format!("accepted response {id}"));
+                    releases.remove(id).unwrap().send(()).unwrap();
+                    let body = requests.remove(id).unwrap().await.unwrap();
+                    assert_eq!(body, format!("accepted response {id}"), "order {order:?}");
                 }
                 server.await.unwrap().unwrap();
             })
             .await
-            .unwrap_or_else(|_| panic!("shutdown did not finish for {batch_size} requests"));
+            .unwrap_or_else(|_| panic!("shutdown did not finish for release order {order:?}"));
         }
     }
 }

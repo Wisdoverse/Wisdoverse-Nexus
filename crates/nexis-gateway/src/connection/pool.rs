@@ -2,7 +2,7 @@
 //!
 //! Uses sharding to reduce lock contention.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use tokio::sync::{broadcast, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
 
 use crate::metrics::{
-    record_pool_connection_added, record_pool_connection_removed, record_pool_message_dropped,
-    record_pool_message_sent, record_pool_peak_if_higher,
+    record_pool_message_dropped, record_pool_message_sent, track_pool_entry_added,
+    track_pool_entry_dropped, POOL_CONNECTIONS_TOTAL,
 };
 
 /// Default number of shards for connection pool
@@ -59,6 +59,12 @@ pub struct PoolStats {
 struct ConnectionEntry {
     connection: Connection,
     _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for ConnectionEntry {
+    fn drop(&mut self) {
+        track_pool_entry_dropped();
+    }
 }
 
 /// High-performance connection manager with sharding
@@ -137,18 +143,23 @@ impl ShardedConnectionManager {
         };
 
         let mut connections = self.shards[shard_idx].write().await;
-        let entry = ConnectionEntry {
-            connection,
-            _permit: permit,
-        };
-        let count = if connections.insert(id, entry).is_none() {
-            self.active_connections.fetch_add(1, Ordering::Relaxed) + 1
-        } else {
-            self.connection_count()
+        let count = match connections.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(ConnectionEntry {
+                    connection,
+                    _permit: permit,
+                });
+                track_pool_entry_added();
+                self.active_connections.fetch_add(1, Ordering::Relaxed) + 1
+            }
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().connection = connection;
+                drop(permit);
+                self.connection_count()
+            }
         };
         self.peak_connections.fetch_max(count, Ordering::Relaxed);
-        record_pool_connection_added(count);
-        record_pool_peak_if_higher(count);
+        POOL_CONNECTIONS_TOTAL.inc();
         drop(connections);
 
         tracing::debug!(
@@ -174,7 +185,6 @@ impl ShardedConnectionManager {
         let mut connections = self.shards[shard_idx].write().await;
         if let Some(entry) = connections.remove(&id) {
             let count = self.active_connections.fetch_sub(1, Ordering::Relaxed) - 1;
-            record_pool_connection_removed(count);
             // Another shard can reuse the permit as soon as the entry drops.
             drop(entry);
             drop(connections);
@@ -317,8 +327,7 @@ impl ShardedConnectionManager {
                 if !is_expired(&entry.connection) {
                     return true;
                 }
-                let count = self.active_connections.fetch_sub(1, Ordering::Relaxed) - 1;
-                record_pool_connection_removed(count);
+                self.active_connections.fetch_sub(1, Ordering::Relaxed);
                 removed += 1;
                 tracing::debug!(
                     connection_id = %id,
