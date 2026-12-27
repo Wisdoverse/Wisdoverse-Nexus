@@ -354,6 +354,53 @@ taskset -c 10,11 python3 "$after/tests/smoke/room_retry_benchmark.py" "$PWD/targ
 
 The ledger holds up to 10,000 live keys across all rooms. At 50 distinct keyed commits per second, it fills in 200 seconds. The multi-client QP-1 workload and PostgreSQL performance require separate measurements. [Roadmap acceptance profile](../guides/roadmap-execution.md)
 
+## In-memory room erasure
+
+For a member who owned 9,999 rooms, the median deletion time fell from 920 ms to 56 ms.
+The median of the six paired ratios was 27.69×.
+Setup and listing results varied. At 4,096 owned rooms, the setup ratio was below one.
+These measurements cover one in-memory repository. They exclude HTTP, concurrent
+clients, PostgreSQL and the separate assistant cleanup.
+
+| Owned rooms | Before (µs) | After (µs) | Deletion | Range | Setup | Listing |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.106 | 0.659 | 1.73× | 0.30–6.19× | 2.21× | 1.98× |
+| 16 | 11.407 | 6.452 | 1.74× | 0.31–7.33× | 1.56× | 2.43× |
+| 128 | 251.303 | 51.825 | 2.98× | 0.54–6.86× | 1.95× | 8.37× |
+| 1,024 | 10,661.300 | 669.189 | 12.38× | 5.53–23.83× | 1.49× | 3.03× |
+| 4,096 | 89,206.378 | 7,771.605 | 10.60× | 4.77–29.02× | 0.80× | 1.19× |
+| 9,999 | 920,002.400 | 56,240.656 | 27.69× | 12.54–63.68× | 1.07× | 1.61× |
+
+The time columns show median deletion time per repository. The other columns
+show paired old/new ratios. The range covers deletion. Pair zero warmed both
+builds. Six measured pairs alternated the first build. Samples used
+`max(1, floor(4096 / owned rooms))` repetitions.
+[All 84 observations](/benchmarks/room-erase.csv)
+
+Each retained retry key must reference a live room.
+After removing owned rooms, the remaining room map therefore answers which
+other members' keys can stay. The old code searched the removed IDs for each key.
+With one guest key per removed room and one surviving key, the old searches
+examined `n × (n + 1) / 2 + n` candidate IDs for `n` removed rooms.
+At 9,999 rooms, this gives 50,004,999 candidates.
+The new code makes 10,000 room lookups. Deletion also visits the messages.
+Large reads can delay writers while they share the repository lock.
+
+### Repeat the erasure comparison
+
+1. Compare `c301151` with that revision using `rooms/infrastructure.rs` from Git blob `47037ed4f3b9`.
+   The measured blob `789726d09f67` differs only in the cancellation test.
+2. Run `cargo build --locked --release -p nexis-gateway --lib` in each checkout.
+3. Use a single-thread Tokio runtime. Start with an empty `InMemoryRoomRepository`.
+4. Create each owned room. Invite the same guest. Append one guest message with key `k` in each room.
+5. Create one guest-owned room. Invite the member. Append an unkeyed member message, then a guest message with key `k`.
+6. List all rooms for the guest. Time `delete_member_data` for the member separately.
+7. Check every removed ID, both deletion counts, the remaining membership, the redaction and the guest export.
+8. Retry the surviving guest write. Verify that it returns the original message ID.
+
+Both release libraries used Rust 1.99.0. The comparison ran on shared CPU 10.
+The one-minute load average ranged from 57 to 61. The timings have wide ranges.
+
 ## In-memory room authorization
 
 At 32,768 invitations, the median batch mean for the last member fell from 542.751 µs to 0.481 µs per call.
