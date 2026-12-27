@@ -192,7 +192,6 @@ theorem duplicateOverwriteCounterexample (base : Nat → Message Nat Nat) :
   intro candidate
   exact candidate.2.2 0 (by decide) rfl
 
--- The invitation count and visible rooms must come from the same snapshot.
 theorem pageBeforeInvitationCounts {Room : Type} (rows : List Room)
     (visible : Room → Bool) (count : Room → Nat) (offset limit : Nat) :
     let rooms := rows.filter visible
