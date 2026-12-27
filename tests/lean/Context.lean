@@ -166,6 +166,64 @@ theorem recent_exact_suffix {α : Type} (removed suffix : List α) :
     simp
   rw [recent, start, List.drop_append_length]
 
+-- ContextWindow.push appends one entry and removes the oldest excess.
+private theorem recent_push {α : Type} (limit : Nat) (entries : List α) (entry : α) :
+    recent limit (recent limit entries ++ [entry]) = recent limit (entries ++ [entry]) := by
+  have h : recent limit entries ++ [entry] = (entries ++ [entry]).drop (entries.length - limit) := by
+    exact (List.drop_append_of_le_length (Nat.sub_le _ _)).symm
+  rw [h]
+  simp only [recent, List.drop_drop, List.length_drop]
+  congr 1
+  simp only [List.length_append, List.length_cons, List.length_nil]
+  omega
+
+theorem window_pushes {α : Type} (limit : Nat) (entries added : List α) :
+    added.foldl (fun kept entry => recent limit (kept ++ [entry])) (recent limit entries) =
+      recent limit (entries ++ added) := by
+  induction added generalizing entries with
+  | nil => simp
+  | cons entry rest ih =>
+    rw [List.foldl_cons, recent_push, ih]
+    simp
+
+def scalarBytes (scalars : List Char) : Nat :=
+  (scalars.map Char.utf8Size).sum
+
+-- Read only complete scalars within a byte boundary.
+def scalarsWithin (bytes : Nat) : List Char → List Char
+  | [] => []
+  | c :: rest =>
+    if c.utf8Size ≤ bytes then c :: scalarsWithin (bytes - c.utf8Size) rest else []
+
+private theorem scalarsWithin_take (k : Nat) (scalars : List Char) :
+    scalarsWithin (scalarBytes (scalars.take k)) scalars = scalars.take k := by
+  induction scalars generalizing k with
+  | nil => simp [scalarsWithin]
+  | cons c rest ih =>
+    cases k with
+    | zero => simp [scalarBytes, scalarsWithin, Nat.not_le_of_lt (Char.utf8Size_pos c)]
+    | succ k =>
+      change (if c.utf8Size ≤ c.utf8Size + scalarBytes (rest.take k) then
+          c :: scalarsWithin (c.utf8Size + scalarBytes (rest.take k) - c.utf8Size) rest else []) =
+        c :: rest.take k
+      simp [ih]
+
+-- char_indices starts at zero and advances by each scalar width. At exhaustion use the end.
+def scalarBoundary : Nat → List Char → Nat
+  | 0, _ | _, [] => 0
+  | k + 1, c :: rest => c.utf8Size + scalarBoundary k rest
+
+theorem scalar_boundary_byte_size (k : Nat) (scalars : List Char) :
+    scalarBoundary k scalars = scalarBytes (scalars.take k) := by
+  induction scalars generalizing k with
+  | nil => cases k <;> rfl
+  | cons c rest ih => cases k <;> simp [scalarBoundary, ih, scalarBytes]
+
+theorem snippet_at_scalar_boundary (k : Nat) (scalars : List Char) :
+    scalarsWithin (scalarBoundary k scalars) scalars = scalars.take k := by
+  rw [scalar_boundary_byte_size]
+  exact scalarsWithin_take k scalars
+
 theorem blind_subtraction_loses_retained_token (cap : Nat) (h : 0 < cap) :
     clip cap (cap + 1) - clip cap cap ≠ clip cap 1 := by
   simp only [clip, Nat.min_self, Nat.min_def]

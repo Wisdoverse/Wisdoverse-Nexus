@@ -161,6 +161,13 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- Two plugins registering the same name concurrently can no longer replace one
+  another. The manager calls teardown on unload and on an initialized plugin
+  that loses the registration race.
+
+- Billing log entries keep up to 500 Unicode scalar values from a prompt.
+  A multibyte character at byte 500 no longer causes a panic.
+
 - Calendar events with empty or reversed time ranges no longer cause false conflicts.
   Events that meet at a boundary still do not overlap.
 

@@ -81,3 +81,49 @@ impl SkillRegistry for InMemorySkillRegistry {
         Ok(skills.remove(id).is_some())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::skill::SkillMetadata;
+
+    #[test]
+    fn first_registration_wins_until_its_key_is_removed() {
+        let scenario = async {
+            for (first, next) in [("alpha", "beta"), ("beta", "alpha")] {
+                let registry = InMemorySkillRegistry::new();
+                let skill = |id, name| Skill::new(SkillMetadata::new(id, name, ""));
+                registry.register(skill("other", "neighbor")).await.unwrap();
+                registry.register(skill("target", first)).await.unwrap();
+                assert!(matches!(
+                    registry.register(skill("target", next)).await,
+                    Err(SkillError::AlreadyExists(id)) if id == "target"
+                ));
+                assert_eq!(
+                    registry.get("target").await.unwrap().unwrap().metadata.name,
+                    first
+                );
+                assert!(registry.remove("target").await.unwrap());
+                assert!(!registry.remove("target").await.unwrap());
+                assert!(registry.get("target").await.unwrap().is_none());
+                registry.register(skill("target", next)).await.unwrap();
+                assert_eq!(
+                    registry.get("target").await.unwrap().unwrap().metadata.name,
+                    next
+                );
+                assert_eq!(
+                    registry.get("other").await.unwrap().unwrap().metadata.name,
+                    "neighbor"
+                );
+            }
+        };
+        // The in-memory registry completes without an async runtime.
+        assert_eq!(
+            std::pin::pin!(scenario).poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(())
+        );
+    }
+}

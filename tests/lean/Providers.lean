@@ -40,6 +40,51 @@ theorem copied_at_end (wordMax total offset limit : Nat) (fits : total ≤ wordM
   unfold copied pageStart
   omega
 
+-- The scan state holds the match count and the ordered page.
+def scanRow {α : Type} (matchesRow : α → Bool) (offset limit : Nat)
+    (state : Nat × List α) (row : α) : Nat × List α :=
+  if matchesRow row then
+    (state.1 + 1, if offset ≤ state.1 ∧ state.2.length < limit then state.2 ++ [row] else state.2)
+  else state
+
+private theorem scan_from {α : Type} (matchesRow : α → Bool) (offset limit : Nat)
+    (rows : List α) (rank : Nat) (page : List α) :
+    rows.foldl (scanRow matchesRow offset limit) (rank, page) =
+      let matched := rows.filter matchesRow
+      (rank + matched.length, page ++ ((matched.drop (offset - rank)).take (limit - page.length))) := by
+  induction rows generalizing rank page with
+  | nil => simp
+  | cons row rest ih =>
+    cases h : matchesRow row with
+    | false => simpa [scanRow, h] using ih rank page
+    | true =>
+      simp only [List.foldl_cons, scanRow, h, ite_true, List.filter_cons, List.length_cons]
+      by_cases skips : rank < offset
+      · have step : offset - rank = (offset - (rank + 1)) + 1 := by omega
+        have noAppend : ¬ (offset ≤ rank ∧ page.length < limit) := by omega
+        rw [ite_eq_right noAppend, ih, step, List.drop_succ_cons]
+        simp [Nat.add_comm, Nat.add_left_comm]
+      · have start : offset - rank = 0 := by omega
+        have nextStart : offset - (rank + 1) = 0 := by omega
+        by_cases room : page.length < limit
+        · have step : limit - page.length = (limit - (page ++ [row]).length) + 1 := by
+            simp only [List.length_append, List.length_cons, List.length_nil]
+            omega
+          rw [ite_eq_left ⟨by omega, room⟩, ih, start, nextStart, step]
+          simp only [List.drop_zero, List.take_succ_cons, List.append_assoc, List.singleton_append]
+          congr 1
+          omega
+        · have full : limit - page.length = 0 := by omega
+          rw [ite_eq_right (fun h => room h.2), ih, full]
+          simp only [List.take_zero, List.append_nil]
+          congr 1
+          omega
+
+theorem ordered_scan {α : Type} (matchesRow : α → Bool) (offset limit : Nat) (rows : List α) :
+    rows.foldl (scanRow matchesRow offset limit) (0, []) =
+      ((rows.filter matchesRow).length, ((rows.filter matchesRow).drop offset).take limit) := by
+  simpa using scan_from matchesRow offset limit rows 0 []
+
 -- stream_request filters metadata. until_terminal drops the source on Done or Err.
 inductive StreamEvent where
   | delta | metadata | done | error

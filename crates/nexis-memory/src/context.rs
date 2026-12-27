@@ -72,3 +72,35 @@ impl<S: MemoryStore> ContextManager<S> {
         Ok(window)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryType;
+
+    #[test]
+    fn push_retains_the_suffix_of_each_input_prefix() {
+        for capacity in 0..=5 {
+            for ids in 0_u128..16 {
+                let mut window = ContextWindow::new(capacity);
+                let mut prefix = Vec::new();
+
+                for position in 0..4 {
+                    let content = position.to_string();
+                    let id = Uuid::from_u128((ids >> position) & 1);
+                    let mut entry = MemoryEntry::new(Uuid::nil(), MemoryType::Fact, content);
+                    entry.id = id;
+                    prefix.push((entry.id, entry.content.clone()));
+                    window.push(entry);
+
+                    let retained: Vec<_> = window
+                        .entries
+                        .iter()
+                        .map(|entry| (entry.id, entry.content.clone()))
+                        .collect();
+                    assert_eq!(retained, prefix[prefix.len().saturating_sub(capacity)..]);
+                }
+            }
+        }
+    }
+}

@@ -41,7 +41,7 @@ pub struct RequestLogEntry {
 }
 
 impl RequestLogEntry {
-    /// Build a log entry. Prompt snippet is truncated to 500 chars.
+    /// Keep the first 500 Unicode scalar values of the prompt.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         api_key_id: String,
@@ -55,8 +55,8 @@ impl RequestLogEntry {
         error_message: Option<String>,
     ) -> Self {
         let mut snippet = prompt_snippet;
-        if snippet.len() > 500 {
-            snippet.truncate(500);
+        if let Some((end, _)) = snippet.char_indices().nth(500) {
+            snippet.truncate(end);
         }
         Self {
             api_key_id,
@@ -357,19 +357,25 @@ mod tests {
     }
 
     #[test]
-    fn test_log_entry_snippet_truncation() {
-        let entry = RequestLogEntry::new(
-            "k".into(),
-            "m".into(),
-            "p".into(),
-            "x".repeat(600),
-            100,
-            50,
-            1.0,
-            RequestStatus::Success,
-            None,
-        );
-        assert_eq!(entry.prompt_snippet.len(), 500);
+    fn snippet_keeps_the_first_500_unicode_scalars() {
+        for prefix in [0, 1, 497, 498, 499, 500, 501] {
+            for tail in ["x", "é", "界", "🪐", "e\u{301}"] {
+                let prompt = "a".repeat(prefix) + &tail.repeat(300);
+                let expected: String = prompt.chars().take(500).collect();
+                let entry = RequestLogEntry::new(
+                    "k".into(),
+                    "m".into(),
+                    "p".into(),
+                    prompt,
+                    100,
+                    50,
+                    1.0,
+                    RequestStatus::Success,
+                    None,
+                );
+                assert_eq!(entry.prompt_snippet, expected);
+            }
+        }
     }
 
     async fn wait_for_request_log_count(db: &DbPool, expected: i64) -> i64 {

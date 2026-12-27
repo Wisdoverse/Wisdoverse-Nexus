@@ -367,18 +367,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_batch() {
-        let store = InMemoryVectorStore::new(3);
-        let doc1 = create_test_doc("doc1", vec![1.0, 0.0, 0.0]);
-        let doc2 = create_test_doc("doc2", vec![0.0, 1.0, 0.0]);
+    async fn delete_batch_matches_ordered_removal_from_a_set() {
+        let ids = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
+        for length in 0..=4 {
+            for mut sequence in 0..3_usize.pow(length) {
+                let store = InMemoryVectorStore::new(1);
+                for id in &ids[..2] {
+                    let mut doc = create_test_doc("stored", vec![1.0]);
+                    doc.id = *id;
+                    store.upsert(doc).await.unwrap();
+                }
 
-        let id1 = store.upsert(doc1).await.unwrap();
-        let id2 = store.upsert(doc2).await.unwrap();
+                let mut remaining = std::collections::BTreeSet::from([ids[0], ids[1]]);
+                let mut requested = Vec::new();
+                let mut succeeded = Vec::new();
+                let mut failed = Vec::new();
+                for _ in 0..length {
+                    let id = ids[sequence % ids.len()];
+                    sequence /= ids.len();
+                    requested.push(id);
+                    if remaining.remove(&id) {
+                        succeeded.push(id);
+                    } else {
+                        failed.push(id);
+                    }
+                }
 
-        let result = store.delete_batch(vec![id1, id2]).await.unwrap();
-        assert_eq!(result.succeeded.len(), 2);
-        assert!(store.get(id1).await.is_err());
-        assert!(store.get(id2).await.is_err());
+                let result = store.delete_batch(requested).await.unwrap();
+                assert_eq!(result.succeeded, succeeded);
+                let failed_ids: Vec<_> = result.failed.into_iter().map(|(id, _)| id).collect();
+                assert_eq!(failed_ids, failed);
+                assert_eq!(store.count().await.unwrap(), remaining.len());
+                for id in ids {
+                    assert_eq!(store.exists(id).await.unwrap(), remaining.contains(&id));
+                }
+            }
+        }
     }
 
     #[tokio::test]

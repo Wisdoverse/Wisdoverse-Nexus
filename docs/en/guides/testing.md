@@ -253,7 +253,7 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | `Rooms` | Atomic room changes, first-match indexing and expiry of a monotone prefix, including deletions at equal timestamps | `cancelled_deletion_preserves_the_complete_room`, `retries_and_room_history_match_scan_model` |
 | `Accounting` | Queue conservation, decreasing retry budget, connection permits and delayed gauge additions | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers` |
 | `Context` | Prefix eviction equals repeated removal. Saturated totals require a recount. A recent selection retains the requested suffix. | `truncation_matches_repeated_front_removal`, `summary_replaces_only_the_selected_prefix` |
-| `Providers` | Discovery ranks match a slice. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
+| `Providers` | Discovery returns the total and ordered page of matching rows, including duplicates. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
 | `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. | Shared Web and mobile history tests and the Web retry tests |
 | `Budgets` | An active run keeps a terminal cursor within 512 events. Retry counts and backoff obey their bounds. | `event_budget_reserves_the_final_cursor`, `http_provider_honors_retry_budget` |
 | `Cli` | A new destination requires a matching join response after any finite sequence of unrelated frames. | M1 room command and response order tests |
@@ -262,6 +262,8 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | `Calendar` | Two half-open ranges overlap exactly when they share a time. Empty and reversed ranges share no time. | `overlap_matches_half_open_membership_for_all_endpoint_orders` checks 256 combinations across a leap second. |
 | `Time` | Signed durations round-trip within the wire limits. Legal clock components round-trip through second 60. | `duration_wire_range_is_inclusive` and `clock_preserves_the_last_nanosecond_of_a_leap_second` |
 | `Workflow` | Completion from Created requires assignment and start. A sequential command trace returns at most one terminal notification. | `state_machine_matches_every_status_pair_and_notification` checks all 36 pairs. `blank_block_reason_leaves_task_unchanged` checks the rejected command. |
+| `Context` | A fixed-size memory window keeps the latest entries after any number of pushes. A byte boundary computed from scalar widths retains exactly the requested prefix. | `push_retains_the_suffix_of_each_input_prefix` and `snippet_keeps_the_first_500_unicode_scalars` |
+| `Registry` | The first insertion wins until removal. Only the first removal returns a value for teardown. A repeated vector ID can appear in both result lists. | `concurrent_registration_keeps_one_winner`, `removal_calls_teardown_once_per_registration`, `first_registration_wins_until_its_key_is_removed` and `delete_batch_matches_ordered_removal_from_a_set` |
 
 The runner uses `Clients.indexedMerge` to predict message positions for 961 pairs of histories.
 It compares the predictions with the TypeScript function that Web and mobile share.
@@ -272,6 +274,9 @@ Reviewers also compare the models with the source manually.
 Lean does not verify the Rust, TypeScript or Python binaries.
 The calendar uses timestamp order. The clock proof covers arithmetic on components.
 The workflow models blank input as a Boolean and counts returned effects. Delivery requires a separate check.
+The registry model assumes atomic map operations and stable keys. It shows why checking a name before initialization alone lets two registrations succeed.
+The plugin manager also checks the name when inserting. Initialization can run twice.
+The Rust tests check teardown calls. The proofs do not cover cancellation or external effects of plugin hooks.
 
 For example, the queue proof assumes that a worker completes only pending work.
 The gauge proof assumes exact additions and excludes absolute writes.
