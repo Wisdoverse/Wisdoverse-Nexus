@@ -215,33 +215,33 @@ async fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
 
+    // Axum can serve a request before it polls the shutdown future.
+    #[cfg(unix)]
+    let (mut terminate, mut interrupt) = {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        (
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::interrupt())?,
+        )
+    };
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("Listening on {}", listener.local_addr()?);
 
-    // Graceful shutdown setup
-    let shutdown = async {
-        use tokio::signal;
-
-        let ctrl_c = async {
-            signal::ctrl_c()
-                .await
-                .expect("failed to install Ctrl+C handler");
-        };
-
+    let shutdown = async move {
         #[cfg(unix)]
-        let terminate = async {
-            signal::unix::signal(signal::unix::SignalKind::terminate())
-                .expect("failed to install signal handler")
-                .recv()
-                .await;
-        };
+        tokio::select! {
+            _ = interrupt.recv() => tracing::info!("Received Ctrl+C"),
+            _ = terminate.recv() => tracing::info!("Received SIGTERM"),
+        }
 
         #[cfg(not(unix))]
-        let terminate = std::future::pending::<()>();
-
-        tokio::select! {
-            _ = ctrl_c => tracing::info!("Received Ctrl+C"),
-            _ = terminate => tracing::info!("Received SIGTERM"),
+        {
+            tokio::signal::ctrl_c()
+                .await
+                .expect("failed to install Ctrl+C handler");
+            tracing::info!("Received Ctrl+C");
         }
 
         tracing::info!("Shutdown signal received, stopping gracefully...");
