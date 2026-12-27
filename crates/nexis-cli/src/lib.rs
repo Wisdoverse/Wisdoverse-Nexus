@@ -3,6 +3,7 @@ use std::{env, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use futures::{SinkExt, StreamExt};
+use nexis_protocol::websocket::{ClientMessage, ServerMessage};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -465,167 +466,192 @@ pub async fn connect_websocket_once(
     }
 }
 
-/// Run interactive WebSocket client with JWT auth
-// `clippy::collapsible_match` fires on the `Ok(Message::Text(text))` arm
-// containing a single conditional break. The natural refactor is a `match`
-// guard, but `.await` is not permitted in match guards.
-#[allow(clippy::collapsible_match)]
+const WS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Run the interactive WebSocket client with JWT authentication.
 pub async fn run_ws_client(url: &str, token: &str, default_room: &str) -> Result<String, CliError> {
-    use futures::stream::{SplitSink, SplitStream};
-    use std::io::{self, BufRead, Write};
-    use std::sync::Arc;
-    use tokio::net::TcpStream;
-    use tokio::sync::Mutex;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+    use std::io::Write;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     println!("Connecting to {}...", url);
-    let (ws_stream, _) = connect_async(url)
+    let (mut ws, _) = timeout(WS_TIMEOUT, connect_async(url))
         .await
+        .map_err(|_| CliError::WebSocket("Connection timed out".to_string()))?
         .map_err(|err| CliError::WebSocket(err.to_string()))?;
     println!("Connected!");
 
-    #[allow(clippy::type_complexity)]
-    let (ws_sink, ws_recv): (
-        SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
-        SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>,
-    ) = ws_stream.split();
+    let mut current_room = None;
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut command = ClientMessage::Auth {
+        token: format!("Bearer {token}"),
+    };
+    loop {
+        match ws_request(&mut ws, command).await? {
+            ServerMessage::AuthSuccess { .. } => {
+                println!("Commands: /join <room>, /leave <room>, /quit");
+                command = ClientMessage::JoinRoom {
+                    room_id: default_room.to_owned(),
+                };
+                continue;
+            }
+            ServerMessage::RoomJoined { room_id } => {
+                println!("Joined room: {room_id}");
+                current_room = Some(room_id);
+            }
+            ServerMessage::RoomLeft { room_id } => {
+                println!("Left room: {room_id}");
+                if current_room.as_ref() == Some(&room_id) {
+                    current_room = None;
+                }
+            }
+            ServerMessage::Error { message, .. } => eprintln!("Server error: {message}"),
+            _ => {}
+        }
 
-    let ws_sink = Arc::new(Mutex::new(ws_sink));
-    let ws_sink_clone = ws_sink.clone();
-
-    // Send auth message
-    let auth_msg = serde_json::json!({
-        "type": "auth",
-        "token": format!("Bearer {}", token)
-    })
-    .to_string();
-    ws_sink
-        .lock()
-        .await
-        .send(Message::Text(auth_msg.into()))
-        .await
-        .map_err(|err| CliError::WebSocket(err.to_string()))?;
-    println!("Sent auth message");
-
-    let mut current_room = default_room.to_string();
-
-    // Spawn a task to receive messages
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(100);
-    let recv_handle = tokio::spawn(async move {
-        let mut ws_recv = ws_recv;
-        while let Some(msg) = ws_recv.next().await {
-            match msg {
-                Ok(Message::Text(text)) => {
-                    if tx.send(text.to_string()).await.is_err() {
-                        break;
+        command = loop {
+            print!("> ");
+            let _ = std::io::stdout().flush();
+            let line = tokio::select! {
+                frame = ws.next() => {
+                    if let Some(ServerMessage::Error { message, .. }) = ws_event(frame)? {
+                        eprintln!("Server error: {message}");
+                    }
+                    continue;
+                }
+                line = lines.next_line() => line,
+            };
+            let Some(line) =
+                line.map_err(|err| CliError::WebSocket(format!("Error reading stdin: {err}")))?
+            else {
+                return Ok("Session ended".to_string());
+            };
+            let text = line.trim();
+            let mut parts = text.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (None, _) => continue,
+                (Some("/quit"), _) => return Ok("Disconnected".to_string()),
+                (Some("/join"), id) => {
+                    // A rejected switch must not send subsequent input to the previous room.
+                    current_room = None;
+                    let Some(id) = id else {
+                        println!("Usage: /join <room>");
+                        continue;
+                    };
+                    break ClientMessage::JoinRoom {
+                        room_id: id.to_owned(),
+                    };
+                }
+                (Some("/leave"), Some(id)) => {
+                    break ClientMessage::LeaveRoom {
+                        room_id: id.to_owned(),
                     }
                 }
-                Ok(Message::Close(_)) => {
-                    eprintln!("Server closed connection");
-                    break;
-                }
-                Err(e) => {
-                    eprintln!("WebSocket error: {}", e);
-                    break;
-                }
-                _ => {}
-            }
-        }
-    });
-
-    println!("Ready. Commands: /join <room>, /leave <room>, /quit");
-    println!("Current room: {}", current_room);
-    print!("> ");
-    let _ = io::stdout().flush();
-
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("Error reading stdin: {}", e);
-                break;
+                (Some("/leave"), None) => println!("Usage: /leave <room>"),
+                (Some(cmd), _) if cmd.starts_with('/') => println!("Unknown command: {cmd}"),
+                _ => match &current_room {
+                    None => eprintln!("Join a room before sending messages."),
+                    Some(room_id) => {
+                        break ClientMessage::SendMessage {
+                            room_id: room_id.clone(),
+                            content: text.to_owned(),
+                            reply_to: None,
+                            client_message_id: None,
+                        }
+                    }
+                },
             }
         };
-
-        let trimmed = line.trim();
-
-        // Check for received messages (non-blocking)
-        while let Ok(msg) = rx.try_recv() {
-            println!("\r< {}", msg);
-            print!("> ");
-            let _ = io::stdout().flush();
-        }
-
-        if trimmed.is_empty() {
-            print!("> ");
-            let _ = io::stdout().flush();
-            continue;
-        }
-
-        // Handle commands
-        if trimmed.starts_with('/') {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            match parts.first().copied() {
-                Some("/quit") => {
-                    println!("Goodbye!");
-                    recv_handle.abort();
-                    return Ok("Disconnected".to_string());
-                }
-                Some("/join") => {
-                    if let Some(room) = parts.get(1) {
-                        current_room = room.to_string();
-                        println!("Joined room: {}", current_room);
-                    } else {
-                        println!("Usage: /join <room>");
-                    }
-                }
-                Some("/leave") => {
-                    if let Some(room) = parts.get(1) {
-                        let leave_msg = serde_json::json!({
-                            "type": "leave",
-                            "roomId": room
-                        })
-                        .to_string();
-                        ws_sink_clone
-                            .lock()
-                            .await
-                            .send(Message::Text(leave_msg.into()))
-                            .await
-                            .map_err(|err| CliError::WebSocket(err.to_string()))?;
-                        println!("Left room: {}", room);
-                    } else {
-                        println!("Usage: /leave <room>");
-                    }
-                }
-                Some(cmd) => {
-                    println!("Unknown command: {}", cmd);
-                    println!("Commands: /join <room>, /leave <room>, /quit");
-                }
-                None => {}
-            }
-        } else {
-            // Send message
-            let msg = serde_json::json!({
-                "type": "message",
-                "roomId": current_room,
-                "text": trimmed
-            })
-            .to_string();
-            ws_sink_clone
-                .lock()
-                .await
-                .send(Message::Text(msg.into()))
-                .await
-                .map_err(|err| CliError::WebSocket(err.to_string()))?;
-        }
-
-        print!("> ");
-        let _ = io::stdout().flush();
     }
+}
 
-    recv_handle.abort();
-    Ok("Session ended".to_string())
+async fn ws_request(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    request: ClientMessage,
+) -> Result<ServerMessage, CliError> {
+    timeout(WS_TIMEOUT, async {
+        let payload = serde_json::to_string(&request)
+            .map_err(|_| CliError::WebSocket("Could not encode WebSocket request".to_owned()))?;
+        ws.send(Message::Text(payload.into()))
+            .await
+            .map_err(|err| CliError::WebSocket(err.to_string()))?;
+
+        loop {
+            let Some(reply) = ws_event(ws.next().await)? else {
+                continue;
+            };
+            let matches_request = match (&request, &reply) {
+                (ClientMessage::Auth { .. }, ServerMessage::Error { message, .. }) => {
+                    return Err(CliError::WebSocket(message.clone()))
+                }
+                (_, ServerMessage::Error { .. })
+                | (ClientMessage::Auth { .. }, ServerMessage::AuthSuccess { .. }) => true,
+                (
+                    ClientMessage::JoinRoom { room_id: requested },
+                    ServerMessage::RoomJoined { room_id },
+                )
+                | (
+                    ClientMessage::LeaveRoom { room_id: requested },
+                    ServerMessage::RoomLeft { room_id },
+                )
+                | (
+                    ClientMessage::SendMessage {
+                        room_id: requested, ..
+                    },
+                    ServerMessage::MessageAccepted {
+                        room_id,
+                        client_message_id: None,
+                        ..
+                    },
+                ) => requested == room_id,
+                _ => false,
+            };
+            if matches_request {
+                return Ok(reply);
+            }
+        }
+    })
+    .await
+    .map_err(|_| CliError::WebSocketTimeout {
+        timeout_ms: WS_TIMEOUT.as_millis() as u64,
+    })?
+}
+
+fn ws_event(
+    frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+) -> Result<Option<ServerMessage>, CliError> {
+    let frame = frame
+        .ok_or(CliError::WebSocketClosed)?
+        .map_err(|err| CliError::WebSocket(err.to_string()))?;
+    match frame {
+        Message::Text(text) => match serde_json::from_str(&text) {
+            Ok(ServerMessage::NewMessage { .. }) => {
+                println!("\r< {text}");
+                Ok(None)
+            }
+            Ok(reply @ ServerMessage::MessageAccepted { .. }) => {
+                println!("\r< {text}");
+                Ok(Some(reply))
+            }
+            Ok(
+                ServerMessage::AuthError { message, .. } | ServerMessage::AuthRequired { message },
+            ) => Err(CliError::WebSocket(message)),
+            Ok(ServerMessage::Error {
+                message,
+                code: Some(code),
+            }) if matches!(code.as_str(), "SYNC_REQUIRED" | "RATE_LIMITED") => {
+                Err(CliError::WebSocket(message))
+            }
+            Ok(message) => Ok(Some(message)),
+            Err(_) => {
+                eprintln!("Invalid WebSocket response");
+                Ok(None)
+            }
+        },
+        Message::Close(_) => Err(CliError::WebSocketClosed),
+        _ => Ok(None),
+    }
 }
 
 pub async fn run(cli: Cli) -> Result<String, CliError> {

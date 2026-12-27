@@ -99,6 +99,19 @@ The shared tests in `packages/client-core/tests/history.ts` reorder success
 and failure across refresh, departure and return. The app tests also cover
 late acknowledgements, unread counts and queued sends.
 
+### CLI room recovery
+
+The gateway and the Rust CLI share the WebSocket frames in `nexis_protocol::websocket`.
+The gateway keeps its original public exports.
+The CLI can select a target only after a matching `room_joined` response.
+Changing the target first clears it. Leaving another room preserves the target.
+A failed switch therefore cannot direct the next message to the previous room.
+
+The M1 command now builds the CLI and checks a fifth client against the gateway.
+The test switches between two synthetic rooms and attempts a failed join.
+It compares the exact saved messages after rejection, departure and re-entry.
+The historical results below predate this additional scenario.
+
 ## Work-package traceability
 
 The IDs and responsibilities follow the [execution standard](roadmap-execution.md).

@@ -365,6 +365,7 @@ pub mod identity;
 pub mod message;
 pub mod permission;
 pub mod timestamp;
+pub mod websocket;
 pub use timestamp::UtcTimestamp;
 
 #[cfg(feature = "multi-tenant")]
