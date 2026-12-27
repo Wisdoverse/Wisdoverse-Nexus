@@ -416,12 +416,16 @@ impl RoomRepository for SqlxRoomRepository {
         .await
         .map_err(database_error)?;
         let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
-            "SELECT r.id, r.name, r.topic, COUNT(rm.member_id) \
-             FROM rooms r LEFT JOIN room_members rm ON rm.room_id = r.id \
-             WHERE $1::TEXT IS NULL OR r.creator_id = $1 OR EXISTS ( \
-                 SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.member_id = $1 \
-             ) \
-             GROUP BY r.id ORDER BY r.created_at, r.id LIMIT $2 OFFSET $3",
+            "SELECT page.id, page.name, page.topic, \
+                    (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = page.id) \
+             FROM ( \
+                 SELECT r.id, r.name, r.topic, r.created_at FROM rooms r \
+                 WHERE $1::TEXT IS NULL OR r.creator_id = $1 OR EXISTS ( \
+                     SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.member_id = $1 \
+                 ) \
+                 ORDER BY r.created_at, r.id LIMIT $2 OFFSET $3 \
+             ) AS page \
+             ORDER BY page.created_at, page.id",
         )
         .bind(member_id)
         .bind(limit)
