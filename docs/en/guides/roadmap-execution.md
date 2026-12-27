@@ -123,11 +123,11 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #55 | Gateway JWT and routing compatibility, Gemini HTTPS and parsed URLs, and CLI lint. | Gateway test suite, CodeQL workflow, and strict Clippy |
 | `d41773f`, #63, #108, #111, #119, #150 | Dependency, compiler, lockfile, Expo, and gateway image maintenance. | Locked builds, Expo compatibility checks, and dependency or image audits for affected artifacts |
 | #110, `105e294` | Concurrent callers share one credential read and validation per attempt. A later attempt restores the saved session after transient network failures. | The mobile session test checks 39 generated schedules with simulated authentication. |
-| #110, `105e294` | During graceful shutdown, each accepted HTTP request receives its complete response. | `shutdown_delivers_all_accepted_http_responses` releases one to four loopback requests individually and checks each response. |
+| #110, `105e294` | During graceful shutdown, each accepted HTTP request receives its complete response. | `shutdown_delivers_all_accepted_http_responses` checks every release order for one to four accepted loopback requests. It verifies the complete response for each request ID in all 33 orders. |
 | #150 | SDK observation preserves event order and cursors. It paces requests and honors `Retry-After` within the observation budget. | `scripts/m2_smoke.sh` runs Python generated traces and 40 TypeScript virtual-clock schedules. The TypeScript tests also keep the fixed timing and cancellation cases. |
 | #112, #150 | Gateway event and tool limits and the collaboration domain rate-limit policy. | `event_budget_reserves_the_final_cursor` checks the final cursor, byte limits, and terminal state. Generated agent runs check tool accounting with and without `room_history`. Collaboration domain tests check policy thresholds and key identity. The fixed HTTP test calls the policy directly. |
 | #150 | The provider smoke receipt retains terminal status, failure classification, usage, latency, and cleanup evidence. | `scripts/m2_smoke.sh` checks generated terminal receipts with synthetic HTTP responses. The opt-in live-provider smoke checks a configured model. |
-| #150 | PostgreSQL write locks and recovery SQL. The smoke receipt counts each room and member pair once across owners and invitations. | Fixed storage tests and M3 recovery drills. `scripts/m3_smoke.sh` compares generated counts in temporary PostgreSQL tables with a set model. |
+| #150 | PostgreSQL write locks and recovery SQL. The smoke receipt counts each room and member pair once across owners and invitations. | Fixed storage tests, the membership revocation property, and M3 recovery drills. `scripts/m3_smoke.sh` compares generated counts in temporary PostgreSQL tables with a set model. |
 | #150 | Qdrant replay preserves finite vector components from legacy and current records. | Vector property `legacy_and_current_dense_vectors_preserve_finite_components` |
 | #150 | Each committed request log contributes once to daily usage. A failed transaction changes neither table. | SQLite property `request_log_and_daily_usage_commit_together` |
 | #154, #156 | Expired retry keys form a prefix of acceptance order. Discovery counts all filtered matches before returning a page. | Rust scan-model properties and Z3 models for expiry and discovery |
@@ -151,6 +151,14 @@ The registry cases require no live npm service.
 
 Run the mobile session property with `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts`.
 Run the gateway shutdown property with `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses`.
+The shutdown property covers loopback HTTP release orders after admission and the shutdown signal. WebSocket draining and process signals require separate tests.
+
+The membership revocation property uses one isolated PostgreSQL schema and a fresh room and member for each of 20 histories.
+It tests every split of three writes before, concurrent with, and after deletion, both without keys and with distinct retry keys.
+It checks exact deletion counts and anonymized history IDs against successful writes. It also checks denied writes and empty exports after deletion.
+PostgreSQL determines the transaction order within each race.
+Set `NEXIS_TEST_DATABASE_URL` to a test database.
+Run `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib membership_revocation_and_network_writes_have_a_serial_outcome -- --ignored`.
 
 The Python traces use a controlled clock and an independent source event log.
 The method from the parent of `152ee38` fails on early polling and unhandled 429 responses.

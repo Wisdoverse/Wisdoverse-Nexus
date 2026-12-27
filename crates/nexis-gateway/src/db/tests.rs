@@ -358,51 +358,93 @@ async fn membership_revocation_and_network_writes_have_a_serial_outcome() {
         .unwrap();
     let rooms = fixture.rooms();
     let concurrent = fixture.rooms();
-    let room = owned_room(&rooms).await;
-    rooms
-        .invite_member(InviteMemberCommand {
-            room_id: room.id.clone(),
-            member_id: "member".to_string(),
-        })
-        .await
-        .unwrap();
-    let command = SendMessageCommand {
-        room_id: room.id.clone(),
-        sender: "member".to_string(),
-        text: "Synthetic unkeyed content".to_string(),
-        reply_to: None,
-    };
+    for keyed in [false, true] {
+        for before in 0..=3 {
+            for race_end in before..=3 {
+                let member = format!("member-{keyed}-{before}-{race_end}");
+                let room = owned_room(&rooms).await;
+                rooms
+                    .invite_member(InviteMemberCommand {
+                        room_id: room.id.clone(),
+                        member_id: member.clone(),
+                    })
+                    .await
+                    .unwrap();
+                rooms.authorize(&room.id, &member, false).await.unwrap();
 
-    rooms.authorize(&room.id, "member", false).await.unwrap();
-    let (send, deletion) = tokio::join!(
-        concurrent.send_authorized_message(command.clone(), None),
-        rooms.delete_member_data("member"),
-    );
-    let deletion = deletion.unwrap();
-    match send {
-        Ok(message) => {
-            assert_eq!(deletion.messages, 1);
-            let history = rooms.get_room(&room.id).await.unwrap();
-            assert_eq!(history.messages[0].id, message.id);
-            assert_eq!(history.messages[0].sender, "[deleted]");
-        }
-        Err(error) => {
-            assert_eq!(error, RoomCommandError::Forbidden);
-            assert_eq!(deletion.messages, 0);
+                let command = |index| SendMessageCommand {
+                    room_id: room.id.clone(),
+                    sender: member.clone(),
+                    text: format!("Synthetic content {index}"),
+                    reply_to: None,
+                };
+                let send = |index| {
+                    concurrent.send_authorized_message(
+                        command(index),
+                        keyed.then(|| format!("retry-{index}")),
+                    )
+                };
+
+                let mut successful_ids = std::collections::BTreeSet::new();
+                for index in 0..before {
+                    let message = send(index).await.unwrap();
+                    assert!(successful_ids.insert(message.id), "{member}, send {index}");
+                }
+                let (racing, deletion) = tokio::join!(
+                    futures::future::join_all((before..race_end).map(send)),
+                    rooms.delete_member_data(&member),
+                );
+                for (index, result) in (before..race_end).zip(racing) {
+                    match result {
+                        Ok(message) => {
+                            assert!(successful_ids.insert(message.id), "{member}, send {index}");
+                        }
+                        Err(error) => {
+                            assert_eq!(
+                                error,
+                                RoomCommandError::Forbidden,
+                                "{member}, send {index}"
+                            );
+                        }
+                    }
+                }
+                let deletion = deletion.unwrap();
+                assert_eq!(
+                    deletion.messages,
+                    i64::try_from(successful_ids.len()).unwrap(),
+                    "{member}"
+                );
+                for index in race_end..3 {
+                    assert_eq!(
+                        send(index).await,
+                        Err(RoomCommandError::Forbidden),
+                        "{member}, send {index}"
+                    );
+                }
+                let export = rooms.export_member_data(&member).await.unwrap();
+                assert!(export.messages.is_empty(), "{member}");
+                assert!(export.rooms.is_empty(), "{member}");
+                assert_eq!(
+                    concurrent
+                        .send_authorized_message(command(3), Some("after-deletion".to_string()))
+                        .await,
+                    Err(RoomCommandError::Forbidden),
+                    "{member}"
+                );
+
+                let history = rooms.get_room(&room.id).await.unwrap();
+                for message in history.messages {
+                    assert_eq!(message.sender, "[deleted]", "{member}");
+                    assert!(
+                        successful_ids.remove(&message.id),
+                        "{member}: {}",
+                        message.id
+                    );
+                }
+                assert!(successful_ids.is_empty(), "{member}: {successful_ids:?}");
+            }
         }
     }
-    assert!(rooms
-        .export_member_data("member")
-        .await
-        .unwrap()
-        .messages
-        .is_empty());
-    assert_eq!(
-        concurrent
-            .send_authorized_message(command, Some("after-deletion".to_string()))
-            .await,
-        Err(RoomCommandError::Forbidden),
-    );
     fixture.clean().await;
 }
 

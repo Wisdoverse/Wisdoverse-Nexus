@@ -104,11 +104,11 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | #55 | 网关 JWT 与路由兼容性、Gemini HTTPS 与解析后的 URL、CLI lint。 | 网关测试套件、CodeQL 工作流、严格 Clippy |
 | `d41773f`、#63、#108、#111、#119、#150 | 依赖、编译器、锁文件、Expo 与网关镜像维护。 | 锁定构建、Expo 兼容性检查、受影响依赖或镜像的审计 |
 | #110、`105e294` | 每轮恢复只读取和验证一次已保存的凭据。暂时离线后，重试成功即可恢复原会话。 | 移动端会话测试用模拟认证检查 39 个生成的调用序列。 |
-| #110、`105e294` | 网关正常关停时，每个已接纳的 HTTP 请求都能收到完整响应。 | `shutdown_delivers_all_accepted_http_responses` 逐个放行并核对 1 至 4 个本机请求。 |
+| #110、`105e294` | 网关正常关停时，每个已接纳的 HTTP 请求都能收到完整响应。 | `shutdown_delivers_all_accepted_http_responses` 覆盖 1 至 4 个已接纳的本机请求的全部 33 种放行顺序。每种顺序都按请求 ID 核对完整响应。 |
 | #150 | SDK 观察保留事件顺序和游标，控制轮询节拍，并在观察时限内遵守 `Retry-After`。 | `scripts/m2_smoke.sh` 运行 Python 生成场景和 40 个 TypeScript 模拟时钟场景。TypeScript 测试也保留固定时序及取消用例。 |
 | #112、#150 | 网关事件和工具限额，以及协作领域的限流策略。 | `event_budget_reserves_the_final_cursor` 检查终止游标、字节限额和终止状态。生成的助手运行分别检查启用和省略 `room_history` 时的工具调用计数。协作领域测试检查限流阈值和键标识。固定 HTTP 测试直接调用该策略。 |
 | #150 | 提供商冒烟回执保留终止状态、失败分类、用量、延迟和清理结果。 | `scripts/m2_smoke.sh` 用合成 HTTP 响应检查生成场景的回执。真实提供商冒烟需显式启用，用于检查已配置的模型。 |
-| #150 | PostgreSQL 写锁和恢复 SQL。冒烟回执合并所有者与受邀者，每个房间和成员的组合只计一次。 | 固定存储测试和 M3 恢复演练。`scripts/m3_smoke.sh` 在 PostgreSQL 临时表中生成数据，并与集合模型对比计数。 |
+| #150 | PostgreSQL 写锁和恢复 SQL。冒烟回执合并所有者与受邀者，每个房间和成员的组合只计一次。 | 固定存储测试、成员资格撤销性质测试和 M3 恢复演练。`scripts/m3_smoke.sh` 在 PostgreSQL 临时表中生成数据，并与集合模型对比计数。 |
 | #150 | 重放新旧 Qdrant 记录时保留向量的有限分量。 | 向量性质测试 `legacy_and_current_dense_vectors_preserve_finite_components` |
 | #150 | 每条已提交请求日志只计入日用量一次。事务失败时，两张表均保持原状。 | SQLite 性质测试 `request_log_and_daily_usage_commit_together` |
 | #154、#156 | 已到期的重试键构成接收顺序的前缀。发现服务先统计全部匹配项，再返回分页结果。 | Rust 扫描参考模型性质测试、重试过期和分页的 Z3 模型 |
@@ -132,6 +132,14 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 
 运行 `pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/entities/session/__tests__/sessionStore.test.ts` 可检查移动端会话恢复。
 运行 `cargo test --locked -p nexis-gateway --bin nexis-gateway shutdown_delivers_all_accepted_http_responses` 可检查网关关停。
+关停性质测试覆盖本机 HTTP 请求接纳并发出关停信号后的放行顺序。WebSocket 排空和进程信号需要单独验证。
+
+成员资格撤销性质测试在一个隔离的 PostgreSQL 模式中运行 20 个场景。每个场景使用独立的房间和成员。
+测试穷举三次写入在删除前、与删除并发及删除后的分组。每种分组分别覆盖无重试键和各次写入使用不同重试键的情况。
+测试按成功写入核对删除计数和匿名化后的历史消息 ID。测试也检查拒绝写入及删除后导出为空。
+各并发场景中的事务顺序由 PostgreSQL 决定。
+将 `NEXIS_TEST_DATABASE_URL` 设为测试数据库的连接地址。
+运行 `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib membership_revocation_and_network_writes_have_a_serial_outcome -- --ignored`。
 
 Python 生成场景使用受控时钟和独立的源事件日志。
 回退到 `152ee38` 的父提交中的观察方法时，过早轮询和未处理的 429 响应均导致失败。
