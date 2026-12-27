@@ -225,6 +225,42 @@ mod tests {
         assert!(serde_json::from_value::<Schedule>(invalid).is_err());
     }
 
+    #[test]
+    fn duration_wire_range_is_inclusive() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct WireDuration(#[serde(with = "duration")] Duration);
+
+        for (limit, wire, outside) in [
+            (
+                i64::MAX,
+                json!([9_223_372_036_854_775i64, 807_000_000]),
+                json!([9_223_372_036_854_775i64, 807_000_001]),
+            ),
+            (
+                -i64::MAX,
+                json!([-9_223_372_036_854_776i64, 193_000_000]),
+                json!([-9_223_372_036_854_776i64, 192_999_999]),
+            ),
+        ] {
+            let duration = Duration::milliseconds(limit);
+            let decoded: WireDuration = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(decoded.0, duration);
+            assert_eq!(serde_json::to_value(WireDuration(duration)).unwrap(), wire);
+            assert!(serde_json::from_value::<WireDuration>(outside).is_err());
+            let outside = duration + Duration::nanoseconds(limit.signum());
+            assert!(serde_json::to_value(WireDuration(outside)).is_err());
+        }
+    }
+
+    #[test]
+    fn clock_preserves_the_last_nanosecond_of_a_leap_second() {
+        let wire = json!("23:59:60.999999999");
+        let clock: ClockTime = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(clock.as_hms_nano(), (23, 59, 60, 999_999_999));
+        assert_eq!(serde_json::to_value(clock).unwrap(), wire);
+        assert!(serde_json::from_value::<ClockTime>(json!("23:59:61")).is_err());
+    }
+
     proptest! {
         #[test]
         fn utc_json_and_explicit_offset_storage_round_trip(

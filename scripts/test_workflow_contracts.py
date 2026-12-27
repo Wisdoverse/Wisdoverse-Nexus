@@ -1,0 +1,81 @@
+"""Check the database test and release contracts in GitHub Actions."""
+
+import shlex
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+def jobs(filename):
+    path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / filename
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+
+
+def commands(step):
+    # Check direct commands in the parsed YAML without running shell scripts.
+    script = step.get("run", "").replace("\\\n", "")
+    return [shlex.split(line, comments=True) for line in script.splitlines()]
+
+
+class WorkflowContracts(unittest.TestCase):
+    def test_database_steps_run_ignored_tests_serially(self):
+        steps = [
+            step for job in jobs("ci.yml").values() for step in job.get("steps", [])
+            if "NEXIS_TEST_DATABASE_URL" in step.get("env", {})
+        ]
+        self.assertTrue(steps, "CI must run the PostgreSQL tests")
+        for step in steps:
+            with self.subTest(step=step.get("name")):
+                tests = [args for args in commands(step) if args[:2] == ["cargo", "test"]]
+                self.assertTrue(tests, "Expected a cargo test invocation")
+                for args in tests:
+                    self.assertIn("--", args)
+                    separator = args.index("--")
+                    self.assertIn("db::tests::", args[2:separator])
+                    flags = args[separator + 1 :]
+                    self.assertIn("--ignored", flags)
+                    self.assertEqual([x for x in flags if x.startswith("--test-threads")], ["--test-threads=1"])
+
+    def test_release_checks_readiness_of_the_built_image(self):
+        release = jobs("release.yml")["create-release"]
+        self.assertIn("build-and-push", release["needs"])
+        checks = [
+            (step, index, args) for step in release["steps"]
+            for index, args in enumerate(commands(step))
+            if args[:2] == ["bash", "scripts/check_gateway_image.sh"]
+        ]
+        self.assertEqual(len(checks), 1, "Check readiness of the built image")
+        step, index, args = checks[0]
+        self.assertEqual(step["env"]["IMAGE"], "${{ needs.build-and-push.outputs.image }}")
+        self.assertEqual(step["env"]["DIGEST"], "${{ needs.build-and-push.outputs.digest }}")
+        self.assertEqual(len(args), 3)
+        if args[2] != "$IMAGE@$DIGEST":
+            self.assertTrue(args[2].startswith("$"))
+            prefix = args[2][1:] + "="
+            bindings = [cmd for cmd in commands(step)[:index] if cmd and cmd[0].startswith(prefix)]
+            self.assertEqual(bindings, [[prefix + "$IMAGE@$DIGEST"]])
+
+    def test_release_notes_use_the_publish_job_receipt_once(self):
+        workflow = jobs("release.yml")
+        release = workflow["create-release"]
+        self.assertIn("publish-npm", release["needs"])
+        self.assertIn("receipt", workflow["publish-npm"]["outputs"])
+        receipt = "${{ needs.publish-npm.outputs.receipt }}"
+        bindings = [
+            (step, key) for step in release["steps"]
+            for key, value in step.get("env", {}).items() if value == receipt
+        ]
+        self.assertEqual(len(bindings), 1)
+        notes, variable = bindings[0]
+        receipt_reads = [
+            args for args in commands(notes)
+            if args[:1] == ["jq"] and args[-2:] == ["<<<", f"${variable}"]
+        ]
+        self.assertEqual(len(receipt_reads), 1, "Notes must render the publish job receipt once")
+        calls = [args[:3] for step in release["steps"] for args in commands(step)]
+        self.assertNotIn(["node", "scripts/sdk-release.mjs", "verify"], calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

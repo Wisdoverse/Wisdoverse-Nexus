@@ -31,3 +31,4 @@ run_meta do
     logInfo m!"{dep.module} checked {count} theorem declarations"
 LEAN
 } | lean -j 1 -DwarningAsError=true --stdin
+lean -j 1 -DwarningAsError=true --run run/History.lean | node run/history.mjs

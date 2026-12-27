@@ -181,10 +181,12 @@ mod tests {
     }
 
     #[test]
-    fn block_requires_reason() {
+    fn blank_block_reason_leaves_task_unchanged() {
         let mut task = make_task(TaskStatus::InProgress);
-        let err = task.block("   ").expect_err("blank reason should fail");
+        let before = task.clone();
+        let err = task.block(" \t\n").expect_err("blank reason should fail");
         assert_eq!(err, TransitionError::InvalidBlockReason);
+        assert_eq!(task, before);
     }
 
     #[test]

@@ -221,12 +221,62 @@ mod tests {
 
         let expected = reference_text(&[&x, &y, &word, &next]);
         assert_eq!(expected, "word next yx");
-        let reordered = CRDTDocument::new();
-        for update in [&next, &word, &x, &y] {
-            reordered.apply_update(update).unwrap();
+        let updates = [&x, &y, &word, &next];
+        let mut orders = 0;
+        let mut snapshots = 0;
+        // Each swap chooses a distinct next index from the remaining positions.
+        for first in 0..updates.len() {
+            for second in 1..updates.len() {
+                for third in 2..updates.len() {
+                    let mut order = [0, 1, 2, 3];
+                    order.swap(0, first);
+                    order.swap(1, second);
+                    order.swap(2, third);
+
+                    let reordered = CRDTDocument::new();
+                    for cut in 0..=order.len() {
+                        let suffix = &order[cut..];
+                        let restored = CRDTDocument::new();
+                        restored
+                            .apply_update(&reordered.encode_update())
+                            .unwrap_or_else(|error| {
+                                panic!("restore failed for order {order:?}, cut {cut}: {error}")
+                            });
+                        for &index in suffix {
+                            restored.apply_update(updates[index]).unwrap_or_else(|error| {
+                                panic!("update {index} failed for order {order:?}, cut {cut}: {error}")
+                            });
+                        }
+                        assert_eq!(
+                            restored.get_content(),
+                            expected,
+                            "order {order:?}, cut {cut}"
+                        );
+                        assert!(
+                            !restored.doc.transact().has_missing_updates(),
+                            "missing updates for order {order:?}, cut {cut}"
+                        );
+                        snapshots += 1;
+
+                        if let Some(&index) = suffix.first() {
+                            reordered
+                                .apply_update(updates[index])
+                                .unwrap_or_else(|error| {
+                                    panic!("direct order {order:?}, cut {cut}: {error}")
+                                });
+                        }
+                    }
+                    assert_eq!(reordered.get_content(), expected, "direct order {order:?}");
+                    assert!(
+                        !reordered.doc.transact().has_missing_updates(),
+                        "missing updates for direct order {order:?}"
+                    );
+                    orders += 1;
+                }
+            }
         }
-        assert_eq!(reordered.get_content(), expected);
-        assert!(!reordered.doc.transact().has_missing_updates());
+        assert_eq!(orders, 24);
+        assert_eq!(snapshots, 120);
     }
 
     #[test]

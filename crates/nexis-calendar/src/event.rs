@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 use uuid::Uuid;
 
+use crate::conflict::{detect_overlap, TimeRange};
+
 /// Attendee response status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,9 +54,13 @@ pub struct CalendarEvent {
 }
 
 impl CalendarEvent {
-    /// Whether two events overlap.
+    /// Whether the half-open time ranges of two events overlap.
     pub fn overlaps_with(&self, other: &CalendarEvent) -> bool {
-        self.start_at < other.end_at && other.start_at < self.end_at
+        detect_overlap(
+            TimeRange::new(self.start_at, self.end_at),
+            TimeRange::new(other.start_at, other.end_at),
+        )
+        .is_some()
     }
 
     /// Event duration.
@@ -75,7 +81,6 @@ impl CalendarEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{detect_overlap, TimeRange};
     use nexis_protocol::timestamp::parse_rfc3339;
 
     fn event(start_at: UtcTimestamp, duration: Duration) -> CalendarEvent {
@@ -105,6 +110,55 @@ mod tests {
         event.start_at = parse_rfc3339("2016-12-31T23:59:60Z").unwrap();
         event.end_at = parse_rfc3339("2017-01-02T00:00:00Z").unwrap();
         assert!(!event.is_all_day());
+    }
+
+    #[test]
+    fn overlap_matches_half_open_membership_for_all_endpoint_orders() {
+        let ticks = [
+            "2016-12-31T23:59:59Z",
+            "2016-12-31T23:59:60Z",
+            "2017-01-01T00:00:00Z",
+            "2017-01-01T00:00:01Z",
+        ]
+        .map(|tick| parse_rfc3339(tick).unwrap());
+
+        let events: Vec<_> = ticks
+            .iter()
+            .flat_map(|&start| {
+                ticks.map(|end| CalendarEvent {
+                    end_at: end,
+                    ..event(start, Duration::ZERO)
+                })
+            })
+            .collect();
+
+        for a in &events {
+            for b in &events {
+                let a_ticks = a.start_at..a.end_at;
+                let b_ticks = b.start_at..b.end_at;
+                let mut common = ticks
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, tick)| a_ticks.contains(tick) && b_ticks.contains(tick));
+                let expected = common.next().map(|(first, start)| {
+                    let last = common.next_back().map_or(first, |(index, _)| index);
+                    TimeRange::new(start, ticks[last + 1])
+                });
+
+                assert_eq!(
+                    a.overlaps_with(b),
+                    expected.is_some(),
+                    "event ranges: {a_ticks:?} and {b_ticks:?}"
+                );
+                assert_eq!(
+                    detect_overlap(
+                        TimeRange::new(a.start_at, a.end_at),
+                        TimeRange::new(b.start_at, b.end_at),
+                    ),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{hash_map::Entry, HashMap};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -8,7 +7,7 @@ use crate::plugin::{Command, Member, Plugin, Response};
 
 /// Manages plugin lifecycle, registration, and dispatch
 pub struct PluginManager {
-    plugins: RwLock<HashMap<String, Arc<dyn Plugin>>>,
+    plugins: RwLock<HashMap<String, Box<dyn Plugin>>>,
 }
 
 impl PluginManager {
@@ -18,36 +17,43 @@ impl PluginManager {
         }
     }
 
-    /// Register a new plugin. Calls on_init; rolls back on failure.
+    /// Initialize outside the lock. The first insertion wins a registration race.
     pub async fn register<P: Plugin + 'static>(&self, mut plugin: P) -> Result<(), PluginError> {
         let name = plugin.name().to_string();
 
+        let duplicate = || PluginError::InitFailed(format!("Plugin '{name}' already registered"));
         if self.plugins.read().await.contains_key(&name) {
-            return Err(PluginError::InitFailed(format!(
-                "Plugin '{}' already registered",
-                name
-            )));
+            return Err(duplicate());
         }
 
         plugin.on_init().await.map_err(|e| {
             PluginError::InitFailed(format!("Plugin '{}' init failed: {}", name, e))
         })?;
 
-        info!(plugin = %name, version = plugin.version(), "Plugin registered");
-        self.plugins.write().await.insert(name, Arc::new(plugin));
+        let version = plugin.version().to_owned();
+        let mut plugins = self.plugins.write().await;
+        let Entry::Vacant(slot) = plugins.entry(name.clone()) else {
+            drop(plugins);
+            plugin.on_teardown().await?;
+            return Err(duplicate());
+        };
+        slot.insert(Box::new(plugin));
+        drop(plugins);
+        info!(plugin = %name, version, "Plugin registered");
         Ok(())
     }
 
-    /// Unregister a plugin by name
+    /// Remove the plugin before teardown. A hook error leaves it unregistered.
     pub async fn unregister(&self, name: &str) -> Result<(), PluginError> {
-        let mut plugins = self.plugins.write().await;
-        if let Some(_plugin) = plugins.remove(name) {
-            // Note: on_teardown would need mut access; skip for Arc safety
-            info!(plugin = %name, "Plugin unregistered");
-            Ok(())
-        } else {
-            Err(PluginError::NotFound(name.to_string()))
-        }
+        let mut plugin = self
+            .plugins
+            .write()
+            .await
+            .remove(name)
+            .ok_or_else(|| PluginError::NotFound(name.to_string()))?;
+        plugin.on_teardown().await?;
+        info!(plugin = %name, "Plugin unregistered");
+        Ok(())
     }
 
     /// List registered plugin names
@@ -107,5 +113,60 @@ impl PluginManager {
 impl Default for PluginManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Probe(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Plugin for Probe {
+        fn name(&self) -> &str {
+            "probe"
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        async fn on_init(&mut self) -> Result<(), PluginError> {
+            tokio::task::yield_now().await;
+            Ok(())
+        }
+        async fn on_teardown(&mut self) -> Result<(), PluginError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_registration_keeps_one_winner() {
+        let manager = PluginManager::new();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let register = || manager.register(Probe(stops.clone()));
+        let (a, b) = tokio::join!(register(), register());
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(manager.list_plugins().await, ["probe"]);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        manager.unregister("probe").await.unwrap();
+        assert_eq!(stops.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn removal_calls_teardown_once_per_registration() {
+        let manager = PluginManager::new();
+        let stops = Arc::new(AtomicUsize::new(0));
+        for n in 1..=3 {
+            manager.register(Probe(stops.clone())).await.unwrap();
+            manager.unregister("probe").await.unwrap();
+            assert!(matches!(
+                manager.unregister("probe").await,
+                Err(PluginError::NotFound(_))
+            ));
+            assert_eq!(stops.load(Ordering::SeqCst), n);
+        }
     }
 }
