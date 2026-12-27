@@ -125,7 +125,7 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | #167 | 四次有依赖的编辑在不同交付顺序下都能恢复。 | `cross_client_dependencies_integrate_after_reordering` 检查 24 种顺序和 120 次恢复。 |
 | #170、#186 | 提及匹配保留提示词，重复任务 ID 分别计数。 | `matches_mention_case_and_order_without_matching_prefixes`、`repeated_task_ids_count_each_accepted_task` 和 `dropping_queue_drains_accepted_work_and_releases_service` |
 | #171、#189 | 就绪检查使用构建摘要，发布说明复用发布回执，共用数据库的测试串行运行。 | `scripts/test_workflow_contracts.py` 检查工作流的直接命令。旧工作流上的三项检查均失败。 |
-| #197、#200 | 测试数据兼容自定义 JWT 声明。未支持的租户模式拒绝房间操作。 | CI 用自定义声明重跑三组网关测试。`multi_tenant_core_rest_rejects_room_operations` 和 `multi_tenant_core_websocket_rejects_upgrade` 检查拒绝行为。 |
+| #197、#200 | 测试数据兼容自定义 JWT 声明。未支持的租户模式拒绝房间操作。 | CI 用自定义声明重跑四组网关测试。[网关基准](../performance/benchmark-report.md#网关负载测试)也检查这些声明。`multi_tenant_core_rest_rejects_room_operations` 和 `multi_tenant_core_websocket_rejects_upgrade` 检查拒绝行为。 |
 | #203、#205 | 旧房间访问的结果不能覆盖当前消息。重试快照会跳过已确认的消息。 | `testMessageHistory`、Web 队列调度用例和 `Clients.lean` |
 | #208、#210 | 取消等待锁的操作后，房间和连接容量保持不变。 | `cancelled_deletion_preserves_the_complete_room` 和 `canceling_lock_wait_preserves_membership_and_slots` |
 | #211、#212、#213 | 提供方重试有上限，Unicode 补全保留前缀，切换房间需要匹配的响应。 | `http_provider_honors_retry_budget`、`completion_replaces_only_the_prefix_after_unicode_whitespace` 和 `cli_join_order_checks` |

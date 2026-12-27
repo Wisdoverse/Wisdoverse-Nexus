@@ -115,7 +115,8 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_int
 | M1 with `multi-tenant` enabled | Room HTTP operations return 503 with JSON code `UNSUPPORTED_MODE`. A WebSocket upgrade returns 503 with a plain text response. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
 
-CI reruns the gateway API, boundary, and WebSocket tests with a custom JWT issuer and audience to check the token fixtures.
+CI reruns the gateway API, boundary, WebSocket and small stress tests with a custom JWT issuer and audience.
+The [gateway benchmarks](../performance/benchmark-report.md#gateway-load-tests) use the same claims.
 
 Keep `api_integration` in its own test process. It checks seven room
 operation counters before and after the first successful requests.
@@ -404,10 +405,10 @@ Benchmarks are for investigation and capacity planning. Include hardware,
 commit SHA, and exact commands when sharing results.
 
 ```bash
-cargo bench --workspace
-cargo bench -p nexis-gateway --bench websocket_connections
-cargo bench -p nexis-gateway --bench message_throughput
-cargo bench -p nexis-gateway --bench routing
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked --workspace
+cargo bench --locked -p nexis-gateway --bench websocket_connections
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked -p nexis-gateway --bench message_throughput
+cargo bench --locked -p nexis-gateway --bench routing
 ```
 
 ## Pull Request Evidence
