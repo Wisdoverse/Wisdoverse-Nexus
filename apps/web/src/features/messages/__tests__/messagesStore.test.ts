@@ -219,23 +219,24 @@ describe('messagesStore', () => {
     expect(useMessagesStore.getState().offlineQueue).toHaveLength(0)
   })
 
-  it('tracks unread count and marks messages as read', () => {
-    useMessagesStore.getState().handleRealtimeEvent({
-      type: 'message',
-      payload: {
-        id: 'msg-1',
-        roomId: 'room-1',
-        sender: 'nexis:human:peer',
-        text: 'ping',
-        timestamp: new Date().toISOString(),
-      },
-    })
+  it('marks unread peer messages as read and keeps unchanged messages', () => {
+    const store = useMessagesStore.getState()
+    const peer = { id: 'msg-1', roomId: 'room-1', sender: 'nexis:human:peer', text: 'ping' }
+    store.setMessages([{ ...peer, id: 'history' }])
+    store.addMessage({ ...peer, id: 'mine', sender: 'nexis:human:tester', text: 'hello' })
+    store.handleRealtimeEvent({ type: 'message', payload: peer })
 
+    const [history, mine, incoming] = useMessagesStore.getState().messages
     expect(useMessagesStore.getState().unreadCount).toBe(1)
 
-    useMessagesStore.getState().markAllRead()
-    expect(useMessagesStore.getState().unreadCount).toBe(0)
-    expect(useMessagesStore.getState().messages[0].deliveryStatus).toBe('read')
+    store.markAllRead()
+
+    const { messages, unreadCount } = useMessagesStore.getState()
+    expect(unreadCount).toBe(0)
+    expect(messages[0]).toBe(history)
+    expect(messages[1]).toBe(mine)
+    expect(messages[2]).toEqual({ ...incoming, deliveryStatus: 'read' })
+    expect(incoming.deliveryStatus).toBe('delivered')
   })
 
   it('ignores a failed send after returning to the same room', async () => {

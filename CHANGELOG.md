@@ -44,6 +44,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- The Web room view reuses unchanged message rows when a new message arrives.
+  See the [browser measurements](docs/en/performance/benchmark-report.md#receiving-messages-in-a-web-room).
+
 - Leaving a meeting now removes all media for that participant in one lookup.
   Other participants keep their tracks and subscriptions.
   See the [meeting measurements](docs/en/performance/benchmark-report.md#meeting-departures).

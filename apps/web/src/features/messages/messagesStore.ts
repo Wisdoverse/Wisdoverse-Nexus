@@ -236,7 +236,9 @@ export const useMessagesStore = create<MessagesState>((set, get) => ({
     const currentMemberId = useAuthStore.getState().memberId
     set((state) => ({
       messages: state.messages.map((message) =>
-        message.sender === currentMemberId ? message : { ...message, deliveryStatus: 'read' }
+        message.sender === currentMemberId || message.deliveryStatus === 'read'
+          ? message
+          : { ...message, deliveryStatus: 'read' }
       ),
       unreadCount: 0,
     }))
