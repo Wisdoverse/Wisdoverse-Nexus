@@ -208,8 +208,10 @@ pub fn build_routes_with_search(search_service: Arc<dyn SearchService>) -> Route
 }
 
 fn routes_with_state(state: AppState) -> Router {
-    let rate_limiter = Arc::new(crate::rate_limit::RateLimiter::from_env());
+    routes_with_limiter(state, crate::rate_limit::RateLimiter::from_env())
+}
 
+fn routes_with_limiter(state: AppState, limiter: crate::rate_limit::RateLimiter) -> Router {
     Router::new()
         .route("/health", get(health_check))
         .route("/ready", get(readiness_check))
@@ -218,7 +220,7 @@ fn routes_with_state(state: AppState) -> Router {
         .route("/docs", get(swagger_ui))
         .route("/ws", get(websocket_handler))
         .merge(v1_routes().layer(middleware::from_fn_with_state(
-            rate_limiter,
+            Arc::new(limiter),
             crate::rate_limit::rate_limit_middleware,
         )))
         .layer(middleware::from_fn(correlation_id_middleware))
@@ -590,6 +592,32 @@ mod tests {
             .unwrap();
         let payload = String::from_utf8(body.to_vec()).unwrap();
         assert!(payload.contains("nexis_rooms_created_total"));
+    }
+
+    #[tokio::test]
+    async fn http_rate_limit_rejects_exhausted_session_requests_and_allows_health() {
+        use crate::rate_limit::{RateLimitConfig, RateLimiter};
+
+        let limiter = RateLimiter::new(RateLimitConfig {
+            max_requests: 0,
+            burst_size: 1,
+            window_secs: 1,
+        });
+        let app = routes_with_limiter(AppState::default(), limiter);
+        let token = JwtConfig::test_token("rate-limit-member");
+        let session_request = || json_request("GET", "/v1/auth/session", &token, Body::empty());
+
+        let response = app.clone().oneshot(session_request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app.clone().oneshot(session_request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let payload = json_body(response).await;
+        assert_eq!(payload["error"]["code"], "RATE_LIMITED");
+        assert_eq!(payload["error"]["retry_after"], 1);
+
+        assert_eq!(get(&app, "/health").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]
