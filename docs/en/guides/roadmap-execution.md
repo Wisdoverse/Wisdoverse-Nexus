@@ -44,6 +44,10 @@ Remove this compatibility step after a released Yrs version passes the cross-cli
 
 Inspect state before retrying an application error. Yrs can change state before it returns an error.
 The library tests cover the codec and replica state. Observer registration remains a placeholder.
+The regression for #167 tests all 24 delivery orders of four dependent edits.
+For each order, it restores a snapshot at each of five boundaries and applies the remaining edits.
+All 120 restores must match the reference text and leave no pending updates.
+Run `cargo test --locked -p nexis-doc --lib cross_client_dependencies_integrate_after_reordering` to repeat the check.
 RD-014 still requires service authorization, durable revisions, and the collaboration workflow.
 
 Human DRI and
