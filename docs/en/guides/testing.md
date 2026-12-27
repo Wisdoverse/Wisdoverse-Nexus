@@ -223,6 +223,41 @@ request log and daily usage totals after each generated write or database
 rejection. The implementation and its database behavior have separate test
 evidence from the solver models.
 
+### Lean proofs
+
+Install the Lean version in `tests/lean/lean-toolchain`. Run the following command from the repository root.
+
+```bash
+bash scripts/check_lean.sh
+```
+
+The **Lean Invariants** job builds each [proof module](https://github.com/Wisdoverse/Wisdoverse-Nexus/tree/main/tests/lean) in a temporary directory.
+The compiler treats warnings as errors.
+The runner checks each theorem's transitive dependencies against `propext`, `Quot.sound` and `Classical.choice`.
+The compiler also generates helper theorems. The runner includes them in its counts.
+
+The first five rows cover the 11 SMT models, including their counterexamples.
+The Lean proofs also cover lists and traces of arbitrary finite length where indicated.
+
+| Module | What Lean checks | Evidence from the implementation |
+| --- | --- | --- |
+| `Rooms` | Atomic room changes, first-match indexing and expiry of a monotone prefix, including deletions at equal timestamps | `cancelled_deletion_preserves_the_complete_room`, `retries_and_room_history_match_scan_model` |
+| `Accounting` | Queue conservation, decreasing retry budget, connection permits and delayed gauge additions | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers` |
+| `Context` | Prefix eviction equals repeated removal. Saturated totals require a recount. A recent selection retains the requested suffix. | `truncation_matches_repeated_front_removal`, `summary_replaces_only_the_selected_prefix` |
+| `Providers` | Discovery ranks match a slice. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
+| `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. | Shared Web and mobile history tests and the Web retry tests |
+| `Budgets` | An active run keeps a terminal cursor within 512 events. Retry counts and backoff obey their bounds. | `event_budget_reserves_the_final_cursor`, `http_provider_honors_retry_budget` |
+| `Cli` | A new destination requires a matching join response after any finite sequence of unrelated frames. | M1 room command and response order tests |
+| `Meeting` | Grouped and flat media stores preserve the same observations across publish, subscribe and leave operations. | Meeting router tests for publication, subscription and departure |
+| `Observer` | The SDK cursor increases on delivery. Ordered fresh batches arrive in full. HTTP 429 waits respect their respective budgets. | TypeScript and Python agent observation suites |
+
+These are models of the algorithms. Reviewers compare the definitions with the source manually.
+Lean does not verify the Rust, TypeScript or Python binaries.
+For example, the queue proof assumes that a worker completes only pending work.
+The gauge proof assumes exact additions and excludes absolute writes.
+The observer uses whole milliseconds. An input sequence of `[2, 1]` can drop event 1.
+The live tests check transport, persistence and timing separately.
+
 ## Node Workspace Commands
 
 ```bash
