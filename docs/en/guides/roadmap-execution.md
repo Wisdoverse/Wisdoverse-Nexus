@@ -162,6 +162,10 @@ Another listener could take that port. The gateway also announced the requested 
 The process tests now use port zero and read the actual address from the child's log.
 Run `cargo test --locked -p nexis-gateway --test startup_configuration` to check the probes and an occupied port.
 A failed bind must produce no listening announcement. A successful bind still requires a separate readiness check.
+On Unix, Axum could serve a request before it polled the shutdown future.
+The gateway now registers `SIGTERM` and `SIGINT` before binding.
+The test sends each signal as soon as the gateway announces its address.
+Each process must stop gracefully.
 
 The #171 cases use synthetic responses and cover every insertion position among one to eight other versions.
 Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
