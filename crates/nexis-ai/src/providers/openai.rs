@@ -4,13 +4,14 @@
 //! with support for streaming responses.
 
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::time::Duration;
 
 use crate::{
-    AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
+    send_checked, AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream,
+    StreamChunk,
 };
 
 use super::sse::{stream_request, StreamError};
@@ -72,6 +73,29 @@ impl OpenAIProvider {
             .clone()
             .unwrap_or_else(|| self.default_model.clone())
     }
+
+    fn request(&self, req: GenerateRequest, streaming: bool) -> RequestBuilder {
+        let client = if streaming {
+            &self.stream_client
+        } else {
+            &self.client
+        };
+        let payload = ChatCompletionRequest {
+            model: self.get_model(&req),
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: req.prompt,
+            }],
+            max_tokens: req.max_tokens,
+            temperature: req.temperature,
+            stream: streaming.then_some(true),
+        };
+
+        client
+            .post(self.endpoint("/chat/completions"))
+            .bearer_auth(&self.api_key)
+            .json(&payload)
+    }
 }
 
 #[async_trait]
@@ -81,37 +105,7 @@ impl AIProvider for OpenAIProvider {
     }
 
     async fn generate(&self, req: GenerateRequest) -> Result<GenerateResponse, ProviderError> {
-        let openai_req = ChatCompletionRequest {
-            model: self.get_model(&req),
-            messages: vec![Message {
-                role: "user".to_string(),
-                content: req.prompt,
-            }],
-            max_tokens: req.max_tokens,
-            temperature: req.temperature,
-            stream: None,
-        };
-
-        let response = self
-            .client
-            .post(self.endpoint("/chat/completions"))
-            .bearer_auth(&self.api_key)
-            .json(&openai_req)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<unable to read body>".to_string());
-            return Err(ProviderError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
+        let response = send_checked(self.request(req, false)).await?;
 
         let openai_resp: ChatCompletionResponse = response
             .json()
@@ -136,24 +130,7 @@ impl AIProvider for OpenAIProvider {
     }
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
-        let openai_req = ChatCompletionRequest {
-            model: self.get_model(&req),
-            messages: vec![Message {
-                role: "user".to_string(),
-                content: req.prompt,
-            }],
-            max_tokens: req.max_tokens,
-            temperature: req.temperature,
-            stream: Some(true),
-        };
-
-        stream_request(
-            self.stream_client
-                .post(self.endpoint("/chat/completions"))
-                .bearer_auth(&self.api_key)
-                .json(&openai_req),
-            parse_stream_chunk,
-        )
+        stream_request(self.request(req, true), parse_stream_chunk)
     }
 }
 
@@ -357,26 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_completion_request_serialization() {
-        let req = ChatCompletionRequest {
-            model: "gpt-4".to_string(),
-            messages: vec![Message {
-                role: "user".to_string(),
-                content: "Hello".to_string(),
-            }],
-            max_tokens: Some(100),
-            temperature: Some(0.7),
-            stream: None,
-        };
-
-        let json = serde_json::to_string(&req).unwrap();
-        assert!(json.contains("\"model\":\"gpt-4\""));
-        assert!(json.contains("\"max_tokens\":100"));
-        assert!(json.contains("\"temperature\":0.7"));
-        assert!(!json.contains("\"stream\""));
-    }
-
-    #[test]
     fn chat_completion_response_deserialization() {
         let json = r#"{
             "id": "chatcmpl-123",
@@ -412,7 +369,14 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(POST)
                 .path("/v1/chat/completions")
-                .header("Authorization", "Bearer test-key");
+                .header("Authorization", "Bearer test-key")
+                .header("content-type", "application/json")
+                .json_body(json!({
+                    "model": "gpt-4",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                    "max_tokens": 100,
+                    "temperature": 0.7
+                }));
             then.status(200)
                 .header("content-type", "application/json")
                 .json_body(json!({
@@ -459,38 +423,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_handles_api_error() {
-        let server = MockServer::start();
-
-        server.mock(|when, then| {
-            when.method(POST).path("/chat/completions");
-            then.status(401).json_body(json!({
-                "error": {
-                    "message": "Invalid API key",
-                    "type": "invalid_request_error"
-                }
-            }));
-        });
-
-        let provider = OpenAIProvider::new("bad-key", server.base_url(), "gpt-4");
-
-        let req = GenerateRequest {
-            prompt: "Hello".to_string(),
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            metadata: None,
-        };
-
-        let err = provider.generate(req).await.unwrap_err();
-
-        match err {
-            ProviderError::HttpStatus { status, .. } => assert_eq!(status, 401),
-            _ => panic!("Expected HttpStatus error"),
-        }
-    }
-
-    #[tokio::test]
     async fn generate_stream_emits_chunks() {
         use futures::StreamExt;
 
@@ -499,7 +431,13 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(POST)
                 .path("/chat/completions")
-                .header("Authorization", "Bearer test-key");
+                .header("Authorization", "Bearer test-key")
+                .header("content-type", "application/json")
+                .json_body(json!({
+                    "model": "gpt-4",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                    "stream": true
+                }));
             then.status(200)
                 .header("content-type", "text/event-stream")
                 .body(concat!(

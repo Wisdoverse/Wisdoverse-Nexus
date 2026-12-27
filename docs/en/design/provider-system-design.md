@@ -50,9 +50,16 @@ The stream starts open with zero terminal items. A delta or metadata keeps it op
 
 ## JSON request retries
 
+For regular generation, the `nexis_ai` OpenAI and Anthropic adapters omit the
+`stream` field. For streaming generation, both adapters set it to `true`.
+For a regular request, a non-success response returns its HTTP status and
+raw response body. If reading the body fails, the error shows
+`<unable to read body>`.
+
 `HttpJsonProvider` and `OpenAIEmbeddingProvider` retry transport errors and
 HTTP 5xx responses. Only the embedding adapter also retries HTTP 429.
-Other HTTP errors and decode errors return immediately.
+Other HTTP errors and decode errors return immediately. `HttpJsonProvider`
+decodes successful responses after the retry loop.
 Both adapters start with three retries and a 200 ms base delay by default.
 
 With a retry limit of `n`, the first attempt starts at zero retries.

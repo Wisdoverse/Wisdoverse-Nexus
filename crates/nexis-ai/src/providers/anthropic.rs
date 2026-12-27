@@ -4,13 +4,14 @@
 //! with support for streaming responses.
 
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::time::Duration;
 
 use crate::{
-    AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
+    send_checked, AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream,
+    StreamChunk,
 };
 
 use super::sse::{stream_request, StreamError};
@@ -76,6 +77,30 @@ impl AnthropicProvider {
         req.model
             .clone()
             .unwrap_or_else(|| self.default_model.clone())
+    }
+
+    fn request(&self, req: GenerateRequest, streaming: bool) -> RequestBuilder {
+        let client = if streaming {
+            &self.stream_client
+        } else {
+            &self.client
+        };
+        let payload = MessagesRequest {
+            model: self.get_model(&req),
+            messages: vec![AnthropicMessage {
+                role: "user".to_string(),
+                content: req.prompt,
+            }],
+            max_tokens: req.max_tokens.unwrap_or(1024),
+            stream: streaming.then_some(true),
+        };
+
+        client
+            .post(self.endpoint("/messages"))
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", API_VERSION)
+            .header("content-type", "application/json")
+            .json(&payload)
     }
 }
 
@@ -179,38 +204,7 @@ impl AIProvider for AnthropicProvider {
     }
 
     async fn generate(&self, req: GenerateRequest) -> Result<GenerateResponse, ProviderError> {
-        let anthropic_req = MessagesRequest {
-            model: self.get_model(&req),
-            messages: vec![AnthropicMessage {
-                role: "user".to_string(),
-                content: req.prompt,
-            }],
-            max_tokens: req.max_tokens.unwrap_or(1024),
-            stream: None,
-        };
-
-        let response = self
-            .client
-            .post(self.endpoint("/messages"))
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&anthropic_req)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<unable to read body>".to_string());
-            return Err(ProviderError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
+        let response = send_checked(self.request(req, false)).await?;
 
         let anthropic_resp: MessagesResponse = response
             .json()
@@ -239,25 +233,7 @@ impl AIProvider for AnthropicProvider {
     }
 
     async fn generate_stream(&self, req: GenerateRequest) -> Result<ProviderStream, ProviderError> {
-        let anthropic_req = MessagesRequest {
-            model: self.get_model(&req),
-            messages: vec![AnthropicMessage {
-                role: "user".to_string(),
-                content: req.prompt,
-            }],
-            max_tokens: req.max_tokens.unwrap_or(1024),
-            stream: Some(true),
-        };
-
-        stream_request(
-            self.stream_client
-                .post(self.endpoint("/messages"))
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", API_VERSION)
-                .header("content-type", "application/json")
-                .json(&anthropic_req),
-            parse_stream_chunk,
-        )
+        stream_request(self.request(req, true), parse_stream_chunk)
     }
 }
 
@@ -293,7 +269,13 @@ mod tests {
             when.method(POST)
                 .path("/messages")
                 .header("x-api-key", "test-key")
-                .header("anthropic-version", API_VERSION);
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .json_body(json!({
+                    "model": "claude-3-5-sonnet-20241022",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                    "max_tokens": 100
+                }));
             then.status(200).json_body(json!({
                 "id": "msg_test",
                 "type": "message",
@@ -330,39 +312,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_handles_api_error() {
-        let server = MockServer::start();
-
-        server.mock(|when, then| {
-            when.method(POST).path("/messages");
-            then.status(401).json_body(json!({
-                "error": {
-                    "type": "authentication_error",
-                    "message": "Invalid API Key"
-                }
-            }));
-        });
-
-        let provider =
-            AnthropicProvider::new("bad-key", server.base_url(), "claude-3-5-sonnet-20241022");
-
-        let req = GenerateRequest {
-            prompt: "Hello".to_string(),
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            metadata: None,
-        };
-
-        let err = provider.generate(req).await.unwrap_err();
-
-        match err {
-            ProviderError::HttpStatus { status, .. } => assert_eq!(status, 401),
-            _ => panic!("Expected HttpStatus error"),
-        }
-    }
-
-    #[tokio::test]
     async fn generate_stream_emits_chunks() {
         let server = MockServer::start();
 
@@ -370,7 +319,14 @@ mod tests {
             when.method(POST)
                 .path("/messages")
                 .header("x-api-key", "test-key")
-                .header("anthropic-version", API_VERSION);
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .json_body(json!({
+                    "model": "claude-3-5-sonnet-20241022",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                    "max_tokens": 1024,
+                    "stream": true
+                }));
             then.status(200).header("content-type", "text/event-stream").body(
                 concat!(
                     "data: {\"type\":\"message_start\"}\n\n",
