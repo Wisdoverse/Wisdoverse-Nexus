@@ -122,6 +122,14 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | #169 | 房间处理器可用率统计成功和不可用的处理结果。计入流量为零时不产生比率。 | Promtool 2.48.0 运行 64 个生成的计数器场景和五项原固定用例。 |
 | #171 | 注册表查询返回所请求的确切版本或确认该版本不存在。无效响应和暂时故障会中止查询。 | SDK 发布测试检查 52 个生成的版本映射和 17 个无效或失败的响应。 |
 | #196 | 每个采样请求导出一个带有对应关联 ID 的 HTTP 根跨度，导出内容不含查询参数值。 | 网关处理 SIGTERM 后，本地采集器核对三个请求的追踪记录。 |
+| #167 | 四次有依赖的编辑在不同交付顺序下都能恢复。 | `cross_client_dependencies_integrate_after_reordering` 检查 24 种顺序和 120 次恢复。 |
+| #170、#186 | 提及匹配保留提示词，重复任务 ID 分别计数。 | `matches_mention_case_and_order_without_matching_prefixes`、`repeated_task_ids_count_each_accepted_task` 和 `dropping_queue_drains_accepted_work_and_releases_service` |
+| #171、#189 | 就绪检查使用构建摘要，发布说明复用发布回执，共用数据库的测试串行运行。 | `scripts/test_workflow_contracts.py` 检查工作流的直接命令。旧工作流上的三项检查均失败。 |
+| #197、#200 | 测试数据兼容自定义 JWT 声明。未支持的租户模式拒绝房间操作。 | CI 用自定义声明重跑三组网关测试。`multi_tenant_core_rest_rejects_room_operations` 和 `multi_tenant_core_websocket_rejects_upgrade` 检查拒绝行为。 |
+| #203、#205 | 旧房间访问的结果不能覆盖当前消息。重试快照会跳过已确认的消息。 | `testMessageHistory`、Web 队列调度用例和 `Clients.lean` |
+| #208、#210 | 取消等待锁的操作后，房间和连接容量保持不变。 | `cancelled_deletion_preserves_the_complete_room` 和 `canceling_lock_wait_preserves_membership_and_slots` |
+| #211、#212、#213 | 提供方重试有上限，Unicode 补全保留前缀，切换房间需要匹配的响应。 | `http_provider_honors_retry_budget`、`completion_replaces_only_the_prefix_after_unicode_whitespace` 和 `cli_join_order_checks` |
+| #216、#217 | 等待摘要时保留原会话，并发选择和注册提供方都能结束。 | `cancelling_a_pending_summary_preserves_existing_messages` 和 `queued_selection_registration_and_lookup_all_complete` |
 
 #169 场景覆盖全部七类计入统计的房间操作、忽略的流量和 5% 告警阈值附近的比率。
 在临时规则副本中移除正分母条件后，两项固定用例和 15 项生成用例均在零流量时产生 NaN。
@@ -184,6 +192,13 @@ GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回
 只要工作协程持续运行且每次索引尝试均返回，每项已接收任务最终都会完成或失败。
 尝试次数上限约束队列已满时的原地重试次数。
 运行 `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` 可检查这些场景和生产者退出后的重试顺序。
+
+[后续提交清单](/verification/retained-history.csv)逐项列出分支提交及对应测试、模型或相关检查。
+截至 `973ad4513`，在原盘点范围上新增 51 个主线提交和 88 个分支提交，去重后共 438 个。
+`dad72af` 同时出现在 #188 的分支历史中，只计一次。各分支最终文件树均与对应的主线文件树一致。
+
+清单将配置和依赖检查与性质测试分开。文件树相同只能说明最终内容一致，不能说明测试覆盖了每条中间变更。
+例如，#197 在自定义声明下重跑网关测试，未单独证明测试数据与进程环境完全隔离。
 
 ### 连接池容量
 
