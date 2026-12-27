@@ -1,10 +1,3 @@
-.loading,
-.empty {
-  text-align: center;
-  padding: var(--spacing-xl);
-  color: var(--text-secondary);
-}
-
 .list {
   margin-top: var(--spacing-md);
   display: flex;

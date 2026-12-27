@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import listStyles from '../../shared/styles/ListPage.module.css'
 import { useMembersStore } from './membersStore'
 import { MemberTable } from './MemberTable'
 import { InviteMemberDialog } from './InviteMemberDialog'
@@ -13,18 +14,18 @@ export function MembersPage() {
   }, [fetchMembers])
 
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
+    <div className={listStyles.container}>
+      <div className={listStyles.headerWithAction}>
         <h2>Members</h2>
-        <button onClick={() => setShowInvite(true)} className={styles.inviteBtn}>
+        <button onClick={() => setShowInvite(true)} className={listStyles.action}>
           Invite Member
         </button>
       </div>
 
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <div className={`${listStyles.error} ${styles.error}`}>{error}</div>}
 
       {loading ? (
-        <div className={styles.loading}>Loading members...</div>
+        <div className={listStyles.status}>Loading members...</div>
       ) : (
         <MemberTable members={members} />
       )}

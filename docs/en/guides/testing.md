@@ -361,6 +361,27 @@ real transport is verified by the separate gateway suite. If local browser or
 Expo metadata downloads are blocked, report that restriction and use the linked
 public CI result; offline metadata is insufficient compatibility evidence.
 
+For changes to shared list styles, compare Rooms, Members and Search at desktop and narrow widths.
+Use the same fixtures for loading, empty, populated and error states.
+
+For this extra manual check, copy the successful login case in `apps/web/e2e/tests/auth-and-rooms.spec.ts`.
+Use Playwright's `page.route` to supply the following JSON responses in both builds.
+
+| Request | Populated response |
+| --- | --- |
+| `GET /api/v1/rooms` | `{"rooms":[{"id":"room-1","name":"Review room","topic":"Design"}],"total":1}` |
+| `GET /api/v1/members` | `[{"id":"member-1","name":"Example","email":"reader@example.com","role":"member"}]` |
+| `POST /api/v1/search` | `[{"type":"room","title":"Review room","id":"room-1"}]` |
+
+Keep the request pending to capture the loading state.
+Return `{"rooms":[],"total":0}` for empty Rooms and `[]` for empty Members or Search.
+Return HTTP 503 for each error state.
+Return HTTP 201 and `{"id":"room-1","name":"Review room"}` for `POST /api/v1/rooms`.
+Search for `Review` to trigger the search request.
+
+Check room creation, retry, the invitation dialog and search results.
+Wait for transitions to finish before comparing screenshots, computed styles and the accessibility tree.
+
 ## Documentation Commands
 
 ```bash

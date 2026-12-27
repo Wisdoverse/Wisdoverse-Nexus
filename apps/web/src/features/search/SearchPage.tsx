@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import listStyles from '../../shared/styles/ListPage.module.css'
 import { useSearchStore } from './searchStore'
 import { SearchBar } from './SearchBar'
 import { SearchResultList } from './SearchResultList'
@@ -16,14 +17,14 @@ export function SearchPage() {
   }
 
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
+    <div className={listStyles.container}>
+      <div className={listStyles.header}>
         <h2>Search</h2>
       </div>
 
       <SearchBar onSearch={handleSearch} />
 
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <div className={`${listStyles.error} ${styles.error}`}>{error}</div>}
 
       {query.trim() && !error && (
         <SearchResultList results={results} loading={loading} />

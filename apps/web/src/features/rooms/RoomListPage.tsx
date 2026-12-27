@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useRoomsStore } from '../../entities/room'
+import listStyles from '../../shared/styles/ListPage.module.css'
 import styles from './RoomListPage.module.css'
 
 export function RoomListPage() {
@@ -21,18 +22,21 @@ export function RoomListPage() {
 
   if (error) {
     return (
-      <div className={styles.container}>
-        <div className={styles.error}>{error}</div>
+      <div className={listStyles.container}>
+        <div className={listStyles.error}>{error}</div>
         <button onClick={() => fetchRooms()}>Retry</button>
       </div>
     )
   }
 
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
+    <div className={listStyles.container}>
+      <div className={listStyles.headerWithAction}>
         <h2>Rooms</h2>
-        <button onClick={() => setShowCreate(true)} className={styles.createBtn}>
+        <button
+          onClick={() => setShowCreate(true)}
+          className={`${listStyles.action} ${styles.createBtn}`}
+        >
           Create Room
         </button>
       </div>
@@ -52,9 +56,9 @@ export function RoomListPage() {
       )}
 
       {loading ? (
-        <div className={styles.loading}>Loading rooms...</div>
+        <div className={listStyles.status}>Loading rooms...</div>
       ) : rooms.length === 0 ? (
-        <div className={styles.empty}>
+        <div className={listStyles.status}>
           <p>No rooms yet. Create one to get started!</p>
         </div>
       ) : (
