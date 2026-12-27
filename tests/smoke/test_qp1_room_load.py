@@ -1,5 +1,8 @@
 from array import array
+import asyncio
 import unittest
+
+import httpx
 
 from qp1_room_load import (
     ROOMS, WRITE_RATE, HttpResults, Subscriber, Workload, http_report, payload,
@@ -61,3 +64,139 @@ class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
     def test_payload_has_exactly_one_kib_and_unique_content(self):
         self.assertEqual(len(payload(105000).encode("utf-8")), 1024)
         self.assertNotEqual(payload(1), payload(2))
+
+
+class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
+    def workload(self, handler):
+        http = httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(handler))
+        self.addAsyncCleanup(http.aclose)
+        workload = Workload(http, "", "synthetic-secret", warmup=1, duration=3, write_rate=ROOMS)
+        workload.rooms = [f"room-{room}" for room in range(ROOMS)]
+        return workload
+
+    def message(self, index):
+        room = index % ROOMS
+        return {"id": f"message-{index}", "roomId": f"room-{room}", "sender": f"qp1-{room}-0",
+                "text": payload(index)}
+
+    async def request(self, workload, kind, index):
+        result = HttpResults(1)
+        await workload.request(kind, index, workload.clock(), result)
+        return http_report([result])
+
+    async def test_room_list_checks_the_fixture_and_preserves_http_counts(self):
+        room = {"id": "room-0", "name": "qp1-room-0"}
+        for label, body, valid in (
+            ("fixture", {"rooms": [room], "total": 1}, True),
+            ("empty", {"rooms": [], "total": 0}, False),
+            ("wrong id", {"rooms": [dict(room, id="room-9")], "total": 1}, False),
+            ("wrong name", {"rooms": [dict(room, name="wrong")], "total": 1}, False),
+            ("extra room", {"rooms": [room, room], "total": 2}, False),
+            ("wrong total", {"rooms": [room], "total": 2}, False),
+            ("boolean total", {"rooms": [room], "total": True}, False),
+            ("wrong shape", [room], False),
+            ("invalid JSON", None, False),
+        ):
+            with self.subTest(label=label):
+                response = httpx.Response(200, json=body) if body is not None else httpx.Response(200, content=b"{")
+                report = await self.request(self.workload(lambda _: response), "room_list", 0)
+                self.assertEqual(report["outcomes"], {"success" if valid else "invalid_read_response": 1})
+                self.assertEqual(report["status_counts"], {200: 1})
+                self.assertEqual(report["attempted"], 1)
+                self.assertEqual(report["planned"], 1)
+                self.assertEqual(report["good_within_2s_of_attempt"], int(valid))
+
+    async def test_history_checks_each_entry_and_covers_all_prior_acks(self):
+        first, second, unacknowledged = [self.message(i * ROOMS) for i in range(3)]
+        other = self.message(1)
+        # Both rooms have ACK ordinal one. Only the payload sequence binds it to a room.
+        substituted = dict(other, roomId=first["roomId"], sender=first["sender"])
+        for label, body, valid in (
+            ("reversed", [second, first], True),
+            ("empty", [], False),
+            ("omitted warm-up", [second, unacknowledged], False),
+            ("with unacknowledged", [first, second, unacknowledged], True),
+            ("wrong id", [dict(first, id="unknown"), second], False),
+            ("wrong room", [dict(first, roomId="room-1"), second], False),
+            ("wrong sender", [dict(first, sender="qp1-0-1"), second], False),
+            ("wrong size", [dict(first, text=first["text"][:-1]), second], False),
+            ("corrupt text", [dict(first, text=first["text"][:-1] + "y"), second], False),
+            ("malformed row", [None, second], False),
+            ("duplicate sequence", [first, second, unacknowledged, dict(unacknowledged, id="other")], False),
+            ("duplicate id", [first, second, dict(unacknowledged, id=first["id"])], False),
+            ("unattempted", [first, second, self.message(3 * ROOMS)], False),
+            ("cross room", [substituted, second], False),
+            ("invalid envelope", {"messages": [first, second]}, False),
+            ("invalid JSON", None, False),
+        ):
+            with self.subTest(label=label):
+                writes = iter([(201, first), (201, second), (503, unacknowledged), (201, other)])
+
+                def respond(request):
+                    if request.method == "POST":
+                        status, message = next(writes)
+                        return httpx.Response(status, json=message)
+                    return httpx.Response(200, json=body) if body is not None else httpx.Response(200, content=b"{")
+
+                workload = self.workload(respond)
+                await self.request(workload, "write", 0)
+                await self.request(workload, "write", ROOMS)
+                await self.request(workload, "write", 2 * ROOMS)
+                foreign = await self.request(workload, "write", 1)
+                self.assertEqual(foreign["outcomes"], {"success": 1})
+                report = await self.request(workload, "history", 1)
+                self.assertEqual(report["outcomes"], {"success" if valid else "invalid_read_response": 1})
+                self.assertEqual(report["status_counts"], {200: 1})
+                self.assertEqual(report["good_within_2s_of_schedule"], int(valid))
+
+    async def test_overlapping_history_requires_only_prior_acks_and_checks_known_ids(self):
+        for label, ack_status, wait_for_ack, include, valid in (
+            ("concurrent ACK may be absent", 201, True, None, True),
+            ("pending write may appear", 201, False, "correct", True),
+            ("concurrent ACK must match if present", 201, True, "wrong", False),
+            ("unacknowledged write may appear", 503, True, "correct", True),
+        ):
+            with self.subTest(label=label):
+                pending, prior = self.message(0), self.message(ROOMS)
+                write_started, read_started = asyncio.Event(), asyncio.Event()
+                finish_write, finish_read = asyncio.Event(), asyncio.Event()
+
+                async def respond(request):
+                    if request.method == "POST":
+                        if prior["text"].encode() in request.content:
+                            return httpx.Response(201, json=prior)
+                        write_started.set()
+                        await finish_write.wait()
+                        return httpx.Response(ack_status, json=pending)
+                    read_started.set()
+                    await finish_read.wait()
+                    body = [prior]
+                    if include is not None:
+                        body.insert(0, dict(pending, id="wrong") if include == "wrong" else pending)
+                    return httpx.Response(200, json=body)
+
+                workload = self.workload(respond)
+                async with asyncio.TaskGroup() as tasks:
+                    write = tasks.create_task(self.request(workload, "write", 0))
+                    await write_started.wait()
+                    await self.request(workload, "write", ROOMS)
+                    read = tasks.create_task(self.request(workload, "history", 1))
+                    await read_started.wait()
+                    if wait_for_ack:
+                        finish_write.set()
+                        await write
+                    finish_read.set()
+                    report = await read
+                    finish_write.set()
+                self.assertEqual(report["outcomes"], {"success" if valid else "invalid_read_response": 1})
+
+    async def test_malformed_write_ack_keeps_its_own_outcome(self):
+        workload = self.workload(lambda _: httpx.Response(201, content=b"{"))
+        report = await self.request(workload, "write", 0)
+        self.assertEqual(report["outcomes"], {"invalid_write_ack": 1})
+        self.assertEqual(report["status_counts"], {201: 1})
+
+    async def test_empty_history_is_valid_before_the_first_ack(self):
+        workload = self.workload(lambda _: httpx.Response(200, json=[]))
+        report = await self.request(workload, "history", 1)
+        self.assertEqual(report["outcomes"], {"success": 1})

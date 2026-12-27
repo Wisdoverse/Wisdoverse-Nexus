@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthenticatedUser;
+use crate::handlers::error_response;
 
 use super::application::{
     SearchApplication, SearchApplicationError, SearchMessagesQuery, SearchMessagesResult,
@@ -64,40 +65,7 @@ struct SearchResultItem {
     room_id: Option<Uuid>,
 }
 
-mod error_codes {
-    pub const INTERNAL_ERROR: &str = "INTERNAL_ERROR";
-    pub const INVALID_QUERY: &str = "INVALID_QUERY";
-    pub const SEARCH_UNAVAILABLE: &str = "SEARCH_UNAVAILABLE";
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ErrorResponse {
-    error: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
-}
-
-impl ErrorResponse {
-    fn internal_error() -> Self {
-        Self {
-            error: "An internal error occurred. Please try again later.".to_string(),
-            code: Some(error_codes::INTERNAL_ERROR),
-        }
-    }
-}
-
-impl From<SearchError> for ErrorResponse {
-    fn from(err: SearchError) -> Self {
-        tracing::error!("Search error: {}", err);
-        match err {
-            SearchError::InvalidQuery(_) => Self {
-                error: "Invalid search query".to_string(),
-                code: Some(error_codes::INVALID_QUERY),
-            },
-            SearchError::EmbeddingError(_) | SearchError::VectorError(_) => Self::internal_error(),
-        }
-    }
-}
+const INVALID_QUERY: &str = "INVALID_QUERY";
 
 /// Build search routes.
 pub fn routes<S>() -> Router<S>
@@ -108,38 +76,6 @@ where
         "/v1/search",
         get(search_messages_get::<S>).post(search_messages::<S>),
     )
-}
-
-fn search_unavailable_response() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(ErrorResponse {
-            error: "Search service not configured".to_string(),
-            code: Some(error_codes::SEARCH_UNAVAILABLE),
-        }),
-    )
-        .into_response()
-}
-
-fn search_application_error_response(error: SearchApplicationError) -> Response {
-    match error {
-        SearchApplicationError::InvalidQuery => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Invalid search query".to_string(),
-                code: Some(error_codes::INVALID_QUERY),
-            }),
-        )
-            .into_response(),
-        SearchApplicationError::Search(error) => {
-            let status = if matches!(error, SearchError::InvalidQuery(_)) {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            (status, Json(ErrorResponse::from(error))).into_response()
-        }
-    }
 }
 
 fn search_api_response(response: SearchMessagesResult) -> SearchApiResponse {
@@ -174,33 +110,17 @@ async fn search_messages<S>(
 where
     S: SearchInterfaceState,
 {
-    let Some(search_application) = state.search_application() else {
-        return search_unavailable_response();
-    };
-
-    if payload.query.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Query cannot be empty".to_string(),
-                code: Some(error_codes::INVALID_QUERY),
-            }),
-        )
-            .into_response();
-    }
-
-    match search_application
-        .search_messages(SearchMessagesQuery {
+    execute_search(
+        state.search_application(),
+        SearchMessagesQuery {
             query: payload.query,
             limit: payload.limit,
             min_score: payload.min_score,
             room_id: payload.room_id,
-        })
-        .await
-    {
-        Ok(response) => (StatusCode::OK, Json(search_api_response(response))).into_response(),
-        Err(error) => search_application_error_response(error),
-    }
+        },
+        "Query cannot be empty",
+    )
+    .await
 }
 
 #[tracing::instrument(
@@ -216,31 +136,51 @@ async fn search_messages_get<S>(
 where
     S: SearchInterfaceState,
 {
-    let Some(search_application) = state.search_application() else {
-        return search_unavailable_response();
-    };
-
-    if params.q.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Query parameter 'q' is required".to_string(),
-                code: Some(error_codes::INVALID_QUERY),
-            }),
-        )
-            .into_response();
-    }
-
-    match search_application
-        .search_messages(SearchMessagesQuery {
+    execute_search(
+        state.search_application(),
+        SearchMessagesQuery {
             query: params.q,
             limit: params.limit,
             min_score: params.min_score,
             room_id: params.room_id,
-        })
-        .await
-    {
-        Ok(response) => (StatusCode::OK, Json(search_api_response(response))).into_response(),
-        Err(error) => search_application_error_response(error),
+        },
+        "Query parameter 'q' is required",
+    )
+    .await
+}
+
+async fn execute_search(
+    application: Option<&SearchApplication>,
+    query: SearchMessagesQuery,
+    empty_query_message: &str,
+) -> Response {
+    let Some(application) = application else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SEARCH_UNAVAILABLE",
+            "Search service not configured",
+        );
+    };
+
+    match application.search_messages(query).await {
+        Ok(response) => Json(search_api_response(response)).into_response(),
+        Err(SearchApplicationError::InvalidQuery) => {
+            error_response(StatusCode::BAD_REQUEST, INVALID_QUERY, empty_query_message)
+        }
+        Err(SearchApplicationError::Search(error)) => {
+            tracing::error!("Search error: {}", error);
+            match error {
+                SearchError::InvalidQuery(_) => error_response(
+                    StatusCode::BAD_REQUEST,
+                    INVALID_QUERY,
+                    "Invalid search query",
+                ),
+                SearchError::EmbeddingError(_) | SearchError::VectorError(_) => error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                    "An internal error occurred. Please try again later.",
+                ),
+            }
+        }
     }
 }

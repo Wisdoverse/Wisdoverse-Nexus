@@ -2,6 +2,8 @@
 //!
 //! Exposes metrics for monitoring gateway performance and health.
 
+use std::time::Instant;
+
 use lazy_static::lazy_static;
 use prometheus::{
     register_counter, register_counter_vec, register_gauge, register_gauge_vec, register_histogram,
@@ -165,6 +167,24 @@ lazy_static! {
     /// Messages dropped
     pub static ref POOL_MESSAGES_DROPPED: Counter =
         register_counter!("nexis_pool_messages_dropped_total", "Messages dropped in pool broadcast").unwrap();
+}
+
+pub(crate) fn record_operation_success(operation: &str, start: Instant) {
+    OPERATION_THROUGHPUT_TOTAL
+        .with_label_values(&[operation])
+        .inc();
+    OPERATION_LATENCY
+        .with_label_values(&[operation])
+        .observe(start.elapsed().as_secs_f64());
+}
+
+pub(crate) fn record_operation_error(operation: &str, error_type: &str, start: Instant) {
+    OPERATION_ERRORS_TOTAL
+        .with_label_values(&[operation, error_type])
+        .inc();
+    OPERATION_LATENCY
+        .with_label_values(&[operation])
+        .observe(start.elapsed().as_secs_f64());
 }
 
 /// Initialize metrics with build info

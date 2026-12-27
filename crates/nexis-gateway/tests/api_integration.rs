@@ -1,182 +1,145 @@
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use nexis_gateway::{auth::JwtConfig, build_routes};
-use serde_json::Value;
-use tower::ServiceExt;
+#[path = "common/http.rs"]
+mod http;
+#[path = "common/rooms.rs"]
+mod rooms;
 
-fn auth_header() -> String {
-    let token = JwtConfig::cached()
-        .generate_token("integration-user", "human")
-        .expect("encode test token");
-    format!("Bearer {token}")
-}
+use axum::{body::Body, http::Request};
+use http::{auth_header, send};
+use nexis_gateway::build_routes;
+use rooms::{create_room, get_room, json_request, send_message};
+
+const OPERATIONS: [(&str, &str, &str, &str); 7] = [
+    (
+        "create_room",
+        "POST",
+        "/v1/rooms",
+        r#"{"name":"synthetic-room"}"#,
+    ),
+    (
+        "send_message",
+        "POST",
+        "/v1/messages",
+        r#"{"roomId":"synthetic-room","text":"synthetic message"}"#,
+    ),
+    ("get_room", "GET", "/v1/rooms/synthetic-room", ""),
+    ("list_rooms", "GET", "/v1/rooms", ""),
+    (
+        "list_messages",
+        "GET",
+        "/v1/rooms/synthetic-room/messages",
+        "",
+    ),
+    (
+        "invite_member",
+        "POST",
+        "/v1/rooms/synthetic-room/invite",
+        r#"{"memberId":"synthetic-member"}"#,
+    ),
+    ("delete_room", "DELETE", "/v1/rooms/synthetic-room", ""),
+];
 
 #[tokio::test]
-async fn room_api_records_all_successful_completions() {
+async fn room_api_counts_each_completion_once() {
     let app = build_routes();
-    let auth = auth_header();
+    let auth = auth_header("integration-user");
 
-    let operations = [
-        "create_room",
-        "delete_room",
-        "get_room",
-        "invite_member",
-        "list_messages",
-        "list_rooms",
-        "send_message",
-    ];
-    let payload = metrics_payload(&app).await;
-    for operation in operations {
-        assert!(payload.lines().any(|line| line
-            == format!("nexis_operation_throughput_total{{operation=\"{operation}\"}} 0")));
-        assert!(payload.lines().any(|line| line
-            == format!("nexis_operation_errors_total{{error_type=\"unavailable\",operation=\"{operation}\"}} 0")));
-    }
+    assert_counters(&app, 0, 0).await;
 
-    let create_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/rooms")
-                .header("content-type", "application/json")
-                .header("authorization", auth.clone())
-                .body(Body::from(
-                    serde_json::json!({
-                        "name": "integration-room",
-                        "topic": "api",
-                    })
-                    .to_string(),
-                ))
-                .expect("create room request should build"),
-        )
-        .await
-        .expect("create room response");
-
-    assert_eq!(create_response.status(), StatusCode::CREATED);
-
-    let room_payload: Value = serde_json::from_slice(
-        &axum::body::to_bytes(create_response.into_body(), usize::MAX)
-            .await
-            .expect("create room body"),
+    let room_id = create_room(&app, &auth, "integration-room", "api").await;
+    assert_counters(&app, 1, 0).await;
+    send_message(
+        &app,
+        &auth,
+        &room_id,
+        "integration-user",
+        "integration message",
+        201,
     )
-    .expect("create room payload should parse");
-    let room_id = room_payload["id"]
-        .as_str()
-        .expect("room id should exist")
-        .to_string();
+    .await;
+    assert_counters(&app, 2, 0).await;
 
-    let send_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/messages")
-                .header("content-type", "application/json")
-                .header("authorization", auth.clone())
-                .body(Body::from(
-                    serde_json::json!({
-                        "roomId": room_id,
-                        "sender": "integration-user",
-                        "text": "integration message",
-                    })
-                    .to_string(),
-                ))
-                .expect("send message request should build"),
-        )
-        .await
-        .expect("send message response");
-
-    assert_eq!(send_response.status(), StatusCode::CREATED);
-
-    let get_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri(format!("/v1/rooms/{room_id}"))
-                .header("authorization", &auth)
-                .body(Body::empty())
-                .expect("get room request should build"),
-        )
-        .await
-        .expect("get room response");
-
-    assert_eq!(get_response.status(), StatusCode::OK);
-
-    let room_snapshot: Value = serde_json::from_slice(
-        &axum::body::to_bytes(get_response.into_body(), usize::MAX)
-            .await
-            .expect("get room body"),
-    )
-    .expect("room snapshot should parse");
+    let room_snapshot = get_room(&app, &auth, &room_id).await;
     assert_eq!(
         room_snapshot["messages"].as_array().map(|v| v.len()),
         Some(1)
     );
     assert_eq!(room_snapshot["messages"][0]["text"], "integration message");
 
-    for (method, path, body, expected) in [
-        ("GET", "/v1/rooms".to_string(), "", StatusCode::OK),
-        (
-            "GET",
-            format!("/v1/rooms/{room_id}/messages"),
-            "",
-            StatusCode::OK,
-        ),
+    assert_counters(&app, 3, 0).await;
+
+    for (index, (method, path, body, expected)) in [
+        ("GET", "/v1/rooms".to_string(), "", 200),
+        ("GET", format!("/v1/rooms/{room_id}/messages"), "", 200),
         (
             "POST",
             format!("/v1/rooms/{room_id}/invite"),
             r#"{"memberId":"invited-user"}"#,
-            StatusCode::OK,
+            200,
         ),
-        (
-            "DELETE",
-            format!("/v1/rooms/{room_id}"),
-            "",
-            StatusCode::NO_CONTENT,
-        ),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("authorization", &auth)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .expect("room request should build"),
-            )
-            .await
-            .expect("room response");
-        assert_eq!(response.status(), expected);
+        ("DELETE", format!("/v1/rooms/{room_id}"), "", 204),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        send(&app, json_request(method, &path, &auth, body), expected).await;
+        assert_counters(&app, index + 4, 0).await;
+    }
+    #[cfg(feature = "persistence-sqlx")]
+    assert_room_storage_unavailability(&app, &auth).await;
+}
+
+#[cfg(feature = "persistence-sqlx")]
+async fn assert_room_storage_unavailability(metrics_app: &axum::Router, auth: &str) {
+    use std::sync::Arc;
+
+    use nexis_gateway::rooms::{self, RoomApplication, RoomInterfaceState, SqlxRoomRepository};
+    use sqlx::postgres::PgPoolOptions;
+
+    #[derive(Clone)]
+    struct State(RoomApplication);
+
+    impl RoomInterfaceState for State {
+        fn rooms(&self) -> &RoomApplication {
+            &self.0
+        }
     }
 
-    let payload = metrics_payload(&app).await;
-    for operation in operations {
-        assert!(
-            payload.lines().any(|line| line
-                == format!("nexis_operation_throughput_total{{operation=\"{operation}\"}} 1")),
-            "missing success for {operation}"
+    let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+    pool.close().await;
+    let app = rooms::routes().with_state(State(RoomApplication::new(Arc::new(
+        SqlxRoomRepository::new(pool),
+    ))));
+
+    for (step, (failed, method, path, body)) in OPERATIONS.into_iter().enumerate() {
+        let response = send(&app, json_request(method, path, auth, body), 503).await;
+        assert_eq!(
+            http::json_body(response).await["code"],
+            "SERVICE_UNAVAILABLE",
+            "{failed}"
         );
+
+        assert_counters(metrics_app, OPERATIONS.len(), step + 1).await;
     }
 }
 
-async fn metrics_payload(app: &axum::Router) -> String {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/metrics")
-                .body(Body::empty())
-                .expect("metrics request should build"),
-        )
-        .await
-        .expect("metrics response");
-    assert_eq!(response.status(), StatusCode::OK);
+async fn assert_counters(app: &axum::Router, successes: usize, failures: usize) {
+    let request = Request::builder()
+        .uri("/metrics")
+        .body(Body::empty())
+        .unwrap();
+    let response = send(app, request, 200).await;
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("metrics body");
-    String::from_utf8(bytes.to_vec()).expect("metrics text")
+    let payload = std::str::from_utf8(&bytes).unwrap();
+    for (index, (operation, ..)) in OPERATIONS.iter().enumerate() {
+        let success = u8::from(index < successes);
+        let unavailable = u8::from(index < failures);
+        for expected in [
+            format!("nexis_operation_throughput_total{{operation=\"{operation}\"}} {success}"),
+            format!("nexis_operation_errors_total{{error_type=\"unavailable\",operation=\"{operation}\"}} {unavailable}"),
+        ] {
+            assert!(payload.lines().any(|line| line == expected), "expected {expected}");
+        }
+    }
 }

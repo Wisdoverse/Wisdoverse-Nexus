@@ -376,26 +376,34 @@ async fn websocket_handler(
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::Response;
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
+    use crate::auth::JwtConfig;
     use crate::metrics::{OPERATION_THROUGHPUT_TOTAL, ROOMS_CREATED_TOTAL};
 
-    #[tokio::test]
-    async fn health_check_returns_ok() {
-        let app = build_routes();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+    async fn get(app: &Router, path: &str) -> Response {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn json_body(response: Response) -> Value {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
 
-        assert_eq!(response.status(), StatusCode::OK);
+    fn json_request(method: &str, path: &str, token: &str, body: impl Into<Body>) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(body.into())
+            .unwrap()
     }
 
     #[tokio::test]
@@ -418,15 +426,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/metrics")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = get(&app, "/metrics").await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -458,15 +458,7 @@ mod tests {
     #[tokio::test]
     async fn openapi_endpoint_returns_json() {
         let app = build_routes();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/openapi.json")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = get(&app, "/openapi.json").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let content_type = response
@@ -476,29 +468,15 @@ mod tests {
             .unwrap_or("");
         assert!(content_type.starts_with("application/json"));
 
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let payload = json_body(response).await;
         assert_eq!(payload["openapi"], "3.0.3");
     }
 
     #[tokio::test]
     async fn openapi_contract_matches_gateway_routes() {
         let app = build_routes();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/openapi.json")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let response = get(&app, "/openapi.json").await;
+        let payload = json_body(response).await;
         let paths = payload["paths"].as_object().unwrap();
 
         let expected_paths = [
@@ -589,10 +567,7 @@ mod tests {
     #[tokio::test]
     async fn docs_endpoint_returns_swagger_html() {
         let app = build_routes();
-        let response = app
-            .oneshot(Request::builder().uri("/docs").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let response = get(&app, "/docs").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -607,15 +582,7 @@ mod tests {
     async fn metrics_endpoint_returns_prometheus_payload() {
         ROOMS_CREATED_TOTAL.inc();
         let app = build_routes();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/metrics")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = get(&app, "/metrics").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -626,17 +593,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn response_contains_correlation_id_header() {
+    async fn health_check_returns_ok_with_correlation_id() {
         let app = build_routes();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = get(&app, "/health").await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().contains_key("x-correlation-id"));
@@ -644,7 +603,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_room_returns_201_and_room_identity() {
-        use crate::auth::JwtConfig;
         let token = JwtConfig::test_token("test-user");
         let before_rooms_created = ROOMS_CREATED_TOTAL.get();
         let before_throughput = OPERATION_THROUGHPUT_TOTAL
@@ -653,29 +611,17 @@ mod tests {
 
         let app = build_routes();
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/rooms")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::from(
-                        json!({
-                            "name": "general",
-                            "topic": "team"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                "POST",
+                "/v1/rooms",
+                &token,
+                json!({"name": "general", "topic": "team"}).to_string(),
+            ))
             .await
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::CREATED);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let payload = json_body(response).await;
         assert_eq!(payload["name"], "general");
         assert!(payload["id"].as_str().unwrap().starts_with("room_"));
         assert!(ROOMS_CREATED_TOTAL.get() > before_rooms_created);
@@ -689,7 +635,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_room_validation_error_records_metric() {
-        use crate::auth::JwtConfig;
         let token = JwtConfig::test_token("test-user");
         let before_errors = OPERATION_ERRORS_TOTAL
             .with_label_values(&["create_room", "validation"])
@@ -697,20 +642,12 @@ mod tests {
 
         let app = build_routes();
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/rooms")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::from(
-                        json!({
-                            "name": "   "
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                "POST",
+                "/v1/rooms",
+                &token,
+                json!({"name": "   "}).to_string(),
+            ))
             .await
             .unwrap();
 
@@ -725,27 +662,16 @@ mod tests {
 
     #[tokio::test]
     async fn send_message_returns_404_for_unknown_room() {
-        use crate::auth::JwtConfig;
         let token = JwtConfig::test_token("test-user");
 
         let app = build_routes();
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/messages")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::from(
-                        json!({
-                            "roomId": "room_missing",
-                            "sender": "alice",
-                            "text": "hello"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                "POST",
+                "/v1/messages",
+                &token,
+                json!({"roomId": "room_missing", "sender": "alice", "text": "hello"}).to_string(),
+            ))
             .await
             .unwrap();
 
@@ -754,54 +680,32 @@ mod tests {
 
     #[tokio::test]
     async fn get_room_returns_messages_after_send() {
-        use crate::auth::JwtConfig;
         let token = JwtConfig::test_token("test-user");
 
         let app = build_routes();
 
         let create_response = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/rooms")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::from(
-                        json!({
-                            "name": "general"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                "POST",
+                "/v1/rooms",
+                &token,
+                json!({"name": "general"}).to_string(),
+            ))
             .await
             .unwrap();
         assert_eq!(create_response.status(), StatusCode::CREATED);
-        let create_body = axum::body::to_bytes(create_response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let create_payload: Value = serde_json::from_slice(&create_body).unwrap();
-        let room_id = create_payload["id"].as_str().unwrap().to_string();
+        let create_payload = json_body(create_response).await;
+        let room_id = create_payload["id"].as_str().unwrap();
 
         let send_response = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/messages")
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::from(
-                        json!({
-                            "roomId": room_id.clone(),
-                            "sender": "alice",
-                            "text": "hello"
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                "POST",
+                "/v1/messages",
+                &token,
+                json!({"roomId": room_id, "sender": "alice", "text": "hello"}).to_string(),
+            ))
             .await
             .unwrap();
         assert_eq!(send_response.status(), StatusCode::CREATED);
@@ -810,7 +714,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri(format!("/v1/rooms/{}", room_id.clone()))
+                    .uri(format!("/v1/rooms/{room_id}"))
                     .header("authorization", format!("Bearer {}", token))
                     .body(Body::empty())
                     .unwrap(),
@@ -818,10 +722,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(get_response.status(), StatusCode::OK);
-        let get_body = axum::body::to_bytes(get_response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let get_payload: Value = serde_json::from_slice(&get_body).unwrap();
+        let get_payload = json_body(get_response).await;
         assert_eq!(get_payload["id"], room_id);
         assert_eq!(get_payload["messages"].as_array().unwrap().len(), 1);
         assert_eq!(get_payload["messages"][0]["text"], "hello");
@@ -874,15 +775,7 @@ mod tests {
         for (method, path, body) in operations {
             let response = app
                 .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .header("content-type", "application/json")
-                        .header("authorization", format!("Bearer {token}"))
-                        .body(Body::from(body))
-                        .unwrap(),
-                )
+                .oneshot(json_request(method, path, &token, body))
                 .await
                 .unwrap();
 
@@ -891,10 +784,7 @@ mod tests {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "{method} {path}"
             );
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let payload: Value = serde_json::from_slice(&body).unwrap();
+            let payload = json_body(response).await;
             assert_eq!(payload["code"], "UNSUPPORTED_MODE", "{method} {path}");
         }
     }

@@ -16,7 +16,8 @@ use time::OffsetDateTime;
 use tracing::{info, instrument};
 
 use crate::auth::AuthenticatedUser;
-use crate::metrics::{OPERATION_ERRORS_TOTAL, OPERATION_LATENCY, OPERATION_THROUGHPUT_TOTAL};
+use crate::handlers::error_response;
+use crate::metrics::{record_operation_error, record_operation_success};
 
 use super::application::{DeleteMemberDataCommand, PrivacyApplication, PrivacyApplicationError};
 
@@ -97,37 +98,6 @@ fn ok_json<T: Serialize>(val: T) -> Response {
     (StatusCode::OK, Json(val)).into_response()
 }
 
-fn err_json(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
-    #[derive(Serialize)]
-    struct ErrorPayload {
-        error: String,
-        code: String,
-    }
-
-    (
-        status,
-        Json(ErrorPayload {
-            error: msg.into(),
-            code: code.to_string(),
-        }),
-    )
-        .into_response()
-}
-
-fn record_ok(op: &str, started: std::time::Instant) {
-    OPERATION_THROUGHPUT_TOTAL.with_label_values(&[op]).inc();
-    OPERATION_LATENCY
-        .with_label_values(&[op])
-        .observe(started.elapsed().as_secs_f64());
-}
-
-fn record_err(op: &str, kind: &str, started: std::time::Instant) {
-    OPERATION_ERRORS_TOTAL.with_label_values(&[op, kind]).inc();
-    OPERATION_LATENCY
-        .with_label_values(&[op])
-        .observe(started.elapsed().as_secs_f64());
-}
-
 #[instrument(name = "gdpr.export_data", skip(state, user), fields(member_id = %user.member_id))]
 async fn export_data<S>(State(state): State<S>, user: AuthenticatedUser) -> Response
 where
@@ -139,16 +109,16 @@ where
     let export = match state.privacy().export_member_data(&member_id).await {
         Ok(export) => export,
         Err(PrivacyApplicationError::ServiceUnavailable) => {
-            record_err("gdpr_export", "unavailable", started);
-            return err_json(
+            record_operation_error("gdpr_export", "unavailable", started);
+            return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
                 "service unavailable",
             );
         }
         Err(_) => {
-            record_err("gdpr_export", "unexpected", started);
-            return err_json(
+            record_operation_error("gdpr_export", "unexpected", started);
+            return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
                 "An internal error occurred. Please try again later.",
@@ -181,7 +151,7 @@ where
         created_at: export.member.created_at,
     };
 
-    record_ok("gdpr_export", started);
+    record_operation_success("gdpr_export", started);
     info!("GDPR export completed for member: {}", member_id);
 
     ok_json(DataExportResponse {
@@ -217,24 +187,24 @@ where
     {
         Ok(deletion) => deletion,
         Err(PrivacyApplicationError::ConfirmationRequired) => {
-            record_err("gdpr_delete", "validation", started);
-            return err_json(
+            record_operation_error("gdpr_delete", "validation", started);
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 "DELETION_REQUIRED",
                 "Deletion requires explicit confirmation. Set \"confirm\" to true.",
             );
         }
         Err(PrivacyApplicationError::ServiceUnavailable) => {
-            record_err("gdpr_delete", "unavailable", started);
-            return err_json(
+            record_operation_error("gdpr_delete", "unavailable", started);
+            return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
                 "service unavailable",
             );
         }
         Err(PrivacyApplicationError::Unexpected) => {
-            record_err("gdpr_delete", "unexpected", started);
-            return err_json(
+            record_operation_error("gdpr_delete", "unexpected", started);
+            return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
                 "An internal error occurred. Please try again later.",
@@ -242,7 +212,7 @@ where
         }
     };
 
-    record_ok("gdpr_delete", started);
+    record_operation_success("gdpr_delete", started);
     info!(
         "GDPR deletion completed for member: {} ({} messages anonymized, {} rooms removed)",
         member_id, deletion.deleted_items.messages, deletion.deleted_items.rooms_created

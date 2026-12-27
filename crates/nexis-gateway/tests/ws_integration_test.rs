@@ -6,6 +6,7 @@
 //! - Message Routing (rooms, broadcast, @ai mentions)
 //! - Connection Management (reconnect, cleanup)
 
+use axum::extract::ws::Message;
 use futures::{SinkExt, StreamExt};
 use nexis_gateway::auth::JwtConfig;
 use nexis_gateway::connection::{ServerMessage, WebSocketState};
@@ -14,8 +15,8 @@ use nexis_gateway::router::ws_router::RouterState;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
+use tokio::{net::TcpListener, sync::mpsc};
 use tokio_tungstenite::{tungstenite::Message as WsMessage, MaybeTlsStream, WebSocketStream};
 
 /// Helper to generate a test JWT token
@@ -34,8 +35,6 @@ fn auth_message(token: &str) -> String {
     .to_string()
 }
 
-/// Helper to create join room message
-#[allow(dead_code)]
 fn join_room_message(room_id: &str) -> String {
     json!({
         "type": "join_room",
@@ -44,39 +43,22 @@ fn join_room_message(room_id: &str) -> String {
     .to_string()
 }
 
-/// Helper to create leave room message
-#[allow(dead_code)]
-fn leave_room_message(room_id: &str) -> String {
-    json!({
-        "type": "leave_room",
-        "room_id": room_id
-    })
-    .to_string()
-}
-
-/// Helper to create send message
-#[allow(dead_code)]
-fn send_message(room_id: &str, content: &str) -> String {
-    json!({
-        "type": "send_message",
-        "room_id": room_id,
-        "content": content
-    })
-    .to_string()
-}
-
-/// Helper to parse server message
-#[allow(dead_code)]
-fn parse_server_message(text: &str) -> ServerMessage {
-    serde_json::from_str(text).expect("Failed to parse server message")
-}
-
 /// Test WebSocket client wrapper
 struct TestClient {
     ws: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
 }
 
 impl TestClient {
+    async fn start() -> (Self, tokio::task::JoinHandle<()>) {
+        let (addr, handle) = start_test_server().await;
+        (Self::connect(addr).await, handle)
+    }
+
+    async fn authenticate(&mut self, token: &str) -> Option<ServerMessage> {
+        self.send(&auth_message(token)).await;
+        self.recv_message().await
+    }
+
     /// Connect to WebSocket endpoint
     async fn connect(addr: SocketAddr) -> Self {
         let url = format!("ws://{}/ws", addr);
@@ -166,10 +148,7 @@ async fn multi_tenant_core_websocket_rejects_upgrade() {
 
 #[tokio::test]
 async fn ws_connection_established_successfully() {
-    let (addr, _handle) = start_test_server().await;
-
-    // Should be able to connect without immediate error
-    let client = TestClient::connect(addr).await;
+    let (client, _handle) = TestClient::start().await;
 
     // Connection should remain open (no immediate close)
     sleep(Duration::from_millis(100)).await;
@@ -179,13 +158,10 @@ async fn ws_connection_established_successfully() {
 
 #[tokio::test]
 async fn ws_auth_with_valid_token_returns_success() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     let token = generate_test_token("alice", "human");
-    client.send(&auth_message(&token)).await;
-
-    let response = client.recv_message().await;
+    let response = client.authenticate(&token).await;
 
     match response {
         Some(ServerMessage::AuthSuccess {
@@ -203,12 +179,9 @@ async fn ws_auth_with_valid_token_returns_success() {
 
 #[tokio::test]
 async fn ws_auth_with_invalid_token_returns_error() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
-    client.send(&auth_message("invalid_token")).await;
-
-    let response = client.recv_message().await;
+    let response = client.authenticate("invalid_token").await;
 
     match response {
         Some(ServerMessage::AuthError { code, .. }) => {
@@ -222,8 +195,7 @@ async fn ws_auth_with_invalid_token_returns_error() {
 
 #[tokio::test]
 async fn ws_auth_with_expired_token_returns_error() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     // Create an expired token (exp in the past)
     let config = JwtConfig::cached();
@@ -245,9 +217,7 @@ async fn ws_auth_with_expired_token_returns_error() {
     )
     .expect("encode token");
 
-    client.send(&auth_message(&token)).await;
-
-    let response = client.recv_message().await;
+    let response = client.authenticate(&token).await;
 
     match response {
         Some(ServerMessage::AuthError { code, .. }) => {
@@ -261,8 +231,7 @@ async fn ws_auth_with_expired_token_returns_error() {
 
 #[tokio::test]
 async fn ws_message_before_auth_returns_auth_required() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     // Try to send a non-auth message first
     client.send(&join_room_message("room_1")).await;
@@ -283,32 +252,54 @@ async fn ws_message_before_auth_returns_auth_required() {
 
 #[tokio::test]
 async fn ws_join_room_returns_confirmation() {
-    let (addr, _handle) = start_test_server().await;
+    let (addr, handle) = start_test_server().await;
     let mut client = TestClient::connect(addr).await;
-
-    // Authenticate first
     let token = generate_test_token("alice", "human");
-    client.send(&auth_message(&token)).await;
-    let _ = client.recv_message().await; // AuthSuccess
+    assert!(matches!(
+        client.authenticate(&token).await,
+        Some(ServerMessage::AuthSuccess { .. })
+    ));
 
-    // Join room - current implementation may not have full room support
     client.send(&join_room_message("room_1")).await;
+    assert!(matches!(
+        client.recv_message().await,
+        Some(ServerMessage::Error { code: Some(code), .. }) if code == "NOT_FOUND"
+    ));
 
-    // The message will be handled but may return NoResponse
-    // This test verifies the message format is correct
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for name in ["Alpha", "Beta"] {
+        let response = http
+            .post(format!("http://{addr}/v1/rooms"))
+            .bearer_auth(&token)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 201);
+        let room = response.json::<serde_json::Value>().await.unwrap();
+        let id = room["id"].as_str().unwrap();
+        client.send(&join_room_message(id)).await;
+        match client.recv_message().await {
+            Some(ServerMessage::RoomJoined { room_id }) => assert_eq!(room_id, id),
+            other => panic!("Expected confirmation for {name}, got {other:?}"),
+        }
+    }
 
     client.close().await;
+    handle.abort();
 }
 
 #[tokio::test]
 async fn ws_heartbeat_returns_ack() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     // Authenticate first
     let token = generate_test_token("alice", "human");
-    client.send(&auth_message(&token)).await;
-    let _ = client.recv_message().await; // AuthSuccess
+    let _ = client.authenticate(&token).await;
 
     // Send heartbeat
     let heartbeat = json!({
@@ -332,18 +323,14 @@ async fn ws_heartbeat_returns_ack() {
 
 #[tokio::test]
 async fn ws_already_authenticated_error() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     // Authenticate first
     let token = generate_test_token("alice", "human");
-    client.send(&auth_message(&token)).await;
-    let _ = client.recv_message().await; // AuthSuccess
+    let _ = client.authenticate(&token).await;
 
     // Try to authenticate again
-    client.send(&auth_message(&token)).await;
-
-    let response = client.recv_message().await;
+    let response = client.authenticate(&token).await;
 
     match response {
         Some(ServerMessage::Error { code, .. }) => {
@@ -357,13 +344,11 @@ async fn ws_already_authenticated_error() {
 
 #[tokio::test]
 async fn ws_invalid_message_format_returns_error() {
-    let (addr, _handle) = start_test_server().await;
-    let mut client = TestClient::connect(addr).await;
+    let (mut client, _handle) = TestClient::start().await;
 
     // Authenticate first
     let token = generate_test_token("alice", "human");
-    client.send(&auth_message(&token)).await;
-    let _ = client.recv_message().await; // AuthSuccess
+    let _ = client.authenticate(&token).await;
 
     // Send invalid JSON
     client.send("not valid json").await;
@@ -381,231 +366,172 @@ async fn ws_invalid_message_format_returns_error() {
 }
 
 // =============================================================================
-// Connection Management Tests (using WebSocketState)
+// In-memory connection and room tests
 // =============================================================================
 
 #[tokio::test]
-async fn ws_same_user_reconnect_closes_old_connection() {
-    let ws_state = WebSocketState::new();
+async fn websocket_state_routes_messages_and_tracks_connection_lifecycle() {
+    for bob_type in ["human", "ai"] {
+        let state = WebSocketState::new();
+        let hello = Message::Text("hello".into());
+        let broadcast = Message::Text("broadcast".into());
+        assert_eq!(state.connection_count().await, 0);
+        assert!(!state.send_to_user("unknown", hello.clone()).await);
 
-    let (tx1, mut rx1) = tokio::sync::mpsc::channel(16);
-    let (tx2, _rx2) = tokio::sync::mpsc::channel(16);
+        let (alice_tx, mut alice_rx) = mpsc::channel(16);
+        state
+            .add_connection("alice".into(), "human".into(), alice_tx)
+            .await;
+        assert_eq!(state.connection_count().await, 1);
+        assert!(state.send_to_user("alice", hello.clone()).await);
+        assert_eq!(alice_rx.try_recv().unwrap(), hello);
+        assert!(!state.send_to_user("unknown", hello).await);
 
-    // Add first connection
-    ws_state
-        .add_connection("alice".to_string(), "human".to_string(), tx1)
+        let (bob_tx, mut bob_rx) = mpsc::channel(16);
+        state
+            .add_connection("bob".into(), bob_type.into(), bob_tx)
+            .await;
+        assert_eq!(state.connection_count().await, 2);
+
+        state.broadcast(broadcast.clone()).await;
+        for rx in [&mut alice_rx, &mut bob_rx] {
+            assert_eq!(rx.try_recv().unwrap(), broadcast, "Bob is {bob_type}");
+        }
+
+        drop(alice_rx);
+        drop(bob_rx);
+        assert_eq!(state.connection_count().await, 2);
+        state.remove_connection("alice").await;
+        assert_eq!(state.connection_count().await, 1);
+        state.remove_connection("bob").await;
+        assert_eq!(state.connection_count().await, 0);
+    }
+
+    let state = WebSocketState::new();
+    let (original_tx, mut original_rx) = mpsc::channel(16);
+    state
+        .add_connection("alice".into(), "human".into(), original_tx)
         .await;
-    assert_eq!(ws_state.connection_count().await, 1);
+    assert_eq!(state.connection_count().await, 1);
 
-    // Add same user again - should close old connection
-    ws_state
-        .add_connection("alice".to_string(), "human".to_string(), tx2)
+    let (replacement_tx, mut replacement_rx) = mpsc::channel(16);
+    state
+        .add_connection("alice".into(), "human".into(), replacement_tx)
         .await;
-    assert_eq!(ws_state.connection_count().await, 1);
+    assert_eq!(state.connection_count().await, 1);
+    assert!(matches!(original_rx.try_recv(), Ok(Message::Close(_))));
 
-    // Old connection should receive close message
-    let msg = rx1.try_recv();
+    let (closed_tx, _) = mpsc::channel(16);
+    state
+        .add_connection("alice".into(), "human".into(), closed_tx)
+        .await;
+    assert!(matches!(replacement_rx.try_recv(), Ok(Message::Close(_))));
     assert!(
-        matches!(msg, Ok(axum::extract::ws::Message::Close(_))),
-        "Expected Close message, got {:?}",
-        msg
+        !state
+            .send_to_user("alice", Message::Text("closed".into()))
+            .await
     );
+    assert_eq!(state.connection_count().await, 1);
+    state.remove_connection("alice").await;
+    assert_eq!(state.connection_count().await, 0);
+    state.remove_connection("unknown").await;
+    assert_eq!(state.connection_count().await, 0);
 }
 
 #[tokio::test]
-async fn ws_disconnect_removes_from_state() {
-    let ws_state = WebSocketState::new();
-    let (tx, _) = tokio::sync::mpsc::channel(16);
-
-    ws_state
-        .add_connection("alice".to_string(), "human".to_string(), tx)
-        .await;
-    assert_eq!(ws_state.connection_count().await, 1);
-
-    ws_state.remove_connection("alice").await;
-    assert_eq!(ws_state.connection_count().await, 0);
-
-    // Removing non-existent should not panic
-    ws_state.remove_connection("unknown").await;
-    assert_eq!(ws_state.connection_count().await, 0);
-}
-
-#[tokio::test]
-async fn ws_send_to_specific_user() {
-    let ws_state = WebSocketState::new();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-
-    ws_state
-        .add_connection("alice".to_string(), "human".to_string(), tx)
-        .await;
-
-    let sent = ws_state
-        .send_to_user(
-            "alice",
-            axum::extract::ws::Message::Text("hello".to_string().into()),
-        )
-        .await;
-    assert!(sent);
-
-    let msg = rx.try_recv();
-    assert!(matches!(msg, Ok(axum::extract::ws::Message::Text(t)) if t == "hello"));
-
-    // Send to unknown user should return false
-    let sent = ws_state
-        .send_to_user(
-            "unknown",
-            axum::extract::ws::Message::Text("hello".to_string().into()),
-        )
-        .await;
-    assert!(!sent);
-}
-
-#[tokio::test]
-async fn ws_broadcast_to_all_connections() {
-    let ws_state = WebSocketState::new();
-    let (tx1, mut rx1) = tokio::sync::mpsc::channel(16);
-    let (tx2, mut rx2) = tokio::sync::mpsc::channel(16);
-
-    ws_state
-        .add_connection("alice".to_string(), "human".to_string(), tx1)
-        .await;
-    ws_state
-        .add_connection("bob".to_string(), "human".to_string(), tx2)
-        .await;
-
-    ws_state
-        .broadcast(axum::extract::ws::Message::Text(
-            "broadcast".to_string().into(),
-        ))
-        .await;
-
-    let msg1 = rx1.try_recv();
-    let msg2 = rx2.try_recv();
-
-    assert!(matches!(msg1, Ok(axum::extract::ws::Message::Text(t)) if t == "broadcast"));
-    assert!(matches!(msg2, Ok(axum::extract::ws::Message::Text(t)) if t == "broadcast"));
-}
-
-// =============================================================================
-// Room & Broadcast Tests (using RouterState)
-// =============================================================================
-
-#[tokio::test]
-async fn router_join_and_leave_room() {
+async fn router_delivers_to_each_room_recipient_except_the_sender() {
     let router = RouterState::new();
-    let (tx, _) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx).await;
-
-    // Join room
-    let joined = router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    assert!(joined);
-    assert_eq!(router.room_member_count(&"room_1".to_string()).await, 1);
-
-    let rooms: Vec<String> = router.member_rooms(&"alice".to_string()).await;
-    assert!(rooms.contains(&"room_1".to_string()));
-
-    // Leave room
-    let left = router
-        .leave_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    assert!(left);
-    assert_eq!(router.room_member_count(&"room_1".to_string()).await, 0);
+    let [alice, bob, charlie] = ["alice", "bob", "charlie"].map(str::to_owned);
+    let room = String::from("room_1");
+    let mut receivers = Vec::new();
+    for member in [&alice, &bob, &charlie] {
+        let (tx, rx) = mpsc::channel(16);
+        router.register_connection(member.clone(), tx).await;
+        assert!(router.join_room(member, &room).await);
+        receivers.push(rx);
+        assert_eq!(router.room_member_count(&room).await, receivers.len());
+        for payload in ["hello room", "hello"] {
+            assert_eq!(
+                router.broadcast_to_room(&room, &alice, payload).await,
+                receivers.len() - 1
+            );
+            assert_eq!(
+                receivers[0].try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            );
+            for rx in &mut receivers[1..] {
+                assert_eq!(rx.try_recv().unwrap(), Message::Text(payload.into()));
+            }
+        }
+    }
 }
 
 #[tokio::test]
-async fn router_broadcast_to_room_excludes_sender() {
+async fn router_sends_direct_messages_and_rejects_unknown_members() {
     let router = RouterState::new();
-    let (tx1, mut rx1) = tokio::sync::mpsc::channel(16);
-    let (tx2, mut rx2) = tokio::sync::mpsc::channel(16);
-    let (tx3, mut rx3) = tokio::sync::mpsc::channel(16);
+    let (tx, mut rx) = mpsc::channel(16);
+    let alice = String::from("alice");
+    router.register_connection(alice.clone(), tx).await;
+    assert_eq!(router.connection_count().await, 1);
 
-    router.register_connection("alice".to_string(), tx1).await;
-    router.register_connection("bob".to_string(), tx2).await;
-    router.register_connection("charlie".to_string(), tx3).await;
+    assert!(router.send_to_member(&alice, "direct message").await);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Message::Text("direct message".into())
+    );
+    assert!(
+        !router
+            .send_to_member(&String::from("unknown"), "message")
+            .await
+    );
 
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"bob".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"charlie".to_string(), &"room_1".to_string())
-        .await;
-
-    // Broadcast from alice - bob and charlie should receive, alice should not
-    let sent = router
-        .broadcast_to_room(&"room_1".to_string(), &"alice".to_string(), "hello room")
-        .await;
-    assert_eq!(sent, 2);
-
-    // Alice should not receive her own message
-    let alice_msg = tokio::time::timeout(Duration::from_millis(50), rx1.recv()).await;
-    assert!(alice_msg.is_err() || alice_msg.unwrap().is_none());
-
-    // Bob should receive
-    let bob_msg = tokio::time::timeout(Duration::from_millis(50), rx2.recv())
-        .await
-        .expect("Bob should receive")
-        .expect("Should have message");
-    assert!(matches!(bob_msg, axum::extract::ws::Message::Text(t) if t == "hello room"));
-
-    // Charlie should receive
-    let charlie_msg = tokio::time::timeout(Duration::from_millis(50), rx3.recv())
-        .await
-        .expect("Charlie should receive")
-        .expect("Should have message");
-    assert!(matches!(charlie_msg, axum::extract::ws::Message::Text(t) if t == "hello room"));
-}
-
-#[tokio::test]
-async fn router_unregister_leaves_all_rooms() {
-    let router = RouterState::new();
-    let (tx, _) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx).await;
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"alice".to_string(), &"room_2".to_string())
-        .await;
-
-    assert_eq!(router.room_count().await, 2);
-
-    router.unregister_connection(&"alice".to_string()).await;
-
-    // Empty rooms are removed
-    assert_eq!(router.room_count().await, 0);
+    router.unregister_connection(&alice).await;
     assert_eq!(router.connection_count().await, 0);
 }
 
 #[tokio::test]
-async fn router_send_to_member() {
+async fn router_leaves_and_unregisters_room_members() {
     let router = RouterState::new();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let [alice, bob] = ["alice", "bob"].map(str::to_owned);
+    let [first, second, third] = ["room_1", "room_2", "room_3"].map(str::to_owned);
+    let (tx, _) = mpsc::channel(16);
+    router.register_connection(alice.clone(), tx).await;
 
-    router.register_connection("alice".to_string(), tx).await;
+    assert!(router.join_room(&alice, &first).await);
+    assert_eq!(router.room_member_count(&first).await, 1);
+    assert_eq!(router.member_rooms(&alice).await, ["room_1"]);
+    assert!(router.leave_room(&alice, &first).await);
+    assert_eq!(router.room_member_count(&first).await, 0);
 
-    let sent = router
-        .send_to_member(&"alice".to_string(), "direct message")
-        .await;
-    assert!(sent);
+    for room in [&first, &second, &third] {
+        router.join_room(&alice, room).await;
+    }
+    let mut rooms = router.member_rooms(&alice).await;
+    rooms.sort();
+    assert_eq!(rooms, ["room_1", "room_2", "room_3"]);
+    router.join_room(&alice, &first).await;
+    assert_eq!(router.room_member_count(&first).await, 1);
 
-    let msg = tokio::time::timeout(Duration::from_millis(50), rx.recv())
-        .await
-        .expect("Should receive")
-        .expect("Should have message");
-    assert!(matches!(msg, axum::extract::ws::Message::Text(t) if t == "direct message"));
+    router.leave_room(&alice, &second).await;
+    let mut rooms = router.member_rooms(&alice).await;
+    rooms.sort();
+    assert_eq!(rooms, ["room_1", "room_3"]);
+    assert_eq!(router.room_count().await, 2);
 
-    // Send to unknown member
-    let sent = router
-        .send_to_member(&"unknown".to_string(), "message")
-        .await;
-    assert!(!sent);
+    router.unregister_connection(&alice).await;
+    assert_eq!(router.room_count().await, 0);
+    assert_eq!(router.connection_count().await, 0);
+
+    for member in [&alice, &bob] {
+        let (tx, _) = mpsc::channel(16);
+        router.register_connection(member.clone(), tx).await;
+        router.join_room(member, &first).await;
+    }
+    assert_eq!(router.room_count().await, 1);
+    for member in [&alice, &bob] {
+        router.leave_room(member, &first).await;
+    }
+    assert_eq!(router.room_count().await, 0);
 }
 
 // =============================================================================
@@ -646,121 +572,4 @@ fn ai_extract_prompt_preserves_case() {
     let result = AiHandler::extract_prompt("@airplane is cool @ai but this is removed");
     assert!(result.contains("@airplane"));
     // Note: @ai (standalone) should be removed, @airplane should be preserved
-}
-
-// =============================================================================
-// Edge Cases & Boundary Conditions
-// =============================================================================
-
-#[tokio::test]
-async fn ws_multiple_users_same_room() {
-    let router = RouterState::new();
-    let (tx1, _rx1) = tokio::sync::mpsc::channel(16);
-    let (tx2, _rx2) = tokio::sync::mpsc::channel(16);
-    let (tx3, _rx3) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx1).await;
-    router.register_connection("bob".to_string(), tx2).await;
-    router.register_connection("charlie".to_string(), tx3).await;
-
-    // All join the same room
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"bob".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"charlie".to_string(), &"room_1".to_string())
-        .await;
-
-    assert_eq!(router.room_member_count(&"room_1".to_string()).await, 3);
-
-    // Broadcast from alice - 2 others should receive
-    let sent = router
-        .broadcast_to_room(&"room_1".to_string(), &"alice".to_string(), "hello")
-        .await;
-    assert_eq!(sent, 2);
-}
-
-#[tokio::test]
-async fn ws_user_in_multiple_rooms() {
-    let router = RouterState::new();
-    let (tx, _) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx).await;
-
-    // Join multiple rooms
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"alice".to_string(), &"room_2".to_string())
-        .await;
-    router
-        .join_room(&"alice".to_string(), &"room_3".to_string())
-        .await;
-
-    let rooms: Vec<String> = router.member_rooms(&"alice".to_string()).await;
-    assert_eq!(rooms.len(), 3);
-    assert!(rooms.contains(&"room_1".to_string()));
-    assert!(rooms.contains(&"room_2".to_string()));
-    assert!(rooms.contains(&"room_3".to_string()));
-
-    // Leave one room
-    router
-        .leave_room(&"alice".to_string(), &"room_2".to_string())
-        .await;
-    let rooms: Vec<String> = router.member_rooms(&"alice".to_string()).await;
-    assert_eq!(rooms.len(), 2);
-    assert!(!rooms.contains(&"room_2".to_string()));
-}
-
-#[tokio::test]
-async fn ws_rejoin_same_room() {
-    let router = RouterState::new();
-    let (tx, _) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx).await;
-
-    // Join room twice
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-
-    // Should still have 1 member (idempotent)
-    assert_eq!(router.room_member_count(&"room_1".to_string()).await, 1);
-}
-
-#[tokio::test]
-async fn ws_empty_room_is_removed() {
-    let router = RouterState::new();
-    let (tx1, _) = tokio::sync::mpsc::channel(16);
-    let (tx2, _) = tokio::sync::mpsc::channel(16);
-
-    router.register_connection("alice".to_string(), tx1).await;
-    router.register_connection("bob".to_string(), tx2).await;
-
-    router
-        .join_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .join_room(&"bob".to_string(), &"room_1".to_string())
-        .await;
-
-    assert_eq!(router.room_count().await, 1);
-
-    // Both leave
-    router
-        .leave_room(&"alice".to_string(), &"room_1".to_string())
-        .await;
-    router
-        .leave_room(&"bob".to_string(), &"room_1".to_string())
-        .await;
-
-    // Empty room should be removed
-    assert_eq!(router.room_count().await, 0);
 }

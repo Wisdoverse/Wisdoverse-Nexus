@@ -1,52 +1,40 @@
+#[path = "common/http.rs"]
+mod http;
+
 use axum::{
     body::{to_bytes, Body},
     http::{header, Request},
     response::Response,
     Router,
 };
+use http::{auth_header, send};
 use nexis_gateway::{
     build_routes,
     collaboration::{
         CollaborationRateLimitKey, CollaborationRateLimitPolicy, CollaborationRateLimitScope,
     },
-    JwtConfig,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 const SUBJECT: &str = "collab-integration-user";
 const START: &str = "2026-03-04T10:00:00Z";
 const END: &str = "2026-03-04T11:00:00Z";
 
-fn auth_header(subject: &str) -> String {
-    let token = JwtConfig::cached()
-        .generate_token(subject, "human")
-        .unwrap();
-    format!("Bearer {token}")
-}
-
 fn request(method: &str, path: &str, body: impl Into<Body>) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(format!("/v1/collaboration/{path}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, auth_header(SUBJECT))
-        .header("x-api-version", "1")
-        .body(body.into())
-        .unwrap()
-}
-
-async fn send(app: &Router, request: Request<Body>, status: u16) -> Response {
-    let path = request.uri().clone();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), status, "{path}");
-    response
+    http::request(
+        method,
+        &format!("/v1/collaboration/{path}"),
+        &auth_header(SUBJECT),
+    )
+    .header(header::CONTENT_TYPE, "application/json")
+    .header("x-api-version", "1")
+    .body(body.into())
+    .unwrap()
 }
 
 async fn json_body(response: Response) -> Value {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    http::json_body(response).await
 }
 
 async fn post(app: &Router, path: &str, body: Value, status: u16) -> Value {
@@ -64,7 +52,7 @@ fn created_id<'a>(payload: &'a Value, field: &str, prefix: &str) -> &'a str {
 }
 
 #[tokio::test]
-async fn collaboration_document_request_response_cycle() {
+async fn collaboration_round_trips_path_ids() {
     let app = build_routes();
     let created = post(
         &app,
@@ -73,32 +61,62 @@ async fn collaboration_document_request_response_cycle() {
         201,
     )
     .await;
-    let document_id = created_id(&created, "document_id", "doc_");
+    let created_document_id = created_id(&created, "document_id", "doc_");
     assert_eq!(
         created,
-        json!({"document_id": document_id, "title": "Integration Doc"})
+        json!({"document_id": created_document_id, "title": "Integration Doc"})
     );
 
-    let synced = post(
-        &app,
-        &format!("documents/{document_id}/sync"),
-        json!({"content": " Hello from integration test ", "document_id": "ignored"}),
-        200,
-    )
-    .await;
-    assert_eq!(
-        synced,
-        json!({"document_id": document_id, "content": "Hello from integration test"})
-    );
-
-    let mut get = request(
-        "GET",
-        &format!("documents/{document_id}/content"),
-        Body::empty(),
-    );
-    get.headers_mut().remove(header::CONTENT_TYPE);
-    let read = json_body(send(&app, get, 200).await).await;
-    assert_eq!(read, json!({"document_id": document_id, "content": ""}));
+    let max_id: &str = &"Aa0_-Zz9".repeat(16);
+    for (room_id, document_id, task_id) in [
+        ("R", "d", "7"),
+        ("room_123", created_document_id, "task_123"),
+        (max_id, max_id, max_id),
+    ] {
+        let cases = [
+            (
+                format!("meetings/rooms/{room_id}/join"),
+                Some(json!({"user_id": " user-123 ", "room_id": "ignored"})),
+                json!({"room_id": room_id, "user_id": "user-123"}),
+            ),
+            (
+                format!("meetings/rooms/{room_id}/leave"),
+                Some(json!({"user_id": "user-123"})),
+                json!({"room_id": room_id, "user_id": "user-123"}),
+            ),
+            (
+                format!("documents/{document_id}/sync"),
+                Some(json!({"content": " Hello from integration test ", "document_id": "ignored"})),
+                json!({"document_id": document_id, "content": "Hello from integration test"}),
+            ),
+            (
+                format!("documents/{document_id}/content"),
+                None,
+                json!({"document_id": document_id, "content": ""}),
+            ),
+            (
+                format!("tasks/{task_id}/assign"),
+                Some(json!({"assignee_id": " user-123 ", "task_id": "ignored"})),
+                json!({"task_id": task_id, "assignee_id": "user-123"}),
+            ),
+            (
+                format!("tasks/{task_id}/complete"),
+                Some(Value::Null),
+                json!({"task_id": task_id, "status": "completed"}),
+            ),
+        ];
+        for (path, body, expected) in cases {
+            let response = match body {
+                Some(body) => post(&app, &path, body, 200).await,
+                None => {
+                    let mut get = request("GET", &path, Body::empty());
+                    get.headers_mut().remove(header::CONTENT_TYPE);
+                    json_body(send(&app, get, 200).await).await
+                }
+            };
+            assert_eq!(response, expected, "{path}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -136,39 +154,18 @@ async fn collaboration_creates_meeting_rooms_tasks_and_calendar_events() {
 }
 
 #[tokio::test]
-async fn collaboration_returns_participant_assignment_completion_and_conflict_results() {
+async fn collaboration_checks_calendar_conflicts() {
     let app = build_routes();
-    let cases = [
-        (
-            "meetings/rooms/room_123/join",
-            json!({"user_id": " user-123 ", "room_id": "ignored"}),
-            json!({"room_id": "room_123", "user_id": "user-123"}),
-        ),
-        (
-            "meetings/rooms/room_123/leave",
-            json!({"user_id": "user-123"}),
-            json!({"room_id": "room_123", "user_id": "user-123"}),
-        ),
-        (
-            "tasks/task_123/assign",
-            json!({"assignee_id": " user-123 ", "task_id": "ignored"}),
-            json!({"task_id": "task_123", "assignee_id": "user-123"}),
-        ),
-        (
-            "tasks/task_123/complete",
-            Value::Null,
-            json!({"task_id": "task_123", "status": "completed"}),
-        ),
-        (
+    assert_eq!(
+        post(
+            &app,
             "calendar/conflicts",
             json!({"starts_at": START, "ends_at": END}),
-            json!({"has_conflicts": false}),
-        ),
-    ];
-
-    for (path, body, expected) in cases {
-        assert_eq!(post(&app, path, body, 200).await, expected, "{path}");
-    }
+            200,
+        )
+        .await,
+        json!({"has_conflicts": false})
+    );
 }
 
 #[tokio::test]

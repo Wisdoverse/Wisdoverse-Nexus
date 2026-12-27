@@ -265,6 +265,8 @@ jobs:
           cache-key: durable-storage-tests
       - name: Lint the PostgreSQL gateway feature
         run: cargo clippy --locked -p nexis-gateway --features persistence-sqlx --all-targets -- -D warnings
+      - name: Check room metrics with unavailable storage
+        run: cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration
       - name: Run migrations and commit-failure tests
         env:
           NEXIS_TEST_DATABASE_URL: postgres://nexis:${{ github.run_id }}-${{ github.run_attempt }}@127.0.0.1:${{ job.services.postgres.ports[5432] }}/nexis

@@ -11,6 +11,7 @@ use nexis_protocol::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthenticatedUser;
+use crate::handlers::error_response;
 
 use super::application::{
     AssignTaskCommand, CollaborationApplication, CollaborationApplicationError,
@@ -123,12 +124,6 @@ struct ConflictCheckResponse {
     has_conflicts: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct CollaborationErrorResponse {
-    error: String,
-    code: &'static str,
-}
-
 #[derive(Debug, Clone)]
 enum CollaborationError {
     BadRequest(String),
@@ -138,20 +133,20 @@ enum CollaborationError {
 
 impl IntoResponse for CollaborationError {
     fn into_response(self) -> Response {
-        let (status, code, error) = match self {
-            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", message),
+        let (status, code, error) = match &self {
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", message.as_str()),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "UNAUTHORIZED",
-                "Missing or invalid authorization token".to_string(),
+                "Missing or invalid authorization token",
             ),
             Self::InvalidApiVersion => (
                 StatusCode::BAD_REQUEST,
                 "INVALID_API_VERSION",
-                "X-API-Version header is required and must be set to '1'".to_string(),
+                "X-API-Version header is required and must be set to '1'",
             ),
         };
-        (status, Json(CollaborationErrorResponse { error, code })).into_response()
+        error_response(status, code, error)
     }
 }
 

@@ -136,9 +136,15 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #166 | A single scan and drain selects the same prefix as repeated front removal and keeps the last old message. | Rust finite enumeration and the `context_window_eviction.smt2` model, including a two-message window counterexample. |
 | #169 | Room handler availability counts successful and unavailable completions. Zero counted traffic produces no ratio. | Promtool 2.48.0 runs 64 generated counter cases and five existing fixed cases. |
 | #171 | Registry lookup returns the exact requested version or confirms its absence. Invalid replies and temporary failures stop the lookup. | The SDK release tests check 52 generated version maps and 17 invalid or failed responses. |
+| #196 | Each sampled request exports one root HTTP span with its own correlation ID. Query values stay out of the export. | A loopback collector checks three requests after the gateway handles SIGTERM. |
 
 The #169 cases cover all seven counted room operations, ignored traffic, and ratios around the 5% alert threshold.
 Removing the positive-denominator guard in a temporary rule copy produced NaN in two fixed and 15 generated zero-traffic cases.
+The gateway test also checks every operation counter after each success and each HTTP 503 response.
+It closes a lazy PostgreSQL pool before the first query. This exercises the handler error path without a live database.
+Run `cargo test --locked -p nexis-gateway --features persistence-sqlx --test api_integration`.
+Run the #196 process test on Unix with `cargo test --locked -p nexis-gateway --features otel --test otel_integration`.
+
 The #171 cases use synthetic responses and cover every insertion position among one to eight other versions.
 Returning the first version when the requested version was absent caused the lookup property to fail in a temporary copy.
 The registry cases require no live npm service.
@@ -277,6 +283,14 @@ The full measurement schedules 50 writes, ten room lists and ten history reads p
 The 1 KiB message text includes a unique sequence number.
 The harness starts from empty rooms and retains warm-up writes. History reads include the full room history.
 The full run schedules 105,000 writes, including warm-up. It uses no retries or background deletions.
+
+Report version 2 includes JSON decoding and response validation in HTTP read latency.
+Each room list must show the subscriber's one fixture room. History must contain every write acknowledged
+before the read started. It can also contain concurrent and unacknowledged writes.
+The runner checks the room, sender, text, unique IDs and sequence numbers, and each ID known at validation time.
+It does not infer append order from acknowledgement order.
+An invalid HTTP 200 counts as `invalid_read_response` and stays in both denominators.
+Version 1 checked read status alone. Keep its results separate.
 
 The schedule uses absolute times and a 160-request in-flight limit.
 It reports late launches and counts each expired or capacity-limited slot in the planned total.

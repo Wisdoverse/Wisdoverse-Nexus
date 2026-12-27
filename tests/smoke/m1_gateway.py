@@ -152,8 +152,16 @@ async def protocol_checks(base: str, ws_url: str, tokens: dict[str, str], secret
             retry_ack = await receive(observer, "message_accepted")
             assert retry_ack["message_id"] == ack["message_id"]
             history = await http.get(f"/v1/rooms/{room_id}/messages", headers=owner)
-            validate("/v1/rooms/{id}/messages", "get", 200, history.json())
-            assert [item["id"] for item in history.json()] == [message["id"], ack["message_id"]]
+            rows = history.json()
+            validate("/v1/rooms/{id}/messages", "get", 200, rows)
+            details = await http.get(f"/v1/rooms/{room_id}", headers=owner)
+            assert details.status_code == history.status_code == 200
+            assert rows == details.json()["messages"] == [
+                {"id": message["id"], "roomId": room_id, "sender": "m1-peer", "text": "HTTP to WS"},
+                {"id": ack["message_id"], "roomId": room_id, "sender": "m1-owner",
+                 "text": "WS to HTTP", "reply_to": message["id"]},
+            ]
+            assert message == rows[0]
             passed("WebSocket commit/retry acknowledgements match ordered HTTP history and reply references")
             await observer.send(json.dumps({"type": "heartbeat", "timestamp": 123}))
             heartbeat = await receive(observer, "heartbeat_ack")
