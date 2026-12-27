@@ -164,6 +164,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The HTTP rate limiter now counts whole tokens with integer arithmetic.
+  It rounds down after multiplication and caps refills without overflowing.
+  [HTTP request limits](docs/en/guides/roadmap-execution.md#http-request-limits)
+
 - The gateway logs its listening address after a successful bind.
   When the configured port is zero, the log now shows the port assigned by the operating system.
   On Unix, the gateway registers both shutdown signals before it starts listening.

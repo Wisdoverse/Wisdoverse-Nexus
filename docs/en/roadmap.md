@@ -195,7 +195,8 @@ Two local M2 attempts reached the 45-second client limit, first on mobile and th
 A repeat with the Node.js compilation cache passed with the same limit and gateway binary.
 PR #221 passed 24 M1 groups and 158 M2 checks, including authenticated CLI requests and join response ordering.
 
-Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The rate-limit properties exercise thresholds and keys at the domain boundary. HTTP throttling remains unverified by these properties.
+Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The collaboration tests cover subject keys and thresholds in the domain.
+A separate [HTTP limit test](guides/roadmap-execution.md#http-request-limits) checks the gateway response and retry delay after a client uses its initial token.
 [Historical change](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/150)
 
 Three gates still need evidence. The human pilot requires at least five

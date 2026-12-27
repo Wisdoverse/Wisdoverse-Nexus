@@ -236,6 +236,28 @@ The inventory separates configuration and dependency checks from properties.
 A matching tree establishes the final file contents. It does not show that a test exercises each intermediate change.
 For example, the #197 CI matrix reruns the gateway suites under custom claims. It supplies no separate proof of fixture isolation.
 
+### HTTP request limits
+
+The gateway applies one token bucket per client key to the `/v1` routes.
+The collaboration domain checks a separate subject policy.
+Its integration test expects HTTP 201 on all three task requests.
+
+Commit `82663c4` divided the rate by the window before multiplying by elapsed seconds.
+At 84 requests per minute, floating-point arithmetic produced 62 whole tokens after 45 seconds. The exact count is 63.
+Adding tokens before applying the capacity limit could also overflow a 32-bit counter.
+
+For a positive window `w`, the bucket earns `floor(elapsed × rate / w)` tokens.
+The product of a 64-bit duration and a 32-bit rate fits in 128 bits.
+Saturating the sum at the 32-bit maximum preserves the smaller capacity limit.
+Only a positive refill moves the clock. Each successful request then consumes one token.
+The map grants exclusive access to the entry throughout this update.
+
+Run `cargo test --locked -p nexis-gateway --lib rate_limit`.
+The tests check 6,100 rate and time combinations, clock rollback and the maximum counter value.
+A router test gives one client a single token and disables refills.
+The second session request returns HTTP 429 with the same retry delay in the header and body.
+The health route still returns HTTP 200. This test covers one process and excludes proxy behavior.
+
 ### Connection pool capacity
 
 The old managers stored a connection and its permit under separate locks.
