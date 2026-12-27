@@ -79,4 +79,52 @@ test.describe('Auth + Rooms flow', () => {
     expect(sessionAuthorization).toBe('Bearer invalid-token')
     expect(roomsRequested).toBe(false)
   })
+
+  test('room controls and member details are reachable on a narrow screen', async ({ page }) => {
+    const viewport = { width: 390, height: 844 }
+    await page.setViewportSize(viewport)
+
+    const member = {
+      id: 'member-1',
+      name: 'Ada Test',
+      email: 'ada.member@example.test',
+      role: 'member',
+      joinedAt: '2025-01-15T12:00:00Z',
+    }
+    await page.route('**/api/v1/auth/session', (route) => route.fulfill({
+      json: {
+        memberId: member.id,
+        memberType: 'human',
+        expiresAt: Date.now() + 60_000,
+        refreshSupported: false,
+      },
+    }))
+    await page.route('**/api/v1/rooms', (route) => route.fulfill({ json: { rooms: [], total: 0 } }))
+    await page.route('**/api/v1/members', (route) => route.fulfill({ json: [member] }))
+
+    await page.goto('/login')
+    await page.getByLabel('Token').fill('test-token')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByText('No rooms yet. Create one to get started!')).toBeVisible()
+    await page.getByRole('button', { name: 'Create Room' }).click()
+
+    const navigation = page.getByRole('navigation')
+    const membersLink = navigation.getByRole('link', { name: 'Members' })
+    await Promise.all([
+      ...['Rooms', 'Members', 'Search'].map((name) => navigation.getByRole('link', { name })),
+      page.getByPlaceholder('Room name'),
+      page.getByRole('button', { name: 'Create', exact: true }),
+    ].map((control) => expect(control).toBeInViewport({ ratio: 1 })))
+
+    await membersLink.click()
+    const table = page.getByRole('table')
+    const nameCell = table.getByRole('cell', { name: member.name })
+    await expect(nameCell).toBeInViewport({ ratio: 1 })
+    await expect(table.getByRole('cell', { name: member.email })).toBeInViewport({ ratio: 1 })
+    await nameCell.hover()
+    await page.mouse.wheel(viewport.width, 0)
+    const joinedDate = await page.evaluate((joinedAt) => new Date(joinedAt).toLocaleDateString(), member.joinedAt)
+    await expect(table.getByRole('cell', { name: member.role, exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(table.getByRole('cell', { name: joinedDate })).toBeInViewport({ ratio: 1 })
+  })
 })
