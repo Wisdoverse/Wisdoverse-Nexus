@@ -108,7 +108,7 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
             return respond
 
         workload = self.workload(transport(0), transport(1))
-        async with asyncio.TaskGroup() as tasks:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
             held = tasks.create_task(self.request(workload, "write", 0))
             await started[0].wait()
             cancelled = tasks.create_task(self.request(workload, "write", 1))
@@ -195,7 +195,7 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
         slots = workload.writes // ROOMS
         sub = Subscriber(0, 0, frames(), array("d", [0]) * slots, [None] * slots)
         workload.subscribers.append(sub)
-        async with asyncio.TaskGroup() as tasks:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
             tasks.create_task(self.request(workload, "write", 0))
             await warmup_started.wait()
             await self.request(workload, "write", ROOMS)
@@ -309,38 +309,38 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
             ("concurrent ACK must match if present", 201, True, "wrong", False),
             ("unacknowledged write may appear", 503, True, "correct", True),
         ):
-            with self.subTest(label=label):
-                pending, prior = self.message(0), self.message(ROOMS)
-                write_started, read_started = asyncio.Event(), asyncio.Event()
-                finish_write, finish_read = asyncio.Event(), asyncio.Event()
+            pending, prior = self.message(0), self.message(ROOMS)
+            write_started, read_started = asyncio.Event(), asyncio.Event()
+            finish_write, finish_read = asyncio.Event(), asyncio.Event()
 
-                async def respond(request):
-                    if request.method == "POST":
-                        if prior["text"].encode() in request.content:
-                            return httpx.Response(201, json=prior)
-                        write_started.set()
-                        await finish_write.wait()
-                        return httpx.Response(ack_status, json=pending)
-                    read_started.set()
-                    await finish_read.wait()
-                    body = [prior]
-                    if include is not None:
-                        body.insert(0, dict(pending, id="wrong") if include == "wrong" else pending)
-                    return httpx.Response(200, json=body)
+            async def respond(request):
+                if request.method == "POST":
+                    if prior["text"].encode() in request.content:
+                        return httpx.Response(201, json=prior)
+                    write_started.set()
+                    await finish_write.wait()
+                    return httpx.Response(ack_status, json=pending)
+                read_started.set()
+                await finish_read.wait()
+                body = [prior]
+                if include is not None:
+                    body.insert(0, dict(pending, id="wrong") if include == "wrong" else pending)
+                return httpx.Response(200, json=body)
 
-                workload = self.workload(respond, respond)
-                async with asyncio.TaskGroup() as tasks:
-                    write = tasks.create_task(self.request(workload, "write", 0))
-                    await write_started.wait()
-                    await self.request(workload, "write", ROOMS)
-                    read = tasks.create_task(self.request(workload, "history", 1))
-                    await read_started.wait()
-                    if wait_for_ack:
-                        finish_write.set()
-                        await write
-                    finish_read.set()
-                    report = await read
+            workload = self.workload(respond, respond)
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                write = tasks.create_task(self.request(workload, "write", 0))
+                await write_started.wait()
+                await self.request(workload, "write", ROOMS)
+                read = tasks.create_task(self.request(workload, "history", 1))
+                await read_started.wait()
+                if wait_for_ack:
                     finish_write.set()
+                    await write
+                finish_read.set()
+                report = await read
+                finish_write.set()
+            with self.subTest(label=label):
                 self.assertEqual(report["outcomes"], {"success" if valid else "invalid_read_response": 1})
 
     async def test_malformed_write_ack_keeps_its_own_outcome(self):
