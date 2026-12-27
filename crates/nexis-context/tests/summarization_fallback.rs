@@ -74,4 +74,20 @@ async fn summarize_overflow_without_a_summarizer_or_after_a_failure() {
             );
         }
     }
+
+    #[cfg(feature = "metrics")]
+    {
+        use nexis_context::metrics::CONTEXT_WINDOW_UTILIZATION as utilization;
+
+        let before = utilization.get_sample_count();
+        for capacity in [0, 1, 256, 257] {
+            let manager = ContextManager::new(ContextWindow::new(capacity));
+            manager
+                .add_message_by_room("room", Message::user("seed".into()))
+                .await
+                .unwrap();
+        }
+        assert!(utilization.get_sample_sum().is_finite());
+        assert_eq!(utilization.get_sample_count(), before + 1);
+    }
 }

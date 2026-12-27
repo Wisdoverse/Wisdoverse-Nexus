@@ -63,6 +63,11 @@ versions. Breaking changes must be called out in release notes.
 - In-memory room authorization and listings look up invited members directly.
   Invitations and member erasure use the same per-room membership sets.
 - Context window truncation removes the oldest message prefix in one pass.
+- Legacy chat mentions copy only the recent messages selected for the prompt.
+  [Mention measurements](docs/en/performance/benchmark-report.md#legacy-chat-mentions)
+
+- The context manager tracks token totals as messages arrive. Large conversations
+  avoid repeated scans. [Context measurements](docs/en/performance/benchmark-report.md#filling-a-context-window)
 - GitHub release notes record the signed gateway digest and the verified npm SDK version, integrity, and source.
 - In-memory rooms now use a per-room index to resolve explicit assistant sources and reply targets. Long room histories retain their original ordering.
 - In-memory room message writes remove expired retry keys in acceptance order.
@@ -152,6 +157,11 @@ versions. Breaking changes must be called out in release notes.
   request size limits and proxy assumptions if you set them explicitly.
 
 ### Fixed
+
+- Token totals saturate at the platform maximum. The context manager skips
+  utilization samples when reserved tokens leave zero capacity.
+- A deleted room context can receive messages again. Cancelling a pending
+  summary preserves its original messages.
 
 - The interactive WebSocket CLI now waits for room acknowledgements and sends
   messages in the gateway format. Leaving the selected room or failing to

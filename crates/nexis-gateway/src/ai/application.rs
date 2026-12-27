@@ -89,7 +89,10 @@ impl AiApplication {
         sender_id: &str,
         original_message: &str,
     ) -> Option<AiResponse> {
-        let context_messages = self.assemble_context(room_id).await;
+        let context_messages = self
+            .context_manager
+            .get_recent_by_room(room_id, self.config.max_context_messages)
+            .await;
         let provider = self.provider_registry.get_default().await?;
 
         debug!(
@@ -137,15 +140,9 @@ impl AiApplication {
 
     /// Add a message to the room's context.
     pub async fn add_to_context(&self, room_id: &str, role: MessageRole, content: String) {
-        let message = match role {
-            MessageRole::User => ContextMessage::user(content),
-            MessageRole::Assistant => ContextMessage::assistant(content),
-            MessageRole::System => ContextMessage::system(content),
-        };
-
         if let Err(error) = self
             .context_manager
-            .add_message_by_room(room_id, message)
+            .add_message_by_room(room_id, ContextMessage::new(role, content))
             .await
         {
             warn!(
@@ -154,24 +151,6 @@ impl AiApplication {
                 "Failed to add message to context"
             );
         }
-    }
-
-    async fn assemble_context(&self, room_id: &str) -> Vec<ContextMessage> {
-        let messages = self.context_manager.get_context_by_room(room_id).await;
-        let recent: Vec<ContextMessage> = messages
-            .into_iter()
-            .rev()
-            .take(self.config.max_context_messages)
-            .rev()
-            .collect();
-
-        debug!(
-            room_id = %room_id,
-            message_count = recent.len(),
-            "Context assembled"
-        );
-
-        recent
     }
 
     fn build_prompt(
