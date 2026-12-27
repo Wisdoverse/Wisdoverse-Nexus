@@ -10,6 +10,7 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | Gateway WebSocket 连接 | `crates/nexis-gateway/benches/websocket_connections.rs` |
 | Gateway 消息吞吐 | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway 路由 | `crates/nexis-gateway/benches/routing.rs` |
+| [QP-1 房间负载](qp1-room-load.md) | `tests/smoke/qp1_room_load.py` |
 | 内存房间授权 | `crates/nexis-gateway/benches/room_membership.rs` |
 | 上下文摘要 | `crates/nexis-context/benches/context_summarization.rs` |
 | 上下文窗口逐出 | `crates/nexis-context/tests/context_window_benchmark.rs` |

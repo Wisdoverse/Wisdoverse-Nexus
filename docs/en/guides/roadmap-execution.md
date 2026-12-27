@@ -336,6 +336,10 @@ An invalid HTTP 200 counts as `invalid_read_response` and stays in both denomina
 Version 1 checked read status alone. Keep results from different versions separate.
 
 The schedule uses absolute times and a 160-request in-flight limit.
+Each active attempt uses one of 160 reusable HTTP clients. Each client permits one connection.
+Check `configuration.http_client_pool` before comparing timings.
+Older version 3 reports used one shared pool. [Client comparison and full runs](../performance/qp1-room-load.md)
+
 It reports late launches and counts each expired or capacity-limited slot in the planned total.
 The report gives HTTP outcomes and status counts, successful p50/p95/p99 latency, and launch delay.
 Read the attempted-request fraction for QG-03 alongside the planned fraction. The planned fraction includes unsent slots and launch delay.

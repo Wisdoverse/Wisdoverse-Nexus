@@ -161,6 +161,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The QP-1 runner now reuses a single-connection HTTP client for each active request.
+  The report records the pool configuration and the httpcore version.
+  Keep these timings separate from earlier shared-pool measurements.
+
 - The QP-1 workload runner rejects a message ID that another write already claimed.
   [Report version 3](docs/en/guides/roadmap-execution.md#local-room-workload) keeps failed attempts in the success-rate denominator.
 

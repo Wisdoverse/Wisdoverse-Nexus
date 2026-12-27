@@ -12,6 +12,7 @@ not as a guarantee.
 | Gateway WebSocket connections | `crates/nexis-gateway/benches/websocket_connections.rs` |
 | Gateway message throughput | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway routing | `crates/nexis-gateway/benches/routing.rs` |
+| [QP-1 room load](qp1-room-load.md) | `tests/smoke/qp1_room_load.py` |
 | In-memory room authorization | `crates/nexis-gateway/benches/room_membership.rs` |
 | Context summarization | `crates/nexis-context/benches/context_summarization.rs` |
 | Context window eviction | `crates/nexis-context/tests/context_window_benchmark.rs` |
