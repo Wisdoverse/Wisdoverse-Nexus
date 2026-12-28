@@ -1,4 +1,6 @@
-type Vitest = Pick<typeof import('vitest'), 'expect' | 'it'>
+import type { Mock } from 'vitest'
+
+type Vitest = Pick<typeof import('vitest'), 'beforeEach' | 'expect' | 'it'>
 
 const roomId = 'c0d812ee-5007-4b1a-8a11-e12b590b43e6'
 const first = { id: '98ed18e7-0246-4478-b387-0fe7e307b7c1', score: 0.9, content: 'Agenda', room_id: roomId }
@@ -12,9 +14,27 @@ const legacy = [
 ]
 
 export function testSearchResponses(
-  { expect, it }: Vitest,
-  search: (data: unknown, status?: number) => Promise<{ results: unknown[] }>,
+  { beforeEach, expect, it }: Vitest,
+  post: Mock,
+  getState: () => { results: unknown[]; search: (query: string, limit: number) => Promise<void> },
 ) {
+  beforeEach(() => {
+    post.mockReset()
+  })
+
+  async function search(response: unknown, status = 200) {
+    post.mockImplementationOnce(async () => {
+      const data = await response
+      if (status === 200) return { data }
+      throw { isAxiosError: true, response: { status, data } }
+    })
+    const before = post.mock.calls.length
+    const pending = getState().search('agenda', 5)
+    expect(post.mock.calls.slice(before)).toEqual([['/search', { query: 'agenda', limit: 5 }]])
+    await pending
+    return getState()
+  }
+
   it.each([
     { results: [], expected: [] },
     { results: [first], expected: [linked] },

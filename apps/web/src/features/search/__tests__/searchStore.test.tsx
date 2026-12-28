@@ -8,37 +8,26 @@ import { useSearchStore } from '../searchStore'
 const post = vi.hoisted(() => vi.fn())
 vi.mock('../../../shared/api/httpClient', () => ({ httpClient: { post } }))
 
-beforeEach(() => {
-  post.mockReset()
-  useSearchStore.setState(useSearchStore.getInitialState())
-})
+beforeEach(() => useSearchStore.setState(useSearchStore.getInitialState()))
 
-testSearchResponses({ expect, it }, async (response, status = 200) => {
-  post.mockImplementationOnce(async () => {
-    const data = await response
-    if (status === 200) return { data }
-    throw { isAxiosError: true, response: { status, data } }
-  })
-  const before = post.mock.calls.length
-  const pending = useSearchStore.getState().search('agenda', 5)
-  expect(post.mock.calls.slice(before)).toEqual([['/search', { query: 'agenda', limit: 5 }]])
-  await pending
-  return useSearchStore.getState()
-})
+testSearchResponses({ beforeEach, expect, it }, post, useSearchStore.getState)
 
-it('labels both messages and links only the one with a room', () => {
+it('links rooms and messages with a room but leaves members and unscoped messages unlinked', () => {
   const html = renderToStaticMarkup(
     <MemoryRouter>
       <SearchResultList loading={false} results={[
         { id: 'm1', type: 'message', title: 'Agenda', roomId: 'room-1' },
-        { id: 'm2', type: 'message', title: 'Note' },
+        { id: 'm2', type: 'message', title: 'Note', snippet: 'Excerpt' },
+        { id: 'room-2', type: 'room', title: 'Planning' },
+        { id: 'u1', type: 'member', title: 'Host', roomId: 'room-3' },
       ]} />
     </MemoryRouter>,
   )
   const list = new DOMParser().parseFromString(html, 'text/html').body
-  expect(list.textContent).toBe('MessageAgendaMessageNote')
+  expect(list.textContent).toBe('MessageAgendaMessageNoteExcerptRoomPlanningMemberHost')
   const links = list.querySelectorAll('a')
-  expect(links).toHaveLength(1)
+  expect(links).toHaveLength(2)
+  expect(links[1].getAttribute('href')).toBe('/app/rooms/room-2')
   expect(links[0].textContent).toBe('MessageAgenda')
   expect(links[0].getAttribute('href')).toBe('/app/rooms/room-1')
 })
