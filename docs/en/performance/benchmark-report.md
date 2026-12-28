@@ -13,6 +13,7 @@ not as a guarantee.
 | Gateway message throughput | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway routing | `crates/nexis-gateway/benches/routing.rs` |
 | [PostgreSQL room pages](postgres-room-pages.md) | `tests/smoke/room_page_benchmark.py` |
+| [QP-1 room load](qp1-room-load.md) | `tests/smoke/qp1_room_load.py` |
 | In-memory room authorization | `crates/nexis-gateway/benches/room_membership.rs` |
 | Context summarization | `crates/nexis-context/benches/context_summarization.rs` |
 | Context window eviction | `crates/nexis-context/tests/context_window_benchmark.rs` |

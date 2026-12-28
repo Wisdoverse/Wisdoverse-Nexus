@@ -164,6 +164,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The QP-1 runner now reuses a single-connection HTTP client for each active request.
+  The report records the pool configuration and the httpcore version.
+  Keep these timings separate from earlier shared-pool measurements.
+
 - The HTTP rate limiter now counts whole tokens with integer arithmetic.
   It rounds down after multiplication and caps refills without overflowing.
   [HTTP request limits](docs/en/guides/roadmap-execution.md#http-request-limits)

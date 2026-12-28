@@ -12,7 +12,7 @@ from qp1_room_load import (
 
 class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
     async def test_expired_slots_keep_the_full_planned_denominator(self):
-        workload = Workload(None, "", "synthetic-secret", warmup=1, duration=1)
+        workload = Workload([], "", "synthetic-secret", warmup=1, duration=1)
         workload.clock = lambda: 10.0
         await workload.schedule("write", WRITE_RATE, None)
         report = http_report([workload.phases["measurement"]["write"]])
@@ -37,7 +37,7 @@ class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["status_counts"][503], 1)
 
     async def test_subscriber_delivery_partitions_include_unconfirmed_writes(self):
-        workload = Workload(None, "", "synthetic-secret", warmup=1, duration=2)
+        workload = Workload([], "", "synthetic-secret", warmup=1, duration=2)
         workload.start = 100
         sub = Subscriber(0, 0, None, array("d", [0]) * (workload.writes // ROOMS), [None] * (workload.writes // ROOMS))
         workload.subscribers.append(sub)
@@ -68,10 +68,13 @@ class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
-    def workload(self, handler):
-        http = httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(handler))
-        self.addAsyncCleanup(http.aclose)
-        workload = Workload(http, "", "synthetic-secret", warmup=1, duration=3, write_rate=ROOMS)
+    def workload(self, *handlers):
+        clients = []
+        for handler in handlers:
+            http = httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(handler))
+            self.addAsyncCleanup(http.aclose)
+            clients.append(http)
+        workload = Workload(clients, "", "synthetic-secret", warmup=1, duration=3, write_rate=ROOMS)
         workload.rooms = [f"room-{room}" for room in range(ROOMS)]
         return workload
 
@@ -84,6 +87,44 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
         result = HttpResults(1)
         await workload.request(kind, index, workload.clock(), result)
         return http_report([result])
+
+    async def test_overlapping_requests_use_distinct_clients_and_return_them(self):
+        started = [asyncio.Event(), asyncio.Event()]
+        finish = asyncio.Event()
+        calls = []
+
+        def transport(client):
+            async def respond(request):
+                index = int(json.loads(request.content)["text"].split(":")[1])
+                calls.append((index, client))
+                if index < len(started):
+                    started[index].set()
+                    await finish.wait()
+                if index == 2:
+                    raise httpx.ReadTimeout("synthetic timeout")
+                if index == 3:
+                    raise httpx.ConnectError("synthetic transport failure")
+                return httpx.Response(201, json=self.message(index))
+            return respond
+
+        workload = self.workload(transport(0), transport(1))
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            held = tasks.create_task(self.request(workload, "write", 0))
+            await started[0].wait()
+            cancelled = tasks.create_task(self.request(workload, "write", 1))
+            await started[1].wait()
+            held_client, reusable_client = (client for _, client in calls)
+            self.assertNotEqual(held_client, reusable_client)
+            cancelled.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await cancelled
+            for index, outcome in enumerate(("timeout", "transport_error", "success", "success"), 2):
+                report = await self.request(workload, "write", index)
+                self.assertEqual(report["outcomes"], {outcome: 1})
+            finish.set()
+
+        self.assertEqual(held.result()["outcomes"], {"success": 1})
+        self.assertEqual(calls, [(0, held_client)] + [(index, reusable_client) for index in range(1, 6)])
 
     async def test_only_first_valid_ack_can_claim_an_id(self):
         for pair in ((0, ROOMS), (ROOMS, 2 * ROOMS), (ROOMS, ROOMS + 1)):
@@ -149,12 +190,12 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
                                   "room_id": message["roomId"], "sender_id": message["sender"],
                                   "content": message["text"]})
 
-        workload = self.workload(respond)
+        workload = self.workload(respond, respond)
         workload.start = workload.clock()
         slots = workload.writes // ROOMS
         sub = Subscriber(0, 0, frames(), array("d", [0]) * slots, [None] * slots)
         workload.subscribers.append(sub)
-        async with asyncio.TaskGroup() as tasks:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
             tasks.create_task(self.request(workload, "write", 0))
             await warmup_started.wait()
             await self.request(workload, "write", ROOMS)
@@ -235,6 +276,32 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["status_counts"], {200: 1})
                 self.assertEqual(report["good_within_2s_of_schedule"], int(valid))
 
+    async def test_history_deadline_includes_json_decoding(self):
+        started = int(asyncio.get_running_loop().time()) + 1
+
+        class TimedHistory(httpx.Response):
+            def json(self):
+                nonlocal now
+                history = super().json()
+                now = started + elapsed
+                return history
+
+        for elapsed, outcome, good, p99_ms in (
+            (1.99, "success", 1, 1990), (2.0, "success", 1, 2000), (2.01, "timeout", 0, None),
+        ):
+            with self.subTest(elapsed=elapsed):
+                now = started
+                workload = self.workload(lambda _: TimedHistory(200, json=[]))
+                workload.clock = lambda: now
+                report = await self.request(workload, "history", 1)
+                self.assertEqual(report["outcomes"], {outcome: 1})
+                self.assertEqual(report["status_counts"], {200: 1})
+                self.assertEqual((report["attempted"], report["planned"]), (1, 1))
+                self.assertEqual(report["good_within_2s_of_attempt"], good)
+                self.assertEqual(report["good_within_2s_of_schedule"], good)
+                self.assertEqual(report["successful_http_latency"]["p99_ms"], p99_ms)
+                self.assertEqual(report["successful_schedule_to_response"]["p99_ms"], p99_ms)
+
     async def test_overlapping_history_requires_only_prior_acks_and_checks_known_ids(self):
         for label, ack_status, wait_for_ack, include, valid in (
             ("concurrent ACK may be absent", 201, True, None, True),
@@ -242,38 +309,38 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
             ("concurrent ACK must match if present", 201, True, "wrong", False),
             ("unacknowledged write may appear", 503, True, "correct", True),
         ):
-            with self.subTest(label=label):
-                pending, prior = self.message(0), self.message(ROOMS)
-                write_started, read_started = asyncio.Event(), asyncio.Event()
-                finish_write, finish_read = asyncio.Event(), asyncio.Event()
+            pending, prior = self.message(0), self.message(ROOMS)
+            write_started, read_started = asyncio.Event(), asyncio.Event()
+            finish_write, finish_read = asyncio.Event(), asyncio.Event()
 
-                async def respond(request):
-                    if request.method == "POST":
-                        if prior["text"].encode() in request.content:
-                            return httpx.Response(201, json=prior)
-                        write_started.set()
-                        await finish_write.wait()
-                        return httpx.Response(ack_status, json=pending)
-                    read_started.set()
-                    await finish_read.wait()
-                    body = [prior]
-                    if include is not None:
-                        body.insert(0, dict(pending, id="wrong") if include == "wrong" else pending)
-                    return httpx.Response(200, json=body)
+            async def respond(request):
+                if request.method == "POST":
+                    if prior["text"].encode() in request.content:
+                        return httpx.Response(201, json=prior)
+                    write_started.set()
+                    await finish_write.wait()
+                    return httpx.Response(ack_status, json=pending)
+                read_started.set()
+                await finish_read.wait()
+                body = [prior]
+                if include is not None:
+                    body.insert(0, dict(pending, id="wrong") if include == "wrong" else pending)
+                return httpx.Response(200, json=body)
 
-                workload = self.workload(respond)
-                async with asyncio.TaskGroup() as tasks:
-                    write = tasks.create_task(self.request(workload, "write", 0))
-                    await write_started.wait()
-                    await self.request(workload, "write", ROOMS)
-                    read = tasks.create_task(self.request(workload, "history", 1))
-                    await read_started.wait()
-                    if wait_for_ack:
-                        finish_write.set()
-                        await write
-                    finish_read.set()
-                    report = await read
+            workload = self.workload(respond, respond)
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                write = tasks.create_task(self.request(workload, "write", 0))
+                await write_started.wait()
+                await self.request(workload, "write", ROOMS)
+                read = tasks.create_task(self.request(workload, "history", 1))
+                await read_started.wait()
+                if wait_for_ack:
                     finish_write.set()
+                    await write
+                finish_read.set()
+                report = await read
+                finish_write.set()
+            with self.subTest(label=label):
                 self.assertEqual(report["outcomes"], {"success" if valid else "invalid_read_response": 1})
 
     async def test_malformed_write_ack_keeps_its_own_outcome(self):

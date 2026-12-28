@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import ssl
 import subprocess
 import tempfile
 import time
@@ -108,8 +109,8 @@ class Subscriber:
 
 
 class Workload:
-    def __init__(self, http, ws_url, secret, warmup, duration, write_rate=WRITE_RATE, read_rate=READ_RATE):
-        self.http = http
+    def __init__(self, clients, ws_url, secret, warmup, duration, write_rate=WRITE_RATE, read_rate=READ_RATE):
+        self.clients = clients
         self.ws_url = ws_url
         self.warmup = warmup
         self.duration = duration
@@ -145,14 +146,15 @@ class Workload:
         return {"Authorization": f"Bearer {credential}"}
 
     async def create_room(self, room):
+        http = self.clients[-1 - room]
         headers = self.headers(self.tokens[room][0])
-        created = await self.http.post("/v1/rooms", headers=headers, json={"name": f"qp1-room-{room}"})
+        created = await http.post("/v1/rooms", headers=headers, json={"name": f"qp1-room-{room}"})
         if created.status_code != 201:
             raise RuntimeError(f"Synthetic room setup returned {created.status_code}")
         room_id = created.json()["id"]
         self.rooms[room] = room_id
         for name in self.members[room][1:]:
-            invite = await self.http.post(f"/v1/rooms/{room_id}/invite", headers=headers, json={"memberId": name})
+            invite = await http.post(f"/v1/rooms/{room_id}/invite", headers=headers, json={"memberId": name})
             if invite.status_code != 200:
                 raise RuntimeError(f"Synthetic member setup returned {invite.status_code}")
 
@@ -245,15 +247,16 @@ class Workload:
         required_acks = self.room_ack_counts[room]
         status = None
         outcome = "success"
+        http = self.clients.pop()
         try:
             async with asyncio.timeout_at(start + DEADLINE):
                 if kind == "write":
                     self.sent_at[index] = start
                     text = payload(index)
-                    response = await self.http.post("/v1/messages", headers=headers, json={"roomId": room_id, "text": text})
+                    response = await http.post("/v1/messages", headers=headers, json={"roomId": room_id, "text": text})
                 else:
                     path = "/v1/rooms" if kind == "room_list" else f"/v1/rooms/{room_id}/messages"
-                    response = await self.http.get(path, headers=headers)
+                    response = await http.get(path, headers=headers)
             status = response.status_code
             if status != (201 if kind == "write" else 200):
                 outcome = "unexpected_status"
@@ -288,6 +291,8 @@ class Workload:
             outcome = "transport_error"
         except (KeyError, TypeError, ValueError, RecursionError):
             outcome = "invalid_write_ack" if kind == "write" else "invalid_read_response"
+        finally:
+            self.clients.append(http)
         complete = self.clock()
         if status is not None:
             result.statuses[status] += 1
@@ -443,10 +448,16 @@ async def run(warmup, duration, write_rate, read_rate):
         with (ARTIFACTS / "gateway.log").open("w") as log:
             process = subprocess.Popen([GATEWAY], env=env, cwd=temporary, stdout=log, stderr=subprocess.STDOUT)
             try:
-                limits = httpx.Limits(max_connections=MAX_IN_FLIGHT, max_keepalive_connections=MAX_IN_FLIGHT)
-                async with httpx.AsyncClient(base_url=f"http://{base}", trust_env=False, timeout=DEADLINE, limits=limits) as http:
-                    await ready(http, process, port)
-                    workload = Workload(http, f"ws://{base}/ws", secret, warmup, duration, write_rate, read_rate)
+                limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
+                context = ssl.create_default_context()
+                async with AsyncExitStack() as stack:
+                    clients = []
+                    for _ in range(MAX_IN_FLIGHT):
+                        http = httpx.AsyncClient(base_url=f"http://{base}", trust_env=False, verify=context,
+                                                 timeout=DEADLINE, limits=limits)
+                        clients.append(await stack.enter_async_context(http))
+                    await ready(clients[-1], process, port)
+                    workload = Workload(clients, f"ws://{base}/ws", secret, warmup, duration, write_rate, read_rate)
                     return await workload.exercise(process)
             finally:
                 process.terminate()
@@ -474,12 +485,15 @@ def main():
         "tracked_change_sha256": hashlib.sha256(git("diff", "HEAD", "--binary")).hexdigest(),
         "gateway_build_revision_declared": gateway_revision,
         "host": {"machine": platform.machine(), "kernel": platform.release(), "visible_cpus": len(os.sched_getaffinity(0))},
-        "clients": {"python": platform.python_version(), "httpx": version("httpx"), "websockets": version("websockets")},
+        "clients": {"python": platform.python_version(), "httpx": version("httpx"),
+                    "httpcore": version("httpcore"), "websockets": version("websockets")},
         "configuration": {"storage": "memory", "gateway_processes": 1, "rooms": ROOMS,
                           "subscribers_per_room": SUBSCRIBERS, "payload_utf8_bytes": PAYLOAD_BYTES,
                           "writes_per_s": write_rate, "reads_per_s": read_rate, "warmup_s": warmup,
                           "measurement_s": duration, "deadline_s": DEADLINE, "additional_drain_s": DRAIN,
-                          "http_rate_limit_rpm": HTTP_RPM, "max_in_flight_http": MAX_IN_FLIGHT},
+                          "http_rate_limit_rpm": HTTP_RPM, "max_in_flight_http": MAX_IN_FLIGHT,
+                          "http_client_pool": {"clients": MAX_IN_FLIGHT, "max_connections_per_client": 1,
+                                               "reuse": "lifo"}},
     }
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     try:
