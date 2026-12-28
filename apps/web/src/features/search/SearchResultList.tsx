@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import listStyles from '../../shared/styles/ListPage.module.css'
 import type { SearchResult } from './searchStore'
 import styles from './SearchResultList.module.css'
 
@@ -9,11 +10,11 @@ interface SearchResultListProps {
 
 export function SearchResultList({ results, loading }: SearchResultListProps) {
   if (loading) {
-    return <div className={styles.loading}>Searching...</div>
+    return <div className={listStyles.status}>Searching...</div>
   }
 
   if (results.length === 0) {
-    return <div className={styles.empty}>No results found</div>
+    return <div className={listStyles.status}>No results found</div>
   }
 
   return (
