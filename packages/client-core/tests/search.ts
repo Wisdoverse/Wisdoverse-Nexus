@@ -48,4 +48,44 @@ export function testSearchResponses(
   ] as const)('reports HTTP %i with code %s', async (status, code, error) => {
     expect(await search({ code }, status)).toMatchObject({ results: [], loading: false, error })
   })
+
+  function startSearch(data: unknown, status: number) {
+    let respond!: (data: unknown) => void
+    const pending = search(new Promise<unknown>(resolve => { respond = resolve }), status)
+    return () => {
+      respond(data)
+      return pending
+    }
+  }
+
+  it.each([
+    [200, true],
+    [503, true],
+    [200, false],
+    [503, false],
+  ] as const)('ignores a superseded HTTP %i response for the same query (latest pending: %s)',
+    async (status, latestPending) => {
+      const unavailable = { code: 'SEARCH_UNAVAILABLE' }
+      const finishOlder = status === 200
+        ? startSearch({ query: 'agenda', results: [first], total: 1 }, 200)
+        : startSearch(unavailable, 503)
+      const finishLatest = status === 200
+        ? startSearch(unavailable, 503)
+        : startSearch({ query: 'agenda', results: [second], total: 1 }, 200)
+      const latestState = status === 200
+        ? { results: [], loading: false, error: 'Search is not configured' }
+        : { results: [standalone], loading: false, error: null }
+
+      const [finishFirst, finishSecond] = latestPending
+        ? [finishOlder, finishLatest]
+        : [finishLatest, finishOlder]
+      const firstState = await finishFirst()
+      const secondState = await finishSecond()
+
+      expect(firstState).toMatchObject(latestPending
+        ? { results: [], loading: true, error: null }
+        : latestState)
+      expect(secondState).toMatchObject(latestState)
+    },
+  )
 }
