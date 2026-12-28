@@ -1,5 +1,7 @@
 # PostgreSQL 房间分页
 
+[English](../../en/performance/postgres-room-pages.md)
+
 房主读取首页一个房间时，HTTP 请求的配对提速中位数为 13.25 倍，分页 SQL 为 219.58 倍。
 一次读取 1,000 个房间时，HTTP 请求的配对提速中位数为 2.85 倍。
 本次对照使用共享主机和一个已认证的读取客户端。[QP-1 负载](../guides/roadmap-execution.md)另有验收条件。
@@ -7,7 +9,7 @@
 ## 页大小与实际工作量
 
 测试库有 2,048 个创建时间相同的房间。同一位房主能看到所有房间。
-每个房间都有 128 名受邀者。首尾两个房间还邀请了同一位读者。
+每个房间初始有 128 名受邀者。首尾两个房间还邀请了同一位读者。
 全库共有 262,146 条邀请记录。
 
 旧查询先关联所有邀请，再分组和分页。
@@ -91,6 +93,42 @@ HTTP 对照在新数据库中运行迁移。
 
 PostgreSQL 测试 `paginates_visible_rooms_with_explicit_invitation_counts` 覆盖四种调用身份、六种偏移和四种页大小。
 Lean 只检查列表模型，未验证 SQL 优化器、迁移或 Rust 二进制。
+
+### 测试能否识别错误的分页结果
+
+PostgreSQL 测试在 4 个房间上检查 96 种组合，核对总数以及返回字段、顺序和邀请数。
+请将 `NEXIS_TEST_DATABASE_URL` 指向独立测试库，然后运行以下命令。
+
+```sh
+cargo test --locked -p nexis-gateway --features persistence-sqlx --lib \
+  paginates_visible_rooms_with_explicit_invitation_counts -- --ignored --test-threads=1
+```
+
+在 `63fa273` 上，原查询和新查询都通过了这组测试。
+隔离构建每次选用一处故意改错的 SQL。7 种错误都通过了编译，随后由原测试的结果断言检出。
+表中列出每次首次失败的输入。未限定调用者时，查询面向所有房间。
+
+| 查询改动 | 调用者 | 条数上限 | 偏移量 |
+| --- | --- | ---: | ---: |
+| 每个房间的邀请数加一 | 未限定 | 1 | 0 |
+| 排除对创建者的显式邀请 | 未限定 | 4 | 0 |
+| 先分页后过滤可见性 | 创建者 | 1 | 0 |
+| 内层选择时颠倒同时间戳房间的 ID 顺序 | 未限定 | 2 | 0 |
+| 最终结果按创建时间倒序返回 | 未限定 | 2 | 0 |
+| 强制偏移量为零 | 未限定 | 1 | 1 |
+| 可见总数加一 | 未限定 | 0 | 0 |
+
+本地覆盖率构建使用 Rust 1.99.0 和 `-C instrument-coverage -C opt-level=0 -C debuginfo=1` 参数。
+启用 `persistence-sqlx` 后，默认忽略的 13 项数据库测试在 PostgreSQL 16.16 上全部通过。
+LLVM 在 `crates/nexis-gateway/src/rooms/postgres.rs` 第 401 行记录到 `list_rooms` 的 100 次调用。
+第 419 至 428 行的新 SQL 字符串没有独立的行计数。改动行覆盖率的分母为零。
+以上检查能识别列出的错误，无法证明达到 80% 门槛。
+
+## 复算分页比值
+
+在仓库根目录执行[复算命令](../../en/performance/postgres-room-pages.md#recalculate-the-page-ratios)。
+命令从三份 CSV 中选取房主在偏移量为零时的样本。
+每行依次给出数据来源、每间房的邀请数、每页上限和六组配对比值的中位数。
 
 ## 复现步骤
 

@@ -117,6 +117,49 @@ Before Validated, record:
 - Observed gate values and unresolved risks. Target changes require a versioned
   rationale and fresh evaluation; retain the earlier failure evidence.
 
+## Merged changes and hosted checks
+
+The [merge records](/verification/roadmap-checks.csv) cover 14 changes from #227 through #231 and #233 through #241.
+The last commit of each pull request (PR) and its squash commit have identical Git trees.
+All 355 reported PR checks passed at merge.
+The first Rust test run for #229 failed when the gateway could not bind a port.
+A repeat on the same commit passed. [PR #230](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/230) removed the port handoff from those tests.
+
+The CSV also gives the GitHub Actions run IDs for all 61 successful push workflows on the 14 squash commits.
+A blank benchmark field means the changed paths did not trigger that workflow.
+Five [benchmark runs](../performance/benchmark-report.md) retained results despite failures in the optional storage step.
+These checks do not establish human approval or production acceptance.
+
+At `7dac2f9578`, [main CI](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52270720638) passed 24 M1 groups, 158 synthetic M2 cases and 15 M3 recovery scenarios.
+We checked the four archive digests and the source revision in each report.
+The room and assistant drills restored data into empty databases in 8.356 s and 3.013 s, respectively.
+The scheduled backup check remained `NOT_RUN`.
+
+## Gateway changes and line coverage
+
+The [line data](/verification/gateway-line-hits.csv) cover selected additions and replacements under `crates/nexis-gateway/src`.
+The default jobs ran `cargo llvm-cov --workspace --lcov --output-path lcov.info`.
+At `feb92f6`, coverage for the workspace was 85.85% (13,375 of 15,580 lines).
+The CI floor is 60%.
+
+| Revision | Profile | Changed lines | Lines with counters | Lines hit |
+| --- | --- | ---: | ---: | ---: |
+| [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188043) | `default` | 21 | 8 | 8 |
+| [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724944) | `default` | 10 | 0 | 0 |
+| `63fa273` | `sqlx` | 10 | 0 | 0 |
+| [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186722560) | `default` | 116 | 111 | 111 |
+| [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612267) | `default` | 38 | 35 | 35 |
+
+For each merge, compare its source to its first parent with `git diff -U0`.
+Exclude `tests.rs` files and the final `#[cfg(test)] mod tests` blocks.
+Match each added line number and path to the `DA` records in the LCOV report.
+In the CSV, a blank `hits` field means the report has no counter for that line. A zero means the tests never executed that mapped line.
+
+The local `sqlx` run used the same tree as `232c93a` and enabled `persistence-sqlx`.
+Neither profile assigned line counters to the ten changed SQL lines.
+[Seven changes to the query](../performance/postgres-room-pages.md) each caused the unchanged property test to fail.
+The 80% changed-line target remains unverified for persistence.
+
 ## Historical regression coverage
 
 The public history through `5ffd1ca` contains 30 commits. Five subjects and 25 entries in squash commit messages use the Conventional Commit `fix` type.
@@ -150,6 +193,22 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #208, #210 | Cancelling a lock wait preserves the room and the connection capacity. | `cancelled_deletion_preserves_the_complete_room` and `canceling_lock_wait_preserves_membership_and_slots` |
 | #211, #212, #213 | Provider retries stay bounded. Unicode completion keeps its prefix. A room switch needs a matching response. | `http_provider_honors_retry_budget`, `completion_replaces_only_the_prefix_after_unicode_whitespace` and `cli_join_order_checks` |
 | #216, #217 | Pending summaries preserve the previous conversation. Provider selection and registration can finish together. | `cancelling_a_pending_summary_preserves_existing_messages` and `queued_selection_registration_and_lookup_all_complete` |
+| #161, #214, #227, #228 | Different writes cannot claim the same message ID. The first valid acknowledgement owns it, including during warm-up. | `test_only_first_valid_ack_can_claim_an_id` and `Nexus.Qp1Ack.from_empty` |
+| #110, #197, #229 | A successful benchmark command must report one timing for each of the nine gateway cases. | [Gateway benchmark results](../performance/benchmark-report.md) |
+| #196, #214, #230 | The gateway announces its address after binding. On Unix, it registers shutdown handlers before that announcement. | `an_occupied_address_fails_before_reporting_a_listener` and `shutdown_signals_work_as_soon_as_the_gateway_announces_its_address` |
+| #231 | Visibility precedes pagination. Invitation counts include each explicit invitation exactly once. | `paginates_visible_rooms_with_explicit_invitation_counts` and `pageBeforeVisibilityCounterexample` |
+| #188, #233 | Stateless join and leave previews preserve path IDs and their existing wire responses. | `collaboration_round_trips_path_ids` |
+| #234 | HTTP refill credit uses whole seconds. A full bucket cannot exceed capacity after a refill. | `refill_and_retry_match_whole_seconds` and the [HTTP boundary](#http-request-limits) |
+| #235 | Overlapping requests own different clients. History latency includes JSON decoding. | `test_overlapping_requests_use_distinct_clients_and_return_them` and `test_history_deadline_includes_json_decoding` |
+| #237 | The browser test reached room controls and member details at the tested narrow widths. | [Browser regression](testing.md#web-browser-paths) |
+| #238 | Check focus and the outline separately from control visibility. | [Tab and Shift+Tab](testing.md#web-browser-paths) |
+| #239 | Keep ordered messages and optional room links. Ignore superseded success and error replies. | [Store and browser checks](testing.md#search-responses) and the [Lean comparison](testing.md#lean-proofs) |
+| [#240](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/240) | The language menu and decision index link to files in the built site. | [Generated navigation test](testing.md#documentation-commands) |
+| [#241](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/241) | A valid acknowledgement keeps its ID and history obligation even if validation finishes late. | `test_write_ack_owns_id_even_after_deadline` |
+
+For #228, a local comparison used all six orders of three sequences and three possible IDs per write.
+The 162 schedules gave 486 observations. The version 2 runner disagreed with the model 180 times. Version 3 matched all observations.
+This comparison used a synthetic HTTP transport and valid responses. The finite check cannot establish equivalence for all inputs.
 
 The #169 cases cover all seven counted room operations, ignored traffic, and ratios around the 5% alert threshold.
 Removing the positive-denominator guard in a temporary rule copy produced NaN in two fixed and 15 generated zero-traffic cases.
@@ -198,10 +257,11 @@ reachable from `5ffd1ca`. A search of the archive found 46 candidate titles and 
 candidates in commit bodies. Individual changes can describe several fixes or repeat an earlier
 entry. Repairs without these terms need separate review.
 
-The inventory covers 300 distinct commits. These include the 30 baseline commits, 176 archived commits, and 94 topic commits from 24 merged PRs.
-The GitHub REST API supplied 79 topic commits from 21 PRs. Git supplied the heads of PRs #110, #111, and #112.
-Their histories contained 13, five, and two commits, respectively. All five from #111 also occurred in #110, leaving 15 additional commits.
-Each head had the same Git tree as its corresponding squash commit on the main branch.
+The [baseline inventory](history-replay.md) covers 300 distinct commits.
+Public refs reproduce 30 mainline commits and 94 topic commits from 24 merged PRs.
+The local archive supplies 176 more commits.
+For #50 and #121, the base advanced by one commit before the merge.
+Replaying each merge on its actual parent reproduces the landed tree.
 
 The follow-up review inspected `git show --numstat` and a patch view with generated
 files filtered out for each of the remaining 117 commits. It classified 69 as
@@ -228,7 +288,7 @@ The attempt limit bounds in-place retries when the queue is full.
 Run `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` to check these cases and retry order after producer drop.
 
 The [follow-up inventory](/verification/retained-history.csv) links each later topic commit to a test, model or related check.
-Through `973ad4513`, 51 additional mainline commits and 88 topic commits bring the total to 438 distinct commits.
+Through `7dac2f9578`, 66 additional mainline commits and 143 topic commits bring the total to 508 distinct commits.
 Commit `dad72af` also appears in the topic history of #188. Count it once.
 Each final topic tree matches the corresponding mainline tree.
 
@@ -332,6 +392,34 @@ storage intact. QG-06 concerns storage loss and restoration from the scheduled
 backup; record the backup's consistency boundary and actual artifact counts.
 One successful drill or soak does not establish a longer-term availability claim.
 
+### PostgreSQL recovery on two gateway revisions
+
+Both drills used synthetic data on PostgreSQL 16.16.
+Run `bash scripts/m3_smoke.sh` for the eight room scenarios.
+Run `bash scripts/m3_agent_smoke.sh` for the seven assistant scenarios.
+All 15 passed on the [reviewed source](https://github.com/Wisdoverse/Wisdoverse-Nexus/tree/63fa273a8f727c762c2bd6f1010258d0ea91ba7c).
+
+| Scenario | Observation |
+| --- | --- |
+| Process crash with intact storage | Readiness returned in 4.428 s. All three acknowledged messages survived, without duplicates. |
+| Database outage | Room lists, writes and exports returned HTTP 503. Liveness returned HTTP 200. |
+| Loss of room storage | The restore into empty storage took 49.805 s through client verification. It recovered 11 rooms and 10,001 messages. |
+| Assistant restore | The empty database recovered five runs and five source links in 14.070 s. No run remained active. |
+| Replay of confirmed erasure on an older snapshot | The first replay removed one message and one run. The second removed nothing. Both replays together made zero provider calls. |
+
+The room fixture contained ten rooms and 10,000 messages.
+The eleventh room held one acknowledged probe before the backup and another after it.
+Only the first probe returned. The last restored acknowledgement preceded simulated storage loss by 1.944 s.
+Scheduled backup RPO was `NOT_RUN`. These [local observations](/verification/room-recovery.json) cannot establish production recovery times.
+
+At `c258140`, the first `bash scripts/m3_smoke.sh` run exited with status 143 before it wrote a report.
+The cause remains unknown.
+A clean [repeat](/verification/room-recovery-c258140.json) passed all eight scenarios. The seven assistant scenarios also passed.
+
+Crash recovery took 2.944 s. Room and assistant restores took 27.939 s and 37.943 s, respectively.
+The snapshot excluded one later acknowledgement. The last restored acknowledgement preceded storage loss by 2.004 s.
+Replaying the erasure twice removed one message and one run in total, without model calls.
+
 ### Local room workload
 
 Run the Linux harness from the repository root. It starts one fresh in-memory gateway on loopback.
@@ -388,7 +476,7 @@ Version 1 checked read status alone. Keep results from different versions separa
 The schedule uses absolute times and a 160-request in-flight limit.
 Each active attempt uses one of 160 reusable HTTP clients. Each client permits one connection.
 Check `configuration.http_client_pool` before comparing timings.
-Older version 3 reports used one shared pool. [Client comparison and full runs](../performance/qp1-room-load.md)
+Older version 3 reports used one shared pool. [Client comparison](../performance/qp1-room-load.md) · [Paired gateway runs](../performance/gateway-validation.md)
 
 It reports late launches and counts each expired or capacity-limited slot in the planned total.
 The report gives HTTP outcomes and status counts, successful p50/p95/p99 latency, and launch delay.
@@ -422,7 +510,8 @@ The five-minute denominator includes successful and service-unavailable results 
 One room creation failure per minute and zero successes previously appeared as 3.33% because the query counted each 503 twice.
 The operational ratio measures 100% in that case and returns no sample without counted completions.
 QG-03 still requires client-observed outcomes, including timeouts and responses beyond two seconds.
-The independent QP-1 load run and formal 24-hour soak remain open.
+Both builds missed the thresholds in all [12 shared-host trials](../performance/gateway-validation.md).
+The dedicated QP-1 load run and the 24-hour soak remain open.
 
 The proposed operational objective is **99.9% over a rolling 30-day window**;
 the allowed error budget is **0.1% of eligible requests**. Instrument the
@@ -513,6 +602,15 @@ node --test scripts/sdk-release.test.mjs
 node scripts/sdk-release.mjs local
 bash scripts/check_gateway_image.sh nexis-gateway:latest
 ```
+
+At `feb92f6`, the local SDK build passed five receipt tests.
+A fresh consumer installed `@wisdoverse/nexus-sdk@0.1.0` from the local tarball and checked its exports and types.
+We built the default gateway from `docker/Dockerfile.gateway`.
+The image ID started with `sha256:ca5988a022b3`.
+The isolated readiness check returned HTTP 200 with external networking disabled.
+
+The same commit passed the hosted [SDK consumer](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612258/job/161392436299) and [loaded image](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612258/job/161395238362) checks.
+Neither check verifies a published digest or signature.
 
 The tag workflow uses the built image name and digest from BuildKit.
 It signs the digest with GitHub artifact attestation and retains the BuildKit reports.

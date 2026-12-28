@@ -51,11 +51,11 @@ has passed its acceptance checks.
 
 | Area | Current state | Remaining validation |
 | --- | --- | --- |
-| Gateway | M1 covers authenticated rooms, messages, retries and reconnect through HTTP and WebSocket | Requalify those contracts under storage failure and restart |
+| Gateway | M1 covers authenticated rooms, messages, retries and reconnect over HTTP and WebSocket. [PostgreSQL drills](guides/roadmap-execution.md#postgresql-recovery-on-two-gateway-revisions) cover process and storage loss | Verify backup schedules and upgrade recovery in the target deployment |
 | Architecture | Web and mobile have FSD layers. Gateway application services implement room and agent use cases | Preserve data ownership and verify delivery across each new service boundary |
 | AI and collaboration domains | Human/AI/agent member types, provider/MCP/context surfaces, and document/task domain modules exist | Verify shared permissions and a complete room-to-agent-to-artifact workflow; A2A primitives remain experimental |
-| Clients and SDKs | Four client paths exercise the M1 room contract against a running gateway | Verify adjacent features such as member management and search, plus native-device journeys |
-| CI | Runs M1 and synthetic M2 gateway suites alongside Rust, client, build and security checks | Collect fixed-revision evidence for durable operation, real providers and release artifacts |
+| Clients and SDKs | Four clients exercise M1 against a live gateway. Web and mobile [search](guides/testing.md#search-responses) handle a synthetic service and an unconfigured gateway | Verify member management, search with a real provider and native-device journeys |
+| CI | M1, synthetic M2 and M3 recovery checks run alongside Rust, client, build and security checks | Collect fixed-revision evidence for real providers and published artifacts |
 | Release and deployment | Configured container/TypeScript SDK release workflow and Compose/Helm assets | Verify published artifacts, persistence, upgrade, and recovery behavior |
 
 See [Architecture](architecture.md), [Testing](guides/testing.md), and
@@ -75,18 +75,22 @@ M5 follows a validated M4 workflow.
 ## Execution and Quality Gates
 
 The [execution standard](guides/roadmap-execution.md) decomposes M1–M5 into
-20 work packages (RD-001–RD-020). RD-001–RD-004 are merged. RD-005–RD-008 have synthetic tests and one local real-model result. RD-009 implements room and assistant run recovery for a single PostgreSQL writer. RD-010 and RD-011 have scoped room and assistant checks.
-The remaining packages await their dependencies and exit evidence.
-Assign actual owners before Ready; publish dates only with reviewed estimates.
+20 work packages (RD-001–RD-020). RD-001–RD-004 are merged. RD-005–RD-008 have synthetic tests and one local real-model result.
+
+RD-009 implements room and assistant run recovery for a single PostgreSQL writer. RD-010 and RD-011 have scoped room and assistant checks.
+RD-012 has a [paired load report](performance/gateway-validation.md) on shared hardware. RD-020 has [local installation checks](guides/roadmap-execution.md#release-artifact-receipts).
+
+Assign owners before marking work ready. Publish dates only after reviewing the estimates.
 
 Proposed qualification targets include a fixed single-node load profile,
 HTTP p95 ≤200 ms, a 99.9% gateway success objective, explicit error budgets,
 crash/restore checks, and a 50-case AI evaluation set. Every target must be
 reported with its sample count, environment, observed value, and tested commit.
-The guide separates the current CI floor of 60% workspace line coverage from
-planned changed-line coverage targets. The live-gateway gate passed for the
-pinned [M1 revision](guides/m1-acceptance.md); load/soak, operational and
-changed-line targets remain unverified.
+CI requires 60% workspace line coverage. The guide sets separate targets for changed lines.
+
+The pinned [M1 revision](guides/m1-acceptance.md) passed the live gateway gate.
+Both builds missed the latency and success targets on shared hardware.
+Dedicated load and soak tests, operational checks and [persistence line coverage](guides/roadmap-execution.md#gateway-changes-and-line-coverage) remain open.
 
 Trusted alpha, evaluation beta, and 1.0 candidate gates require progressively
 stronger artifact, recovery, pilot, and operational evidence. Use the
@@ -95,28 +99,30 @@ agent action; require human approval for writes and external side effects.
 
 ### Results and remaining gates
 
-The current source snapshot contains **56,353 lines** across 13 extensions.
-It exceeds the original baseline by 2,827 lines. The target of 26,763 lines remains open.
+The source snapshot at `7dac2f9578` contains **56,862 lines** across 13 extensions.
+It exceeds the original baseline by 3,336 lines. The target of 26,763 lines remains open.
+The [source comparison](performance/source-size.md) separates test paths and bounds the effect of deleting repeated text.
 
 | Source snapshot | Lines | Files |
 | --- | ---: | ---: |
 | Original baseline `5ffd1ca` | 53,526 | 410 |
 | Before the first refactor `acf2de3` | 55,227 | 427 |
 | First refactor `3ca257c` | 55,125 | 408 |
-| Current source `973ad4513` | 56,353 | 421 |
+| Before the workload changes `973ad4513` | 56,353 | 421 |
+| Latest measured source `7dac2f9578` | 56,862 | 432 |
 
 Count tracked text files, including tests, comments and blank lines.
 Run this command from a Git clone that contains the specified commit.
 
 ```sh
-revision=973ad4513
+revision=7dac2f9578
 git grep -I -c -e '^' "$revision" -- '*.rs' '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' \
   '*.py' '*.sh' '*.sql' '*.proto' '*.css' '*.html' '*.vue' |
   awk -F: '{lines += $NF} END {print lines, NR}'
 ```
 
-Add `'*.cjs' '*.smt2'` before the pipe to count 57,062 lines in 435 files.
-Include `'*.lean'` as well to count 59,002 lines in 449 files.
+Add `'*.cjs' '*.smt2'` before the pipe to count 57,571 lines in 446 files.
+Include `'*.lean'` as well to count 59,612 lines in 461 files.
 With all 16 extensions, `5ffd1ca` has 53,777 lines in 417 files.
 
 PR #171 recorded 55,187 source lines in the same inventory. Its separate
@@ -125,6 +131,10 @@ production TS and TSX files. That comparison covers `apps/web/src`,
 `apps/mobile/src`, and `packages/client-core` and excludes `tests` and `__tests__`.
 [Earlier client results](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/171)
 
+- With `--invitations 128`, the [PostgreSQL page query](performance/postgres-room-pages.md) was 219.58× faster for the owner's first room.
+  The corresponding HTTP request was 13.25× faster. Both numbers are medians of six paired ratios.
+  With `--invitations 1` and a page of 1,000 rooms, the median HTTP ratio was 0.94× (0.41–6.65).
+  Both fixtures added one reader invitation in the first room and another in the last.
 - In a synthetic room with 100,000 messages, the benchmark timed an authenticated
   read of an assistant run citing the last 20 messages. The median paired p50
   speedup was 103.22×. The ratio from pooled p50 values was 99.69×.
@@ -146,15 +156,19 @@ production TS and TSX files. That comparison covers `apps/web/src`,
 - Z3 returned 21 `unsat` and 11 `sat` verdicts across 11 models.
   Thirteen Lean modules contain 157 named theorems, including 13 private helpers.
   The checker compares 961 history pairs against the shared TypeScript merge.
+  It also checks 720 search states across 120 schedules with three requests per schedule.
   The proofs cover the stated models. They do not establish binary equivalence.
   [Proof scope](guides/testing.md#lean-proofs)
-- The history review covers 438 distinct retained commits through `973ad4513`.
+- The [history review](guides/history-replay.md) covers 508 distinct retained commits through `7dac2f9578`. Public Git refs reproduce 332 of them.
   Thirteen earlier mixed changes have uncertain attribution. Unpreserved history and unmodeled behavior remain outside the review.
   [Regression evidence](guides/roadmap-execution.md#historical-regression-coverage)
 
-[PR #223](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/223) passed all 26 reported checks on the source snapshot.
-The Rust workspace run passed 410 tests and ignored seven. Separate PostgreSQL jobs passed one API test and 12 storage tests.
-The Web suite passed 204 tests and the mobile suite passed 162. CI also passed 24 M1 groups and 158 M2 checks.
+[Main CI](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52270720638) at `7dac2f9578` passed 417 Rust workspace tests and ignored nine.
+A separate PostgreSQL job passed one API test and 13 storage tests.
+The Web and mobile suites passed 218 and 175 tests, respectively. All three Chromium tests passed.
+[Contract and recovery results](guides/roadmap-execution.md#merged-changes-and-hosted-checks) cover M1, synthetic M2 and 15 M3 scenarios.
+
+[PR #223](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/223) records the earlier checks for `973ad4513`.
 Earlier local Web runs hit test or worker startup timeouts. A repeat passed all 204 tests with the original limits.
 
 #### Room workflow on a shared host
@@ -179,11 +193,18 @@ A value below 1 means the candidate was slower.
 | final | `42c5e46e7b57` | 12 | 0/6 | — | — | — |
 
 The first four rounds used intermediate builds. A full disk interrupted `stack` after seven recorded trials.
-The final sample predates the plugin and billing changes. Its gateway crate and lockfile match `973ad4513`.
-Neither build completed all scheduled requests and deliveries in the last round. None of the six pairs qualified for comparison.
+The earlier `final` sample predates the plugin and billing changes. Its gateway crate and lockfile match `973ad4513`.
+In that round, neither build completed all scheduled requests and deliveries. None of the six pairs qualified for comparison.
 Of 420 scheduled HTTP requests per build, 93 baseline requests and 32 candidate requests met the deadline.
 The [release samples](/benchmarks/gateway-release.csv) include failed trials and full binary digests.
 These measurements establish neither a 100× end-to-end speedup nor QP-1 qualification.
+
+The [version 3 comparison](performance/gateway-validation.md) used the same exclusive clients for `5ffd1cae` and `feb92f6b`.
+We ran six short pairs and six pairs of 30-minute measurements.
+In short runs, the median paired HTTP p95 ratio was 1.13× (0.59–1.70).
+In full runs, the median change in timely scheduled HTTP responses was -3.04 percentage points (range -19.06 to +10.94).
+The candidate met the latency thresholds in 0/6 runs and the attempted-request threshold in 0/6 runs.
+These measurements used a shared host. The 24-hour soak remains open.
 
 The M1 multi-tenant regression test uses a synthetic token and first checks
 that the session GET returns HTTP 200. Eight inputs cover seven REST operations,
@@ -199,7 +220,7 @@ Regression coverage for PR #150 exercises 40 generated TypeScript observer sched
 A separate [HTTP limit test](guides/roadmap-execution.md#http-request-limits) checks the gateway response and retry delay after a client uses its initial token.
 [Historical change](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/150)
 
-Three gates still need evidence. The human pilot requires at least five
+The remaining gates include a human pilot with at least five
 volunteers and 50 scoped workflow attempts. Qualification Profile QP-1 requires a pinned revision,
 three 30-minute trials and a 24-hour soak with an exclusive 2 vCPU and 4 GiB
 gateway allocation. The public release gate requires signature verification of

@@ -1,5 +1,7 @@
 # 性能基准
 
+[English](../../en/performance/benchmark-report.md) · [网关配对实测](gateway-validation.md)
+
 本页记录源码可用仓库中存在的 benchmark 入口。结果会受到硬件、操作系统、运行时配置和
 feature flags 影响。本地结果应作为容量规划输入，而不是性能保证。
 
@@ -34,6 +36,13 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 测试条件发生了变化，计时从新基线开始。
 HTTP 基准直接调用路由。[压力测试](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/stress/README.md)使用回环 HTTP。
 两类结果都不能证明满足 [QP-1 要求](../guides/roadmap-execution.md)。
+
+[五次主线运行](/benchmarks/gateway-hosted.csv)每次都生成九项不同的网关计时。
+我们逐次核对提交号和下载归档的 SHA-256 摘要。
+远端缺少 `gh-pages` 分支，五次运行中的可选存储步骤都失败了。
+这些结果证明基准已执行，历史回归告警仍未验证。
+
+[a56685c](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52171425713) · [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188057) · [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724913) · [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186723050) · [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612273)
 
 ## 运行 Benchmark
 

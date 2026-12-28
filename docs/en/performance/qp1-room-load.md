@@ -1,5 +1,7 @@
 # QP-1 room load on a shared host
 
+[简体中文](../../zh-CN/performance/qp1-room-load.md) · [Paired gateway runs](gateway-validation.md)
+
 The load generator stalled during some runs with many requests in one HTTPX connection pool.
 With progress sampling, exclusive clients completed more requests on time in all six pairs.
 Without sampling, the median paired ratio of timely HTTP counts was close to one.
@@ -78,7 +80,8 @@ The first direct pair has no starting load average.
 Each run scheduled 126,000 HTTP requests and 900,000 deliveries after five minutes of warm-up.
 Each measurement lasted 30 minutes. The gateway had a two-CPU quota, 4 GiB of memory and no swap.
 The client had a separate 4 GiB limit and no CPU quota.
-The launcher moved the client out of the gateway group after process creation and before warm-up.
+The launcher moved the client out of the gateway group after process creation.
+The resource logs do not establish when warm-up began.
 The three shared-pool runs came first. The two groups ran at different times under different host loads.
 The host also ran other workloads. The quota did not reserve exclusive CPUs.
 
@@ -100,7 +103,7 @@ The host also ran other workloads. The quota did not reserve exclusive CPUs.
 | Exclusive 2 | 734.327 | 1,762.278 | 308.727 | 276.20 | 0.2424 |
 | Exclusive 3 | 896.962 | 1,801.793 | 628.550 | 229.81 | 0.2252 |
 
-HTTP percentiles include successful attempts. Delivery percentiles use valid arrivals measured from the actual send.
+HTTP percentiles include successful attempts. Delivery latency runs from the start of the write attempt to the first matching frame at the subscriber.
 A dash indicates no samples. RSS and CPU refer to the gateway process during measurement.
 The runner samples RSS once per second. It can miss shorter peaks.
 

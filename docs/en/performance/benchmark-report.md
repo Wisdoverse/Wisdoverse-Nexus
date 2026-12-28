@@ -1,5 +1,7 @@
 # Performance Benchmarks
 
+[简体中文](../../zh-CN/performance/benchmark-report.md) · [Paired gateway runs](gateway-validation.md)
+
 This page documents the benchmark entry points that are present in the
 source-available repository. Results vary by hardware, operating system, runtime
 configuration, and feature flags. Treat local results as capacity-planning input,
@@ -36,6 +38,13 @@ CI now requires a successful gateway command and one timing for each of the nine
 The changed fixtures start a new timing series.
 The HTTP benchmarks call the router directly. The [stress tests](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/stress/README.md) use loopback HTTP.
 Neither workload establishes [QP-1 qualification](../guides/roadmap-execution.md#qualification-profile-qp-1).
+
+The [five main-branch runs](/benchmarks/gateway-hosted.csv) each produced nine unique gateway timings.
+We checked the commit and the SHA-256 digest of each downloaded archive.
+The optional storage step failed in all five runs because the remote had no `gh-pages` branch.
+The results establish that the benchmarks ran. They do not verify historical alerts.
+
+[a56685c](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52171425713) · [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188057) · [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724913) · [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186723050) · [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612273)
 
 ## Run Benchmarks
 

@@ -1,5 +1,7 @@
 # PostgreSQL room pages
 
+[简体中文](../../zh-CN/performance/postgres-room-pages.md)
+
 For an owner who requested one room, the median paired speedup was 13.25× over HTTP and 219.58× for the page query.
 The HTTP ratio was 2.85× for 1,000 rooms.
 This comparison covers one authenticated reader on a shared host.
@@ -8,7 +10,7 @@ The [QP-1 workload](../guides/roadmap-execution.md#qualification-profile-qp-1) h
 ## What changes with the page size
 
 The fixture has 2,048 rooms with the same creation time.
-One owner can see every room. Each room has 128 invitations.
+One owner can see every room. The fixture starts with 128 invitations per room.
 The reader has two additional invitations, to the first and last rooms.
 The database contains 262,146 invitations.
 
@@ -57,12 +59,12 @@ For 1,000 rooms, the counts were 1,686 and 3,399. More index probes increased bu
 
 ### Sparse rooms
 
-The preceding tables use 128 invitations per room.
+The preceding tables use `--invitations 128`.
 The controls use zero or one per room and keep the two extra reader invitations.
 These are median paired ratios for the owner at offset zero. Parentheses give the range across six pairs.
 A ratio below one means the new build took longer.
 
-| Invitations per room | Limit | Page SQL | HTTP |
+| `--invitations` | Limit | Page SQL | HTTP |
 | ---: | ---: | ---: | ---: |
 | 0 | 1 | 3.65× (2.61–5.50) | 1.99× (0.48–3.52) |
 | 0 | 1,000 | 1.05× (0.67–1.26) | 1.14× (0.38–2.57) |
@@ -96,6 +98,67 @@ The theorem `pageBeforeVisibilityCounterexample` checks this case.
 
 The PostgreSQL test `paginates_visible_rooms_with_explicit_invitation_counts` covers four caller profiles, six offsets and four limits.
 Lean checks the list model. It does not check the SQL planner, migrations or Rust binary.
+
+### Can the tests detect a wrong page?
+
+The PostgreSQL test checks 96 combinations on four rooms.
+It verifies the total and all returned fields, including position and invitation count.
+Run this command against a separate test database with `NEXIS_TEST_DATABASE_URL` set.
+
+```sh
+cargo test --locked -p nexis-gateway --features persistence-sqlx --lib \
+  paginates_visible_rooms_with_explicit_invitation_counts -- --ignored --test-threads=1
+```
+
+On `63fa273`, the test passed with both the old and new queries.
+An isolated test build selected one change to the SQL at a time.
+All seven changes compiled and reached a result mismatch in the unchanged test.
+The table shows the first failing input for each change. An unscoped call selects all rooms.
+
+| Change to the query | Caller | Limit | Offset |
+| --- | --- | ---: | ---: |
+| Add one to each invitation count | Unscoped | 1 | 0 |
+| Omit invitations to the creator | Unscoped | 4 | 0 |
+| Filter for visibility after pagination | Owner | 1 | 0 |
+| Reverse the ID tie-breaker in the inner selection | Unscoped | 2 | 0 |
+| Reverse the creation order of the final result | Unscoped | 2 | 0 |
+| Use zero for every offset | Unscoped | 1 | 1 |
+| Add one to the visible total | Unscoped | 0 | 0 |
+
+For local coverage, Rust 1.99.0 compiled the library tests with `-C instrument-coverage -C opt-level=0 -C debuginfo=1`.
+All 13 ignored database tests passed with `persistence-sqlx` on PostgreSQL 16.16.
+LLVM counted 100 calls to `list_rooms` at line 401 of `crates/nexis-gateway/src/rooms/postgres.rs`.
+It assigned no independent line counters to the new SQL string at lines 419–428.
+The changed-line percentage is undefined. These checks cover selected mistakes and cannot establish the 80% target.
+
+## Recalculate the page ratios
+
+Run this command from the repository root.
+It reads the three CSV files for the owner at offset zero.
+Each line gives the series, invitations per room, page limit and median of six paired ratios.
+
+```sh
+python3 - <<'PY'
+import csv
+from collections import defaultdict
+from statistics import median
+
+for series, field, samples in (("sql", "execute_ms", 1), ("http", "ns", 10), ("repeat", "ns", 10)):
+    times = defaultdict(list)
+    with open(f"docs/public/benchmarks/postgres-room-pages-{series}.csv") as f:
+        for r in csv.DictReader(f):
+            if r["caller"] == "owner" and r["offset"] == "0":
+                key = r["invitations"], r["limit"], int(r["pair"]), r["version"]
+                times[key].append(float(r[field]))
+    for invitations, limit in sorted({k[:2] for k in times}):
+        ratios = []
+        for pair in range(1, 7):
+            old, new = (times[invitations, limit, pair, v] for v in ("old", "candidate"))
+            assert len(old) == len(new) == samples
+            ratios.append(median(old) / median(new))
+        print(series, invitations, limit, round(median(ratios), 2))
+PY
+```
 
 ## Reproduce the comparison
 
