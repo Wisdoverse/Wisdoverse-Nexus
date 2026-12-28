@@ -1,7 +1,8 @@
 # QP-1 room load on a shared host
 
-The load generator stalled with many requests in one HTTPX connection pool.
-Giving each active request its own reusable client improved progress in all six short pairs.
+The load generator stalled during some runs with many requests in one HTTPX connection pool.
+With progress sampling, exclusive clients completed more requests on time in all six pairs.
+Without sampling, the median paired ratio of timely HTTP counts was close to one.
 Both generators used the same gateway binary. These measurements cannot establish a gateway speedup or qualify QP-1.
 
 ## Measurements
@@ -19,7 +20,7 @@ Unsent requests remain in the planned count.
 Each planned write contributes ten deliveries, even when the runner cannot start the write.
 The [workload definition](../guides/roadmap-execution.md#local-room-workload) specifies validation and the drain.
 
-### Six alternating pairs
+### Six pairs with progress sampling
 
 The client and gateway shared a two-CPU quota and 3 GiB of memory with swap disabled.
 Each pair used a 20-second warm-up and a 180-second measurement for each runner.
@@ -47,6 +48,30 @@ Those counters include warm-up. The final-minute comparison uses six differences
 Sampling itself can run late.
 
 [Paired totals and percentiles](/benchmarks/qp1-client-pairs.csv) · [Per-route, subscriber, resource and progress data](/benchmarks/qp1-client-pairs.json.gz)
+
+### Six pairs without progress sampling
+
+We repeated the same schedule, quotas and alternating order with the direct command below.
+The first shared-pool run completed 12,434 of 12,600 HTTP requests on time.
+We kept that pair and ran five more.
+Both series used the same gateway and runner revisions.
+The direct runs did not record progress intervals.
+
+| Total across six runs | Shared pool | Exclusive clients |
+| --- | ---: | ---: |
+| Attempted HTTP requests | 75,600 | 75,554 |
+| Timely HTTP responses out of 75,600 scheduled | 75,341 | 75,359 |
+| HTTP timeouts | 243 | 132 |
+| Late launches | 3,255 | 5,546 |
+| Timely deliveries out of 540,000 scheduled | 538,380 | 538,353 |
+
+Exclusive clients completed more HTTP requests on time in one pair, as many in two and fewer in three.
+They launched more requests late in every pair.
+The median paired ratio of timely HTTP counts was 0.99992×. The range was 0.98881× to 1.01335×.
+The host load also changed. The two series cannot isolate the effect of sampling.
+The first direct pair has no starting load average.
+
+[Direct runs](/benchmarks/qp1-direct-pairs.csv) · [Per-route, subscriber and resource data](/benchmarks/qp1-direct-pairs.json.gz)
 
 ### Three full runs per generator
 
