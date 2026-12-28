@@ -72,6 +72,7 @@ export default defineConfig({
   themeConfig: {
     logo: '/images/logo.svg',
     siteTitle: 'Wisdoverse Nexus',
+    i18nRouting: false,
 
     nav: [
       { text: 'Home', link: '/' },
@@ -106,7 +107,7 @@ export default defineConfig({
             { text: 'Overview', link: '/en/architecture' },
             { text: 'Tenant Model', link: '/en/architecture/tenant-model' },
             { text: 'Security Overview', link: '/en/architecture/security/overview' },
-            { text: 'ADRs', link: '/en/architecture/adr/' },
+            { text: 'ADRs', link: '/en/architecture/adr/README' },
           ],
         },
         {

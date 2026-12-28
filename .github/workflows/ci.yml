@@ -190,7 +190,9 @@ jobs:
           node scripts/sdk-release.mjs local
 
       - name: Build documentation site
-        run: pnpm --dir docs docs:build
+        run: |
+          pnpm --dir docs docs:build
+          node --test scripts/docs-navigation.test.mjs
 
   deployment-profile:
     name: M1 Deployment Profile
