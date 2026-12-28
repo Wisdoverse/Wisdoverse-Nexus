@@ -1,0 +1,184 @@
+{
+  "revision": "c25814096e4cec10e2fbb7b96c270ac73ce379e3",
+  "rooms": {
+    "elapsed_seconds": 218.677,
+    "restore": {
+      "rooms": 11,
+      "messages": 10001,
+      "owners": 11,
+      "invitations": 1,
+      "effective_memberships": 12,
+      "retry_keys": 3,
+      "named_retry_keys": 3,
+      "schema_version": 6,
+      "target_started_empty": true,
+      "source_removal_seconds": 5.598,
+      "storage_loss_to_verified_client_seconds": 27.939
+    },
+    "source_counts": {
+      "rooms": 11,
+      "messages": 10002,
+      "owners": 11,
+      "invitations": 1,
+      "effective_memberships": 12,
+      "retry_keys": 3,
+      "named_retry_keys": 3,
+      "schema_version": 6
+    },
+    "results": [
+      {
+        "gateway_exit_code": 137,
+        "crash_to_ready_seconds": 2.944,
+        "concurrent_http_attempts": 8,
+        "acknowledged_message_effects": 3,
+        "websocket_disconnect_code": 1006,
+        "scenario": "Gateway recovered after SIGKILL with the same PostgreSQL instance"
+      },
+      {
+        "retained_acknowledged_messages": 3,
+        "lost_acknowledged_messages": 0,
+        "duplicate_messages": 0,
+        "retry_no_broadcast_window_seconds": 0.5,
+        "scenario": "QG-04 retained acknowledged identities, order, reply and authorization"
+      },
+      {
+        "readiness_during_outage": 503,
+        "liveness_during_outage": 200,
+        "failed_routes": {
+          "room_list": 503,
+          "privacy_export": 503,
+          "message_write": 503
+        },
+        "observed_outage_seconds": 1.265,
+        "postgres_start_to_ready_seconds": 2.015,
+        "scenario": "PostgreSQL outage failed closed and recovered"
+      },
+      {
+        "rooms": 10,
+        "messages": 10000,
+        "fixture_write_seconds": 127.971,
+        "scenario": "Client seeded and acknowledged the QG-06 fixture"
+      },
+      {
+        "cases": 64,
+        "scenario": "Generated owner and invitation counts match the effective membership model"
+      },
+      {
+        "scenario": "Published a PostgreSQL snapshot between acknowledged client writes"
+      },
+      {
+        "exit_status": 1,
+        "scenario": "Failed PostgreSQL backup preserved the last successful archive"
+      },
+      {
+        "scenario": "Restored the acknowledged snapshot prefix to empty storage and verified client histories"
+      }
+    ],
+    "backup": {
+      "seconds": 1.515,
+      "bytes": 371116
+    },
+    "scheduled_rpo": "NOT_RUN",
+    "postgres_version": "16.16",
+    "recovery_point": {
+      "observed_acknowledgement_rpo_seconds": 2.004,
+      "acknowledged_probe_messages": 2,
+      "restored_probe_messages": 1,
+      "unrestored_acknowledged_messages": 1
+    },
+    "passed": true
+  },
+  "agent": {
+    "elapsed_seconds": 486.553,
+    "restore": {
+      "counts": {
+        "rooms": 1,
+        "runs": 5,
+        "sources": 5,
+        "active": 0,
+        "schema_version": 6,
+        "erased_replay_keys": 0
+      },
+      "target_started_empty": true,
+      "storage_loss_to_verified_seconds": 37.943
+    },
+    "source_counts": {
+      "rooms": 1,
+      "runs": 5,
+      "sources": 5,
+      "active": 0,
+      "schema_version": 6,
+      "erased_replay_keys": 0
+    },
+    "results": [
+      {
+        "contender_exit_code": 1,
+        "scenario": "Second gateway failed to acquire the active PostgreSQL owner"
+      },
+      {
+        "gateway_exit_code": -9,
+        "crash_to_verified_seconds": 0.552,
+        "terminal_cursor": 5,
+        "retained_runs": 4,
+        "provider_calls": {
+          "owner-completed": 1,
+          "peer-completed": 1,
+          "cancelled": 1,
+          "interrupted": 1
+        },
+        "scenario": "SIGKILL retained prior terminals and interrupted the active run once"
+      },
+      {
+        "scenario": "Recovered capacity accepted the previously rejected invocation once"
+      },
+      {
+        "outage_seconds": 12.725,
+        "recovery_seconds": 2.335,
+        "readiness": 503,
+        "liveness": 200,
+        "agent_requests": 503,
+        "privacy_export": 503,
+        "scenario": "Storage outage failed agent reads, events, invocation and export closed"
+      },
+      {
+        "erased_runs": 4,
+        "scenario": "Erasure and room deletion removed results and fenced late provider frames"
+      },
+      {
+        "retained_runs": 5,
+        "source_links": 5,
+        "scenario": "Restored authorized runs and cursors without erased state or model redispatch"
+      },
+      {
+        "retained_runs": 5,
+        "scenario": "Replayed confirmed erasure twice after restoring a pre-erasure backup"
+      }
+    ],
+    "backup": {
+      "bytes": 32212,
+      "duration_seconds": 0.362
+    },
+    "scheduled_rpo": "NOT_RUN",
+    "postgres_version": "16.16",
+    "erasure_replay": {
+      "target_started_empty": true,
+      "older_archive_bytes": 32625,
+      "restored_terminal_cursor": 6,
+      "replay_deleted_items": [
+        {
+          "messages": 1,
+          "rooms_created": 0,
+          "agent_runs": 1
+        },
+        {
+          "messages": 0,
+          "rooms_created": 0,
+          "agent_runs": 0
+        }
+      ],
+      "provider_dispatches": 0
+    },
+    "provider_errors": 0,
+    "passed": true
+  }
+}

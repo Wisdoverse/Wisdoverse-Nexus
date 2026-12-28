@@ -98,6 +98,45 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 - 与受影响运行/数据路径匹配的运维信号、失败处理和演练证据。
 - 实测门槛值和未解决风险。调整目标需记录版本化理由并重新评估，保留之前的失败证据。
 
+## 已合并改动与托管检查
+
+[合并记录](/verification/roadmap-checks.csv)覆盖 #227 至 #231、#233 至 #241 共 14 项改动。
+每个 PR 的末次提交与压缩合并提交的 Git 文件树一致。合并时报告的 355 项 PR 检查全部通过。
+#229 首次运行 Rust 测试时，网关无法绑定端口。相同提交复跑通过。
+[PR #230](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/230) 取消了这些测试中的端口交接。
+
+CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions 运行 ID。这些工作流均成功。
+基准字段空白表示改动路径没有触发该工作流。
+五次[基准测量](../performance/benchmark-report.md)都保留了结果，可选的历史存储步骤均失败。
+这些检查无法证明已获人工批准或通过生产验收。
+
+`7dac2f9578` 的[主线 CI](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52270720638) 通过 24 组 M1、158 项合成 M2 和 15 项 M3 恢复场景。
+我们核对了四个归档的摘要及各报告中的源码提交。
+房间和助手数据从空库恢复分别耗时 8.356 秒和 3.013 秒。定时备份检查仍为 `NOT_RUN`。
+
+## 网关改动与行覆盖率
+
+[逐行数据](/verification/gateway-line-hits.csv)覆盖 `crates/nexis-gateway/src` 下选定改动的新增行和替换行。
+默认配置的 CI 作业运行 `cargo llvm-cov --workspace --lcov --output-path lcov.info`。
+`feb92f6` 的工作区行覆盖率为 85.85%（13,375/15,580），CI 下限为 60%。
+
+| 版本 | 配置 | 变更行 | 有计数器 | 命中 |
+| --- | --- | ---: | ---: | ---: |
+| [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188043) | `default` | 21 | 8 | 8 |
+| [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724944) | `default` | 10 | 0 | 0 |
+| `63fa273` | `sqlx` | 10 | 0 | 0 |
+| [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186722560) | `default` | 116 | 111 | 111 |
+| [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612267) | `default` | 38 | 35 | 35 |
+
+用 `git diff -U0` 比较每次合并和它的第一个父提交。
+排除 `tests.rs` 文件和文件末尾的 `#[cfg(test)] mod tests` 测试模块。
+按路径和新增行号匹配 LCOV 报告中的 `DA` 记录。CSV 中的 `hits` 留空表示没有计数器。零表示测试未执行该行。
+
+本地 `sqlx` 测试与 `232c93a` 的源码树相同，启用了 `persistence-sqlx`。
+两种配置都没有为十行 SQL 改动单独分配计数器。
+[七种查询改动](../performance/postgres-room-pages.md)分别使相同的性质测试失败。
+持久化路径的变更行覆盖率是否达到 80% 仍无法验证。
+
 ## 历史修复的验证范围
 
 截至 `5ffd1ca`，公开历史共有 30 个提交。5 个提交标题和 squash 提交正文中的 25 条记录使用了 Conventional Commit 的 `fix` 类型。
@@ -131,6 +170,22 @@ Validated 表示指定提交已通过约定验收；Released 还需要发布产�
 | #208、#210 | 取消等待锁的操作后，房间和连接容量保持不变。 | `cancelled_deletion_preserves_the_complete_room` 和 `canceling_lock_wait_preserves_membership_and_slots` |
 | #211、#212、#213 | 提供方重试有上限，Unicode 补全保留前缀，切换房间需要匹配的响应。 | `http_provider_honors_retry_budget`、`completion_replaces_only_the_prefix_after_unicode_whitespace` 和 `cli_join_order_checks` |
 | #216、#217 | 等待摘要时保留原会话，并发选择和注册提供方都能结束。 | `cancelling_a_pending_summary_preserves_existing_messages` 和 `queued_selection_registration_and_lookup_all_complete` |
+| #161、#214、#227、#228 | 不同写入不能共用消息 ID。第一次有效确认取得该 ID，预热阶段也遵守此规则。 | `test_only_first_valid_ack_can_claim_an_id` 与 `Nexus.Qp1Ack.from_empty` |
+| #110、#197、#229 | 网关基准命令成功时，九项用例必须各输出一个耗时。 | [网关基准结果](../performance/benchmark-report.md) |
+| #196、#214、#230 | 网关成功绑定后才报告监听地址。在 Unix 上，报告地址前必须先注册退出信号处理程序。 | `an_occupied_address_fails_before_reporting_a_listener` 与 `shutdown_signals_work_as_soon_as_the_gateway_announces_its_address` |
+| #231 | 先判断可见性，再分页。每条显式邀请恰好计数一次。 | `paginates_visible_rooms_with_explicit_invitation_counts` 与 `pageBeforeVisibilityCounterexample` |
+| #188、#233 | 无状态的加入和离开预览保留路径 ID 和现有响应格式。 | `collaboration_round_trips_path_ids` |
+| #234 | HTTP 令牌按整秒补充。满桶补充后不能超过容量。 | `refill_and_retry_match_whole_seconds` 和 [HTTP 边界](#http-请求限流) |
+| #235 | 重叠请求分别使用不同客户端。历史读取延迟包括 JSON 解码。 | `test_overlapping_requests_use_distinct_clients_and_return_them` 与 `test_history_deadline_includes_json_decoding` |
+| #237 | 浏览器测试在指定窄屏宽度下可操作房间控件并查看成员详情。 | [浏览器回归](../../en/guides/testing.md#web-browser-paths) |
+| #238 | 控件进入视口后，还需检查键盘焦点和轮廓。 | [Tab 和 Shift+Tab](../../en/guides/testing.md#web-browser-paths) |
+| #239 | 保留消息的顺序和可选房间链接。过期请求成功或失败都不改写当前结果。 | [客户端核对](#搜索响应)和 [Lean 比对](#lean-证明) |
+| [#240](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/240) | 语言菜单和架构决策索引必须指向构建产物中的文件。 | [导航回归检查](../../en/guides/testing.md#documentation-commands) |
+| [#241](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/241) | 有效回执的校验即使超时，消息 ID 仍归原写入，后续历史仍须包含该消息。 | `test_write_ack_owns_id_even_after_deadline` |
+
+针对 #228，本地对照覆盖三个序号的全部六种顺序，每次写入从三个候选 ID 中选一个。
+162 种调度共得到 486 次观测。第 2 版客户端与模型有 180 次不一致，第 3 版全部一致。
+对照使用合成 HTTP 传输和格式有效的响应。有限样本不能证明所有输入上的等价性。
 
 #169 场景覆盖全部七类计入统计的房间操作、忽略的流量和 5% 告警阈值附近的比率。
 在临时规则副本中移除正分母条件后，两项固定用例和 15 项生成用例均在零流量时产生 NaN。
@@ -177,10 +232,9 @@ Python 生成场景使用受控时钟和独立的源事件日志。
 关键词在备份中匹配了 46 个候选标题，另有 13 个候选仅在正文中匹配。一次提交可能包含多项修复，也可能重复描述先前修复。
 缺少这些关键词的修复仍需逐项核对。
 
-盘点共涵盖 300 个不同提交，包括 30 个基线提交、176 个归档提交，以及 24 个已合并 PR 的 94 个分支提交。
-GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回了 #110、#111 和 #112 的分支头。
-三个分支分别包含 13、5 和 2 个提交。#111 的 5 个提交也在 #110 中，去重后新增 15 个。
-每个分支头的 Git 树均与主线对应的压缩合并提交一致。
+[基线清单](history-replay.md)包含 300 个不同提交。
+通过公开引用可复核 30 个主线提交以及 24 个已合并 PR 的 94 个分支提交，本地归档另含 176 个提交。
+#50 和 #121 合并前，主线各前进了一个提交。以实际合并时的父提交为基础重放，各次合并都得到对应的主线文件树。
 
 后续盘点逐一核对了其余 117 个提交的 `git show --numstat` 和过滤生成文件后的补丁。
 其中 69 个归为新功能，35 个归为工具或格式调整，13 个归为混合变更或无法确认。
@@ -203,7 +257,7 @@ GitHub REST 接口提供了 21 个 PR 的 79 个分支提交。通过 Git 找回
 运行 `cargo test --locked -p nexis-gateway --lib indexing::queue::tests` 可检查这些场景和生产者退出后的重试顺序。
 
 [后续提交清单](/verification/retained-history.csv)逐项列出分支提交及对应测试、模型或相关检查。
-截至 `973ad4513`，在原盘点范围上新增 51 个主线提交和 88 个分支提交，去重后共 438 个。
+截至 `7dac2f9578`，在原盘点范围上新增 66 个主线提交和 143 个分支提交，去重后共 508 个。
 `dad72af` 同时出现在 #188 的分支历史中，只计一次。各分支最终文件树均与对应的主线文件树一致。
 
 清单将配置和依赖检查与性质测试分开。文件树相同只能说明最终内容一致，不能说明测试覆盖了每条中间变更。
@@ -404,6 +458,33 @@ bash scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
 每次重放后检查保留状态、游标、重试键和提供商调用。
 单独验收生产回执的完整性、覆盖范围及获授权的重放流程。
 
+### 两个网关版本的 PostgreSQL 恢复演练
+
+两项演练都在 PostgreSQL 16.16 上使用合成数据。
+运行 `bash scripts/m3_smoke.sh` 检查 8 个房间场景。
+运行 `bash scripts/m3_agent_smoke.sh` 检查 7 个助手场景。
+[受测代码](https://github.com/Wisdoverse/Wisdoverse-Nexus/tree/63fa273a8f727c762c2bd6f1010258d0ea91ba7c)通过全部 15 个场景。
+
+| 场景 | 观察结果 |
+| --- | --- |
+| 进程崩溃，存储完好 | 4.428 秒后恢复就绪。3 条已确认消息均保留，零重复。 |
+| 数据库中断 | 房间列表、写入和导出返回 HTTP 503。存活探针返回 HTTP 200。 |
+| 房间存储丢失 | 从空库恢复到客户端核验完成共用 49.805 秒，恢复了 11 个房间和 10,001 条消息。 |
+| 助手数据恢复 | 空库在 14.070 秒内恢复 5 次运行及 5 条来源关联，没有运行处于活跃状态。 |
+| 在旧快照上重放已确认的擦除操作 | 第一次删除 1 条消息和 1 次运行。第二次没有删除任何记录。两次共调用模型服务 0 次。 |
+
+房间测试数据包含 10 个房间和 10,000 条消息。
+第 11 个房间在备份前后各有 1 条已确认的探针消息，只有第一条得到恢复。
+最后一条可恢复的消息在模拟存储丢失前 1.944 秒得到确认。
+定时备份 RPO 为 `NOT_RUN`。[本地观测数据](/verification/room-recovery.json)无法证明生产环境的恢复时间。
+
+在 `c258140` 首次运行 `bash scripts/m3_smoke.sh` 时，命令在写出报告前以状态码 143 退出，原因未明。
+[重新演练](/verification/room-recovery-c258140.json)通过全部 8 个房间场景，7 个助手场景也全部通过。
+
+崩溃后恢复就绪用了 2.944 秒。房间和助手数据的恢复分别用了 27.939 秒和 37.943 秒。
+快照之后确认的 1 条消息没有恢复。最后一条已恢复消息的确认时间距模拟存储丢失 2.004 秒。
+两次重放擦除操作共删除 1 条消息和 1 次运行，没有调用模型。
+
 ### 本地房间负载
 
 在 Linux 的仓库根目录运行工具。工具会在回环地址启动一个全新的内存网关。
@@ -455,7 +536,7 @@ M3 Durable Room Recovery CI 作业也会运行这组计数自检。
 请求采用绝对时间排程，至多有 160 个并发请求。
 每次活跃尝试独占 160 个可复用 HTTP 客户端中的一个。每个客户端只允许一条连接。
 比较计时前请检查 `configuration.http_client_pool`。
-早期版本 3 报告使用共享连接池。[客户端对照与完整负载](../performance/qp1-room-load.md)
+早期版本 3 报告使用共享连接池。[客户端对照与完整负载](../performance/qp1-room-load.md) · [网关配对实测](../performance/gateway-validation.md)
 
 报告保留迟发、过期未发和触及并发上限的请求。
 HTTP 报告包含结果计数、状态码、成功请求 p50/p95/p99 和启动延迟。
@@ -484,7 +565,8 @@ RD-012 监控房间处理器完成请求中的服务不可用比例。
 每分钟一次创建房间失败、零成功时，旧查询对每个 503 重复计数，显示 3.33%。
 修正后的运维指标显示 100%。没有纳入统计的完成请求时，指标无数据。
 QG-03 仍需记录客户端观察到的结果，包括超时和超过两秒的响应。
-独占 QP-1 负载测试和正式 24 小时持续运行验收仍待完成。
+两个版本在[共享主机上的 12 轮测量](../performance/gateway-validation.md)均未通过这两项检查。
+专用网关资源上的 QP-1 负载测试和 24 小时持续运行验收仍待完成。
 
 拟定运维目标为**滚动 30 天窗口内 99.9%**，允许错误预算为**有效请求的 0.1%**。
 RD-012 落实分母和失败分类测量后，再实际执行该策略。
@@ -556,6 +638,14 @@ node --test scripts/sdk-release.test.mjs
 node scripts/sdk-release.mjs local
 bash scripts/check_gateway_image.sh nexis-gateway:latest
 ```
+
+在 `feb92f6` 上，本地 SDK 构建通过五项回执测试。
+全新消费项目从本地压缩包安装 `@wisdoverse/nexus-sdk@0.1.0`，检查了运行时导出和类型。
+默认网关镜像使用 `docker/Dockerfile.gateway` 构建。
+本地镜像 ID 以 `sha256:ca5988a022b3` 开头。禁用外部网络后，就绪检查返回 HTTP 200。
+
+同一提交的托管 [SDK 安装检查](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612258/job/161392436299)和[本地加载镜像检查](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612258/job/161395238362)也通过了。
+这些检查未验证已发布产物的摘要或签名。
 
 标签工作流使用 BuildKit 输出的镜像名和摘要。GitHub 产物证明为摘要签名，BuildKit 报告仍会保留。
 GitHub Release 作业按摘要匿名拉取镜像，核验签名工作流和源码提交，再对同一摘要的镜像执行隔离的 `/ready` 检查。
