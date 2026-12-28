@@ -311,6 +311,9 @@ Web 和移动端向 `/v1/search` 提交 `query` 和 `limit`，默认上限为 20
 在实际网关路由中注入本地合成 `SearchService` 后，Chromium 显示了[两条消息](/verification/search-messages.png)。
 只有带 `room_id` 的消息链接到房间。让两条消息晚于新查询的空结果返回，页面仍显示空结果。
 默认网关返回 HTTP 503 和 `SEARCH_UNAVAILABLE`，客户端[提示尚未配置服务](/verification/search-unavailable.png)。
+另一次检查在 Node.js 24 中运行移动端 HTTP 客户端和搜索状态更新代码，连接同一组本地路由。
+已配置的路由依次返回两条、零条和两条消息。默认路由三次都返回 HTTP 503。
+检查未运行原生界面。
 这项验证未启用真实搜索提供商。默认网关对 `GET /v1/members` 返回 HTTP 404。
 成员列表的模拟数据不能证明目录接口可用。[两端测试命令](../../en/guides/testing.md#search-responses)
 

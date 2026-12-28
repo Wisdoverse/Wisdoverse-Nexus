@@ -23,13 +23,13 @@ for (const line of readFileSync(0, 'utf8').trimEnd().split('\n')) {
       const request = requests.get(id)
       assert(request && Number.isInteger(event), line)
       requests.delete(id)
-      if (event % 2) request.reject(event)
-      else request.resolve({ data: [{ id: String(event), type: 'message', title: 'Result' }] })
+      if (event % 2) request.reject(id)
+      else request.resolve({ data: [{ id: String(id), type: 'message', title: 'Result' }] })
       await request.done
     }
     const { loading, error, results } = state
     assert.equal(Number(loading) + Number(error !== null) + results.length, 1, line)
-    actual.push(loading ? 0 : Number(error ?? results[0].id))
+    actual.push(loading ? 0 : Number(error ?? results[0].id) * 2 + Number(error !== null))
   }
   assert.equal(started, 3, line)
   assert.equal(requests.size, 0, line)

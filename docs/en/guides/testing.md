@@ -386,6 +386,10 @@ The browser check used the gateway router with a local synthetic `SearchService`
 | The earlier two-hit response arrived after a newer empty response | The empty result stayed visible |
 | The default gateway returned HTTP 503 | [Service unavailable](/verification/search-unavailable.png) |
 
+A separate Node.js 24 check used the mobile HTTP client and search store against both local routers.
+The configured route returned two messages, zero messages and two messages on successive requests.
+The default route returned HTTP 503 each time. This check did not run the native interface.
+
 These checks do not enable a search provider. The default gateway returned HTTP 404 for `GET /v1/members`.
 The member fixtures below do not establish a live directory contract.
 
