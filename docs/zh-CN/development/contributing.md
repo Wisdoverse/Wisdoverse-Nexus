@@ -73,7 +73,14 @@ pnpm --filter @wisdoverse/nexus-mobile test
 pnpm --filter @wisdoverse/nexus-web build
 pnpm --filter @wisdoverse/nexus-sdk build
 pnpm --dir docs docs:build
+node --test scripts/docs-navigation.test.mjs
 ```
+
+保留 VitePress 的 Markdown 失效链接检查。导航测试检查生成的 HTML 中的站内文件链接，包括语言菜单和侧栏。
+测试不检查页面锚点或外部服务。
+
+中英文站点的路径和内容范围不同。语言菜单会打开所选语言的首页。
+要切换到同一主题，请使用[路线图](../roadmap.md)或[执行指南](../guides/roadmap-execution.md)开头的译文链接。
 
 ## Pull Request 标准
 

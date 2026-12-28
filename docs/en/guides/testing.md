@@ -20,7 +20,7 @@ request.
 | Solver checks | `tests/models/*.smt2` | Expected invariant and counterexample verdicts for selected models |
 | Deployment profile | `scripts/check_m1_deployment.py` | Render-only Helm/Kubernetes controls, external Secret/image references and rejected unsafe M1 configurations |
 | SDK build | `sdk/typescript` | TypeScript SDK compilation |
-| Docs build | `docs` | VitePress build with strict dead-link checking |
+| Documentation | `docs`, `scripts/docs-navigation.test.mjs` | Markdown links and navigation targets in the built site |
 
 ## Full Local Gate
 
@@ -43,6 +43,7 @@ pnpm --filter @wisdoverse/nexus-web exec vitest run
 pnpm --filter @wisdoverse/nexus-web build
 pnpm --filter @wisdoverse/nexus-sdk build
 pnpm --dir docs docs:build
+node --test scripts/docs-navigation.test.mjs
 ```
 
 ## Rust Commands
@@ -458,10 +459,16 @@ Wait for transitions to finish before comparing screenshots, computed styles and
 
 ```bash
 pnpm --dir docs docs:build
+node --test scripts/docs-navigation.test.mjs
 ```
 
-The VitePress build checks internal links. Do not re-enable dead-link ignoring
-to hide broken documentation.
+Keep VitePress dead link checks enabled for Markdown.
+The navigation test checks links in the generated HTML, including the language menu and sidebar.
+It checks file targets. It does not check page fragments or external services.
+
+The English and Chinese sites have different paths and coverage.
+The language menu opens the selected home page.
+For the same topic, use the translation link at the start of the [roadmap](../roadmap.md) or [execution guide](roadmap-execution.md).
 
 ## Authentication configuration
 

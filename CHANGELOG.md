@@ -164,6 +164,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The documentation language menu opens the selected language's home page.
+  The architecture sidebar links to the list of decision records.
+
 - Web form controls show keyboard focus again. The dark top bar uses a light outline around the active control.
 
 - On narrow Web screens, navigation now appears above the page.

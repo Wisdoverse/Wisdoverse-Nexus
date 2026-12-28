@@ -75,6 +75,7 @@ pnpm --filter @wisdoverse/nexus-mobile test
 pnpm --filter @wisdoverse/nexus-web build
 pnpm --filter @wisdoverse/nexus-sdk build
 pnpm --dir docs docs:build
+node --test scripts/docs-navigation.test.mjs
 ```
 
 ## Pull Request Standard
