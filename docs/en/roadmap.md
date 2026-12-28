@@ -144,7 +144,7 @@ production TS and TSX files. That comparison covers `apps/web/src`,
   Repeated chat mentions at 32,768 messages gave 681.85×, falling to 57.59× with setup and the first request.
   [Workloads and controls](performance/benchmark-report.md)
 - Z3 returned 21 `unsat` and 11 `sat` verdicts across 11 models.
-  Thirteen Lean modules contain 150 named theorems, including 13 private helpers.
+  Thirteen Lean modules contain 157 named theorems, including 13 private helpers.
   The checker compares 961 history pairs against the shared TypeScript merge.
   The proofs cover the stated models. They do not establish binary equivalence.
   [Proof scope](guides/testing.md#lean-proofs)
@@ -195,7 +195,8 @@ Two local M2 attempts reached the 45-second client limit, first on mobile and th
 A repeat with the Node.js compilation cache passed with the same limit and gateway binary.
 PR #221 passed 24 M1 groups and 158 M2 checks, including authenticated CLI requests and join response ordering.
 
-Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The rate-limit properties exercise thresholds and keys at the domain boundary. HTTP throttling remains unverified by these properties.
+Regression coverage for PR #150 exercises 40 generated TypeScript observer schedules and two fixed schedules, plus six supported tool runs. The collaboration tests cover subject keys and thresholds in the domain.
+A separate [HTTP limit test](guides/roadmap-execution.md#http-request-limits) checks the gateway response and retry delay after a client uses its initial token.
 [Historical change](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/150)
 
 Three gates still need evidence. The human pilot requires at least five

@@ -2,7 +2,6 @@
 //!
 //! Protects API endpoints from abuse by enforcing per-IP request limits.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use axum::{
@@ -104,102 +103,35 @@ impl RateLimitConfig {
 
 /// A single token bucket for one client key.
 pub struct TokenBucket {
-    /// Current number of available tokens.
-    tokens: AtomicU32,
-    /// Timestamp (seconds since UNIX_EPOCH) of the last refill.
-    last_refill: AtomicU64,
+    tokens: u32,
+    last_refill: u64,
 }
 
 impl TokenBucket {
-    /// Create a new bucket pre-filled with `initial_tokens`.
-    fn new(initial_tokens: u32) -> Self {
-        let now_secs = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock went backwards")
-            .as_secs();
-
-        Self {
-            tokens: AtomicU32::new(initial_tokens),
-            last_refill: AtomicU64::new(now_secs),
-        }
-    }
-
-    /// Try to consume one token. Returns `true` if allowed.
-    ///
-    /// Tokens are refilled at a rate of `max_requests / window_secs` per second,
-    /// capped at `burst_size`.
-    fn try_acquire(&self, config: &RateLimitConfig) -> bool {
-        let now_secs = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock went backwards")
-            .as_secs();
-
-        let last = self.last_refill.load(Ordering::Relaxed);
-        let elapsed = now_secs.saturating_sub(last);
-
-        let refill_rate = config.max_requests as f64 / config.window_secs as f64;
-        let tokens_to_add = (elapsed as f64 * refill_rate).floor() as u32;
-
-        if tokens_to_add > 0 {
-            // Atomically add tokens, capped at burst_size.
-            let mut current = self.tokens.load(Ordering::Relaxed);
-            loop {
-                let new_tokens = (current + tokens_to_add).min(config.burst_size);
-                match self.tokens.compare_exchange_weak(
-                    current,
-                    new_tokens,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => break,
-                    Err(actual) => current = actual,
-                }
-            }
-            self.last_refill.store(now_secs, Ordering::Relaxed);
-        }
-
-        // Try to consume one token.
-        let mut current = self.tokens.load(Ordering::Relaxed);
-        loop {
-            if current == 0 {
-                return false;
-            }
-            match self.tokens.compare_exchange_weak(
-                current,
-                current - 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => current = actual,
-            }
-        }
-    }
-
-    /// Approximate number of seconds until the next token is available.
-    fn retry_after_secs(&self, config: &RateLimitConfig) -> u64 {
-        let now_secs = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock went backwards")
-            .as_secs();
-
-        let last = self.last_refill.load(Ordering::Relaxed);
-        let elapsed = now_secs.saturating_sub(last);
-
-        let refill_rate = config.max_requests as f64 / config.window_secs as f64;
-        let tokens_added = (elapsed as f64 * refill_rate).floor() as u32;
-
-        if tokens_added > 0 {
-            return 1;
-        }
-
-        let secs_per_token = if refill_rate > 0.0 {
-            (1.0 / refill_rate).ceil() as u64
-        } else {
-            config.window_secs
+    fn try_acquire(&mut self, config: &RateLimitConfig, now: u64) -> Result<(), RateLimitResponse> {
+        let elapsed = now.saturating_sub(self.last_refill);
+        let credit = u128::from(elapsed) * u128::from(config.max_requests);
+        let refill = match (credit, config.window_secs) {
+            (0, _) => 0,
+            (_, 0) => u32::MAX,
+            (_, window) => u32::try_from(credit / u128::from(window)).unwrap_or(u32::MAX),
         };
+        if refill > 0 {
+            self.tokens = self.tokens.saturating_add(refill).min(config.burst_size);
+            self.last_refill = now;
+        }
+        if self.tokens > 0 {
+            self.tokens -= 1;
+            return Ok(());
+        }
 
-        secs_per_token.saturating_sub(elapsed).max(1)
+        let interval = config
+            .window_secs
+            .div_ceil(u64::from(config.max_requests.max(1)));
+        let wait = interval.saturating_sub(now.saturating_sub(self.last_refill));
+        Err(RateLimitResponse {
+            retry_after: wait.max(1),
+        })
     }
 }
 
@@ -235,20 +167,20 @@ impl RateLimiter {
     pub fn check(&self, client_key: &str) -> Result<(), RateLimitResponse> {
         RATE_LIMIT_TOTAL.with_label_values(&[client_key]).inc();
 
-        let bucket = self
-            .buckets
-            .entry(client_key.to_owned())
-            .or_insert_with(|| TokenBucket::new(self.config.burst_size));
-
-        if bucket.try_acquire(&self.config) {
-            Ok(())
-        } else {
+        let entry = self.buckets.entry(client_key.to_owned());
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("clock went backwards")
+            .as_secs();
+        let mut bucket = entry.or_insert(TokenBucket {
+            tokens: self.config.burst_size,
+            last_refill: now,
+        });
+        bucket.try_acquire(&self.config, now).inspect_err(|_| {
             RATE_LIMIT_REJECTED_TOTAL
                 .with_label_values(&[client_key])
                 .inc();
-            let retry_after = bucket.retry_after_secs(&self.config);
-            Err(RateLimitResponse { retry_after })
-        }
+        })
     }
 
     /// Reset / remove the bucket for a specific client.
@@ -367,14 +299,88 @@ mod tests {
         assert_eq!(cfg.burst_size, 100);
     }
 
+    fn per_minute(rate: u32) -> RateLimitConfig {
+        RateLimitConfig {
+            max_requests: rate,
+            window_secs: 60,
+            burst_size: rate,
+        }
+    }
+
+    #[test]
+    fn refill_and_retry_match_whole_seconds() {
+        for rate in 1..=100 {
+            let config = per_minute(rate);
+            for now in 0..=60 {
+                let mut bucket = TokenBucket {
+                    tokens: 0,
+                    last_refill: 0,
+                };
+                let result = bucket.try_acquire(&config, now);
+                let credit = now * u64::from(rate);
+                assert_eq!(result.is_ok(), credit >= 60);
+                let minted = u64::from(bucket.tokens) + u64::from(result.is_ok());
+                assert!(minted * 60 <= credit && credit < (minted + 1) * 60);
+                if let Err(denial) = result {
+                    let retry = now + denial.retry_after;
+                    assert!(denial.retry_after > 0);
+                    assert!((retry - 1) * u64::from(rate) < 60 && retry * u64::from(rate) >= 60);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refill_observes_whole_seconds_across_clock_changes() {
+        let config = RateLimitConfig {
+            max_requests: 2,
+            window_secs: 5,
+            burst_size: 2,
+        };
+        let mut bucket = TokenBucket {
+            tokens: 2,
+            last_refill: 5,
+        };
+        for (now, wait) in [
+            (5, 0),
+            (5, 0),
+            (4, 3),
+            (7, 1),
+            (8, 0),
+            (8, 3),
+            (12, 0),
+            (12, 3),
+        ] {
+            let result = bucket.try_acquire(&config, now);
+            assert_eq!(
+                result.map_or_else(|denial| denial.retry_after, |()| 0),
+                wait
+            );
+        }
+
+        let instant = RateLimitConfig {
+            window_secs: 0,
+            ..config
+        };
+        assert_eq!(bucket.try_acquire(&instant, 12).unwrap_err().retry_after, 1);
+        bucket.try_acquire(&instant, 13).unwrap();
+        assert_eq!(bucket.tokens, 1);
+    }
+
+    #[test]
+    fn refill_caps_total_before_decrement() {
+        let mut bucket = TokenBucket {
+            tokens: u32::MAX - 1,
+            last_refill: 0,
+        };
+        let limit = per_minute(u32::MAX);
+        bucket.try_acquire(&limit, u64::MAX).unwrap();
+        assert_eq!(bucket.tokens, u32::MAX - 1);
+    }
+
     #[test]
     fn allows_requests_up_to_burst() {
-        let cfg = RateLimitConfig {
-            max_requests: 5,
-            window_secs: 60,
-            burst_size: 5,
-        };
-        let limiter = RateLimiter::new(cfg);
+        let limiter = RateLimiter::new(per_minute(5));
 
         for _ in 0..5 {
             assert!(limiter.check("client-a").is_ok());
@@ -384,12 +390,7 @@ mod tests {
 
     #[test]
     fn independent_clients() {
-        let cfg = RateLimitConfig {
-            max_requests: 2,
-            window_secs: 60,
-            burst_size: 2,
-        };
-        let limiter = RateLimiter::new(cfg);
+        let limiter = RateLimiter::new(per_minute(2));
 
         for _ in 0..2 {
             assert!(limiter.check("a").is_ok());
@@ -402,12 +403,7 @@ mod tests {
 
     #[test]
     fn reset_allows_immediate_retry() {
-        let cfg = RateLimitConfig {
-            max_requests: 1,
-            window_secs: 60,
-            burst_size: 1,
-        };
-        let limiter = RateLimiter::new(cfg);
+        let limiter = RateLimiter::new(per_minute(1));
 
         assert!(limiter.check("x").is_ok());
         assert!(limiter.check("x").is_err());

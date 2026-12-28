@@ -93,10 +93,11 @@ The gateway currently exposes:
 
 The gateway exposes meeting, document, task, and calendar preview endpoints
 under `/v1/collaboration/*`. The HTTP interface handles authentication, API
-version checks, and path parameters. It translates HTTP requests into
-application commands and translates application results into HTTP responses.
-The gateway application validates commands and returns preview results. The four
-collaboration domain crates remain available to workspace members.
+version checks, and path parameters. It passes request fields to application
+functions, which validate the input and return preview results. The interface
+maps each result to an HTTP response. Joining and leaving a meeting both
+preview the participant details without changing membership.
+The four collaboration domain crates remain available to workspace members.
 
 ## WebSocket Authentication
 

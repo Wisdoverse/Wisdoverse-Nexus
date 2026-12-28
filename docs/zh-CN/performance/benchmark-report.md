@@ -10,6 +10,7 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | Gateway WebSocket 连接 | `crates/nexis-gateway/benches/websocket_connections.rs` |
 | Gateway 消息吞吐 | `crates/nexis-gateway/benches/message_throughput.rs` |
 | Gateway 路由 | `crates/nexis-gateway/benches/routing.rs` |
+| [PostgreSQL 房间分页](postgres-room-pages.md) | `tests/smoke/room_page_benchmark.py` |
 | [QP-1 房间负载](qp1-room-load.md) | `tests/smoke/qp1_room_load.py` |
 | 内存房间授权 | `crates/nexis-gateway/benches/room_membership.rs` |
 | 上下文摘要 | `crates/nexis-context/benches/context_summarization.rs` |
@@ -18,18 +19,34 @@ feature flags 影响。本地结果应作为容量规划输入，而不是性能
 | Document CRDT 域 | `crates/nexis-doc/benches/crdt_benchmark.rs` |
 | 内存 A2A 发现查询 | `crates/nexis-ai/tests/a2a_discovery_benchmark.rs` |
 
+## 网关负载测试
+
+[旧工作流](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52137529826)中三个网关基准都失败了，工作流仍显示成功。
+创建房间的请求缺少有效凭据。WebSocket 客户端在认证前就等待文本回显。
+现在 CI 要求网关命令成功，且九个场景各有一条计时结果。
+
+- 路由基准覆盖健康检查、建房和在一个房间中发送一条消息。
+- 消息基准每批发送 1、10 或 100 条消息。每批使用新的路由和房间。
+  建房与 100 次发送共用默认的 100 次限额。请按下文命令设置测试进程的限额。
+- WebSocket 基准通过回环地址并发连接并认证 1、5 或 20 个客户端。
+  每条响应必须匹配预期成员的 ID 和人类成员类型。计时不含服务启动和客户端释放。
+
+测试条件发生了变化，计时从新基线开始。
+HTTP 基准直接调用路由。[压力测试](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/stress/README.md)使用回环 HTTP。
+两类结果都不能证明满足 [QP-1 要求](../guides/roadmap-execution.md)。
+
 ## 运行 Benchmark
 
 ```bash
-cargo bench --workspace
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked --workspace
 ```
 
 运行单个 benchmark：
 
 ```bash
-cargo bench -p nexis-gateway --bench websocket_connections
-cargo bench -p nexis-gateway --bench message_throughput
-cargo bench -p nexis-gateway --bench routing
+cargo bench --locked -p nexis-gateway --bench websocket_connections
+NEXIS_RATE_LIMIT_RPM=20000 cargo bench --locked -p nexis-gateway --bench message_throughput
+cargo bench --locked -p nexis-gateway --bench routing
 cargo bench --locked -p nexis-gateway --bench room_membership
 cargo bench -p nexis-context --bench context_summarization
 cargo bench -p nexis-meeting --bench sfu_benchmark

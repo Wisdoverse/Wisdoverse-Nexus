@@ -44,6 +44,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- The PostgreSQL gateway now counts invitations only for the rooms on the requested page.
+  The visible total and room order stay the same. See the [page measurements](docs/en/performance/postgres-room-pages.md).
+
 - The Web room view reuses unchanged message rows when a new message arrives.
   See the [browser measurements](docs/en/performance/benchmark-report.md#receiving-messages-in-a-web-room).
 
@@ -164,6 +167,17 @@ versions. Breaking changes must be called out in release notes.
 - The QP-1 runner now reuses a single-connection HTTP client for each active request.
   The report records the pool configuration and the httpcore version.
   Keep these timings separate from earlier shared-pool measurements.
+
+- The HTTP rate limiter now counts whole tokens with integer arithmetic.
+  It rounds down after multiplication and caps refills without overflowing.
+  [HTTP request limits](docs/en/guides/roadmap-execution.md#http-request-limits)
+
+- The gateway logs its listening address after a successful bind.
+  When the configured port is zero, the log now shows the port assigned by the operating system.
+  On Unix, the gateway registers both shutdown signals before it starts listening.
+
+- Gateway benchmarks now authenticate HTTP writes and WebSocket connections.
+  CI requires all nine gateway results. Cargo can run both [stress tests](tests/stress/README.md).
 
 - The QP-1 workload runner rejects a message ID that another write already claimed.
   [Report version 3](docs/en/guides/roadmap-execution.md#local-room-workload) keeps failed attempts in the success-rate denominator.
