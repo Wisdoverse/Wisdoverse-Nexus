@@ -22,7 +22,7 @@ transport/UI/configuration in shared. Shared code remains independent of app
 and feature stores; authentication dependencies use explicit lower-layer contracts.
 
 Web and mobile use `packages/client-core` for the room assistant, WebSocket state machine,
-message types and session access factory. The package has no runtime dependencies.
+message types, search response handling and session access factory. The package has no runtime dependencies.
 Each app owns its WebSocket URL and network listeners. Each app creates its own session access instance.
 Each app keeps its entity public API, HTTP client and UI. The TypeScript SDK keeps its transport and can ship independently.
 

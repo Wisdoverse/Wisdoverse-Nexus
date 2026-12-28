@@ -3,6 +3,8 @@ import listStyles from '../../shared/styles/ListPage.module.css'
 import type { SearchResult } from './searchStore'
 import styles from './SearchResultList.module.css'
 
+const labels = { message: 'Message', room: 'Room', member: 'Member' }
+
 interface SearchResultListProps {
   results: SearchResult[]
   loading: boolean
@@ -19,27 +21,23 @@ export function SearchResultList({ results, loading }: SearchResultListProps) {
 
   return (
     <div className={styles.list}>
-      {results.map((result) => (
-        <div key={`${result.type}-${result.id}`} className={styles.item}>
-          {result.type === 'message' && result.roomId ? (
-            <Link to={`/app/rooms/${result.roomId}`} className={styles.link}>
-              <span className={styles.type}>Message</span>
-              <span className={styles.title}>{result.title}</span>
-              {result.snippet && <span className={styles.snippet}>{result.snippet}</span>}
-            </Link>
-          ) : result.type === 'room' ? (
-            <Link to={`/app/rooms/${result.id}`} className={styles.link}>
-              <span className={styles.type}>Room</span>
-              <span className={styles.title}>{result.title}</span>
-            </Link>
-          ) : (
-            <div className={styles.link}>
-              <span className={styles.type}>Member</span>
-              <span className={styles.title}>{result.title}</span>
-            </div>
-          )}
-        </div>
-      ))}
+      {results.map(({ type, id, title, roomId, snippet }) => {
+        const target = type === 'room' ? id : type === 'message' && roomId
+        const content = (
+          <>
+            <span className={styles.type}>{labels[type]}</span>
+            <span className={styles.title}>{title}</span>
+            {type === 'message' && snippet && <span className={styles.snippet}>{snippet}</span>}
+          </>
+        )
+        return (
+          <div key={`${type}-${id}`} className={styles.item}>
+            {target
+              ? <Link to={`/app/rooms/${target}`} className={styles.link}>{content}</Link>
+              : <div className={styles.link}>{content}</div>}
+          </div>
+        )
+      })}
     </div>
   )
 }

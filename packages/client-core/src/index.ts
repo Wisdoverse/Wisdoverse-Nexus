@@ -8,4 +8,6 @@ export {
 } from "./controller";
 export type { AgentView } from "./controller";
 export { mergeMessageHistory } from "./history";
+export { createSearchState, parseSearchResults, searchErrorMessage } from "./search";
+export type { SearchResult, SearchState } from "./search";
 export type * from "./types";

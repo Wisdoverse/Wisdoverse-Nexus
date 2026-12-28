@@ -234,7 +234,7 @@ evidence from the solver models.
 
 ### Lean proofs
 
-Install the Lean version in `tests/lean/lean-toolchain`. Use Node.js 24 for the history comparison.
+Install the Lean version in `tests/lean/lean-toolchain`. Use Node.js 24 for the history and search comparisons.
 Run the following command from the repository root.
 
 ```bash
@@ -255,7 +255,7 @@ The Lean proofs also cover lists and traces of arbitrary finite length where ind
 | `Accounting` | Queue conservation, decreasing retry budget, connection permits, delayed gauge additions and [one-to-one message IDs](roadmap-execution.md#local-room-workload) | `repeated_task_ids_count_each_accepted_task`, `pool_metrics_follow_entries_across_managers`, `test_only_first_valid_ack_can_claim_an_id` |
 | `Context` | Prefix eviction equals repeated removal. Saturated totals require a recount. A recent selection retains the requested suffix. | `truncation_matches_repeated_front_removal`, `summary_replaces_only_the_selected_prefix` |
 | `Providers` | Discovery returns the total and ordered page of matching rows, including duplicates. Unique valid indices fill all slots. Output stops after the first terminal event. | `query_matches_reference`, `decode_matches_index_lookup`, `first_terminal_item_preserves_the_delta_prefix_and_discards_the_tail` |
-| `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. | Shared Web and mobile history tests and the Web retry tests |
+| `Clients` | One queue entry per visit has at most one outstanding replay or observed confirmation. Indexed history merge equals ordered scanning. Stale completions preserve the current state. | Shared history and search tests, plus Web retry tests |
 | `Budgets` | An active run keeps a terminal cursor within 512 events. Retry counts and backoff obey their bounds. | `event_budget_reserves_the_final_cursor`, `http_provider_honors_retry_budget` |
 | `Cli` | A new destination requires a matching join response after any finite sequence of unrelated frames. | M1 room command and response order tests |
 | `Meeting` | Grouped and flat media stores preserve the same observations across publish, subscribe and leave operations. | Meeting router tests for publication, subscription and departure |
@@ -270,6 +270,19 @@ The runner uses `Clients.indexedMerge` to predict message positions for 961 pair
 It compares the predictions with the TypeScript function that Web and mobile share.
 Each history contains zero to four messages with IDs from `a` and `β`.
 The original position distinguishes messages with the same ID.
+
+The search check compares `Clients.complete` with the shared TypeScript state update.
+It submits the same text three times. Each request finishes once, after submission.
+The 15 event orders and eight success or failure assignments give 120 traces and 720 state checks.
+A new submission clears previous hits and starts loading.
+Only the latest request can publish hits, publish an error or finish loading.
+
+Each store creates a fresh symbol for every submission.
+Until the next submission, the current symbol stays fixed.
+An older completion fails the identity check and cannot change the state.
+`stale_completions_ignored` extends this step to any finite sequence of older replies.
+Using the query as the identity fails when the user repeats it.
+The model assumes sequential state updates. It does not prove that the network will deliver a reply.
 
 Reviewers also compare the models with the source manually.
 Lean does not verify the Rust, TypeScript or Python binaries.
@@ -344,6 +357,41 @@ Each Python runner removes its previous summary and logs at startup.
 The M1 client tests select the collaboration scenario. M2 selects the agent scenario.
 A timeout stops the client process group on Linux and records the failure in the current log.
 If a build fails before the Python runner starts, disregard the previous reports.
+
+## Search responses
+
+Web and mobile post `query` and `limit` to `/v1/search`. The default limit is 20.
+The [initial Web client](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/82663c4/apps/web/src/features/search/searchStore.ts) expected an array.
+The gateway returns `query`, `results` and `total` in an object.
+The old Web list tried to call `map` on that object. Even a successful empty response removed the search form.
+
+Both clients validate the response before displaying it.
+They keep the result order and show each message's `content` as its title.
+Web links a message to its room only when `room_id` is present.
+The clients also accept the earlier arrays of messages, rooms and members.
+A malformed row fails the response. HTTP 503 with `SEARCH_UNAVAILABLE` means the service is not configured.
+
+Run both clients' search tests from the repository root.
+
+```bash
+pnpm --filter @wisdoverse/nexus-web exec vitest run src/features/search
+pnpm --filter @wisdoverse/nexus-mobile exec vitest run src/features/search
+```
+
+The browser check used the gateway router with a local synthetic `SearchService` and the default gateway.
+
+| Chromium observation | Result |
+| --- | --- |
+| `build_routes_with_search` returned two messages | [One room link and one unlinked message](/verification/search-messages.png) |
+| The earlier two-hit response arrived after a newer empty response | The empty result stayed visible |
+| The default gateway returned HTTP 503 | [Service unavailable](/verification/search-unavailable.png) |
+
+A separate Node.js 24 check used the mobile HTTP client and search store against both local routers.
+The configured route returned two messages, zero messages and two messages on successive requests.
+The default route returned HTTP 503 each time. This check did not run the native interface.
+
+These checks do not enable a search provider. The default gateway returned HTTP 404 for `GET /v1/members`.
+The member fixtures below do not establish a live directory contract.
 
 ## Web browser paths
 
