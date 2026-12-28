@@ -1,0 +1,51 @@
+type Vitest = Pick<typeof import('vitest'), 'expect' | 'it'>
+
+const roomId = 'c0d812ee-5007-4b1a-8a11-e12b590b43e6'
+const first = { id: '98ed18e7-0246-4478-b387-0fe7e307b7c1', score: 0.9, content: 'Agenda', room_id: roomId }
+const second = { id: '86a71448-c40d-48e8-9d8c-a0f52ba3a625', score: 0.7, content: 'Note' }
+const linked = { id: first.id, type: 'message', title: 'Agenda', roomId }
+const standalone = { id: second.id, type: 'message', title: 'Note' }
+const legacy = [
+  { id: roomId, type: 'room', title: 'Planning' },
+  { id: 'member-1', type: 'member', title: 'Example member' },
+  { ...linked, snippet: 'Message excerpt' },
+]
+
+export function testSearchResponses(
+  { expect, it }: Vitest,
+  search: (data: unknown, status?: number) => Promise<{ results: unknown[] }>,
+) {
+  it.each([
+    { results: [], expected: [] },
+    { results: [first], expected: [linked] },
+    { results: [second], expected: [standalone] },
+    { results: [first, second], expected: [linked, standalone] },
+    { results: [second, first], expected: [standalone, linked] },
+  ])('keeps message order and room links for response %#', async ({ results, expected }) => {
+    const state = await search({ query: 'agenda', results, total: results.length })
+    expect(state.results).toStrictEqual(expected)
+    expect(state).toMatchObject({ loading: false, error: null })
+  })
+
+  it('preserves legacy arrays and clears stale hits on an invalid response', async () => {
+    const invalidHits = [null, legacy[0], { ...second, id: 1 }, { ...second, id: 'm2' },
+      { ...second, room_id: 'room' }, { ...second, content: {} }, { ...second, score: null }]
+    const invalid = [
+      null, [{}], [{ ...linked, snippet: 7 }], [{ ...standalone, roomId: 7 }],
+      { query: 'agenda', total: 1, results: [] }, { results: [], total: 0 },
+      ...invalidHits.map(hit => ({ query: 'agenda', results: [first, hit], total: 2 })),
+    ]
+    for (const bad of invalid) {
+      expect(await search(legacy)).toMatchObject({ results: legacy, error: null })
+      expect(await search(bad)).toMatchObject({ results: [], loading: false, error: 'Search failed' })
+    }
+  })
+
+  it.each([
+    [503, 'SEARCH_UNAVAILABLE', 'Search is not configured'],
+    [503, 'OTHER_ERROR', 'Search failed'],
+    [500, 'SEARCH_UNAVAILABLE', 'Search failed'],
+  ] as const)('reports HTTP %i with code %s', async (status, code, error) => {
+    expect(await search({ code }, status)).toMatchObject({ results: [], loading: false, error })
+  })
+}

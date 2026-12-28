@@ -1,3 +1,4 @@
+export { testSearchResponses } from "./search";
 export { testAgentSmoke } from "./agent-smoke";
 export { testMessageHistory } from "./history";
 
