@@ -119,15 +119,12 @@ test.describe('Auth + Rooms flow', () => {
       page.getByRole('button', { name: 'Logout' }),
     ].map((control) => expect(control).toBeInViewport({ ratio: 1 })))
 
-    await page.keyboard.press('Tab')
-    await expect(roomName).toBeFocused()
-    await expect(roomName).not.toHaveCSS('outline-style', 'none')
-    await expect(roomName).not.toHaveCSS('outline-width', '0px')
-
-    await page.keyboard.press('Shift+Tab')
-    await expect(createRoom).toBeFocused()
-    await expect(createRoom).not.toHaveCSS('outline-style', 'none')
-    await expect(createRoom).not.toHaveCSS('outline-width', '0px')
+    for (const [key, control] of [['Tab', roomName], ['Shift+Tab', createRoom]] as const) {
+      await page.keyboard.press(key)
+      await expect(control).toBeFocused()
+      await expect(control).not.toHaveCSS('outline-style', 'none')
+      await expect(control).not.toHaveCSS('outline-width', '0px')
+    }
 
     await navigation.getByRole('link', { name: 'Members' }).click()
     const cells = page.getByRole('cell')
