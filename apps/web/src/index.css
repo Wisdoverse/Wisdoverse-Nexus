@@ -75,9 +75,6 @@ body {
   color: var(--text-secondary);
 }
 
-input:focus,
-button:focus,
-select:focus,
-textarea:focus {
-  outline: none;
+button:focus-visible {
+  outline-offset: 2px;
 }

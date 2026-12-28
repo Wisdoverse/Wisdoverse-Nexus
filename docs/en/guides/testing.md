@@ -362,6 +362,18 @@ If browser or Expo metadata downloads fail, record the restriction.
 Link to the public CI result.
 Offline metadata alone cannot verify compatibility.
 
+Check keyboard focus separately from the visible area of each control.
+After you open the room form, press Tab to reach Room name.
+Press Shift+Tab to return to Create Room.
+The narrow test checks the focused element and its outline on both steps.
+For a manual check, repeat the steps with forced colors and inspect Logout in the dark top bar.
+Use the session fixture with a user to show Logout.
+
+| Keyboard focus at 390 × 844 | Before | After |
+| --- | --- | --- |
+| Room name | [Hidden outline](/verification/focus-name-before.png) | [Browser outline](/verification/focus-name-after.png) |
+| Logout | [Border only](/verification/focus-logout-before.png) | [Separate outline](/verification/focus-logout-after.png) |
+
 At 390 CSS pixels, the old 240-pixel navigation left only 150 pixels for the page.
 The room name input had a viewport intersection ratio of 0.734.
 Require full visibility for the navigation links, Logout, the input and both form buttons.

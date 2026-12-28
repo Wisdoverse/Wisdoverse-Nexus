@@ -106,16 +106,25 @@ test.describe('Auth + Rooms flow', () => {
     await page.getByLabel('Token').fill('test-token')
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page.getByText('No rooms yet. Create one to get started!')).toBeVisible()
-    await page.getByRole('button', { name: 'Create Room' }).click()
+    const createRoom = page.getByRole('button', { name: 'Create Room' })
+    const roomName = page.getByPlaceholder('Room name')
+    await createRoom.click()
 
     const navigation = page.getByRole('navigation')
     await Promise.all([
       ...['Rooms', 'Members', 'Search'].map((name) => navigation.getByRole('link', { name })),
-      page.getByPlaceholder('Room name'),
+      roomName,
       page.getByRole('button', { name: 'Create', exact: true }),
       page.getByRole('button', { name: 'Cancel' }),
       page.getByRole('button', { name: 'Logout' }),
     ].map((control) => expect(control).toBeInViewport({ ratio: 1 })))
+
+    for (const [key, control] of [['Tab', roomName], ['Shift+Tab', createRoom]] as const) {
+      await page.keyboard.press(key)
+      await expect(control).toBeFocused()
+      await expect(control).not.toHaveCSS('outline-style', 'none')
+      await expect(control).not.toHaveCSS('outline-width', '0px')
+    }
 
     await navigation.getByRole('link', { name: 'Members' }).click()
     const cells = page.getByRole('cell')
