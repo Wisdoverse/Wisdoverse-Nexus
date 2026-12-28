@@ -1,5 +1,6 @@
+import { searchErrorMessage } from '@wisdoverse/nexus-client-core'
+import { isAxiosError } from 'axios'
 import { create } from 'zustand'
-
 import { searchApi, type SearchResult } from '../../shared/api/endpoints/search'
 
 interface SearchState {
@@ -16,13 +17,14 @@ export const useSearchStore = create<SearchState>((set) => ({
   loading: false,
   error: null,
 
-  search: async (query, limit = 20) => {
+  search: async (query, limit) => {
     set({ loading: true, error: null, query })
     try {
       const response = await searchApi.search(query, limit)
       set({ results: response.data, loading: false })
-    } catch {
-      set({ error: 'Search failed', loading: false })
+    } catch (error) {
+      const response = isAxiosError<unknown>(error) ? error.response : undefined
+      set({ results: [], error: searchErrorMessage(response?.status, response?.data), loading: false })
     }
   },
 }))

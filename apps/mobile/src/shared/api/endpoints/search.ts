@@ -1,13 +1,11 @@
+import { parseSearchResults } from '@wisdoverse/nexus-client-core'
 import { httpClient } from '../httpClient'
 
-export interface SearchResult {
-  id: string
-  type: 'message' | 'room' | 'member'
-  title: string
-  snippet?: string
-  roomId?: string
-}
+export type { SearchResult } from '@wisdoverse/nexus-client-core'
 
 export const searchApi = {
-  search: (query: string, limit = 20) => httpClient.post<SearchResult[]>('/search', { query, limit }),
+  async search(query: string, limit = 20) {
+    const response = await httpClient.post<unknown>('/search', { query, limit })
+    return { ...response, data: parseSearchResults(response.data) }
+  },
 }

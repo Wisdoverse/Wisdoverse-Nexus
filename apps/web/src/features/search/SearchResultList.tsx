@@ -34,8 +34,9 @@ export function SearchResultList({ results, loading }: SearchResultListProps) {
             </Link>
           ) : (
             <div className={styles.link}>
-              <span className={styles.type}>Member</span>
+              <span className={styles.type}>{result.type === 'message' ? 'Message' : 'Member'}</span>
               <span className={styles.title}>{result.title}</span>
+              {result.type === 'message' && result.snippet && <span className={styles.snippet}>{result.snippet}</span>}
             </div>
           )}
         </div>
