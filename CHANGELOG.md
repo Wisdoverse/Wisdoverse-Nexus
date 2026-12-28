@@ -169,6 +169,9 @@ versions. Breaking changes must be called out in release notes.
 - On narrow Web screens, navigation now appears above the page.
   Room controls and member details stay visible. Long names and search results wrap within the list.
 
+- Web and mobile [search](docs/en/guides/testing.md#search-responses) now read message results from a configured gateway.
+  Only the latest search can update the results. Both clients report when the gateway has no search service.
+
 - The QP-1 runner now reuses a single-connection HTTP client for each active request.
   The report records the pool configuration and the httpcore version.
   Keep these timings separate from earlier shared-pool measurements.
