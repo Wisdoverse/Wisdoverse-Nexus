@@ -77,3 +77,46 @@ export function searchErrorMessage(
     ? "Search is not configured"
     : "Search failed";
 }
+
+export interface SearchState {
+  query: string;
+  results: SearchResult[];
+  loading: boolean;
+  error: string | null;
+  search: (query: string, limit?: number) => Promise<void>;
+}
+
+export function createSearchState(
+  request: (query: string, limit?: number) => Promise<{ data: SearchResult[] }>,
+  set: (update: Partial<SearchState>) => void,
+  describeError: (error: unknown) => string,
+): SearchState {
+  let latest: symbol | undefined;
+
+  return {
+    query: "",
+    results: [],
+    loading: false,
+    error: null,
+
+    async search(query, limit) {
+      const token = Symbol();
+      latest = token;
+      set({ query, results: [], loading: true, error: null });
+
+      let response: { data: SearchResult[] };
+      try {
+        response = await request(query, limit);
+      } catch (error) {
+        if (latest === token) {
+          set({ error: describeError(error), loading: false });
+        }
+        return;
+      }
+
+      if (latest === token) {
+        set({ results: response.data, loading: false });
+      }
+    },
+  };
+}
