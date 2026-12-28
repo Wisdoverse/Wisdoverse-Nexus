@@ -19,13 +19,17 @@
   letter-spacing: 0.05em;
 }
 
-.link {
+.link,
+.activeLink {
   display: block;
   padding: 0.5rem 0.75rem;
   margin-bottom: 0.25rem;
-  color: var(--text-primary);
   text-decoration: none;
   border-radius: 4px;
+}
+
+.link {
+  color: var(--text-primary);
   transition: background 0.15s;
 }
 
@@ -34,11 +38,34 @@
 }
 
 .activeLink {
-  display: block;
-  padding: 0.5rem 0.75rem;
-  margin-bottom: 0.25rem;
   color: var(--text-inverse);
-  text-decoration: none;
-  border-radius: 4px;
   background: var(--color-primary);
+}
+
+@media (max-width: 768px) {
+  .sidenav {
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-primary);
+  }
+
+  .section {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+  }
+
+  .title {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .link,
+  .activeLink {
+    flex: 1;
+    margin: 0;
+    font-size: 0.875rem;
+    text-align: center;
+  }
 }

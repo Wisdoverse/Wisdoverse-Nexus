@@ -14,7 +14,7 @@ request.
 | Mobile tests | `apps/mobile/src/**/__tests__/**` | Store and app behavior covered by Vitest |
 | Web unit tests | `apps/web/src/**/__tests__/**` | Stores and WebSocket client behavior |
 | Live gateway | `tests/smoke/`, app smoke suites, SDK live tests | Real HTTP/WS contracts, negative cases, reconnect and retry behavior |
-| Browser paths | `apps/web/e2e/tests/**` | Chromium token login and room-list rendering with synthetic HTTP fixtures |
+| Browser paths | `apps/web/e2e/tests/**` | Chromium sign-in, room lists and narrow layouts with synthetic HTTP fixtures |
 | Web build | `apps/web` | TypeScript and Vite production build |
 | Architecture checks | `scripts/check_architecture.mjs`, `scripts/check_architecture.test.mjs` | Static FSD import direction/public API checks and gateway domain dependency checks |
 | Solver checks | `tests/models/*.smt2` | Expected invariant and counterexample verdicts for selected models |
@@ -347,7 +347,7 @@ If a build fails before the Python runner starts, disregard the previous reports
 
 ## Web browser paths
 
-From the repository root:
+Run these commands from the repository root.
 
 ```bash
 npm ci --ignore-scripts --prefix apps/web/e2e
@@ -355,11 +355,23 @@ npm ci --ignore-scripts --prefix apps/web/e2e
 (cd apps/web/e2e && npx playwright test)
 ```
 
-The Playwright config starts the Web dev server. These two paths use synthetic
-HTTP fixtures for accepted/rejected token login and the room-list envelope;
-real transport is verified by the separate gateway suite. If local browser or
-Expo metadata downloads are blocked, report that restriction and use the linked
-public CI result; offline metadata is insufficient compatibility evidence.
+Playwright starts the Web development server.
+Three Chromium tests use synthetic HTTP fixtures for sign-in, rejected tokens, room lists and member details.
+The separate gateway suite checks real requests.
+If browser or Expo metadata downloads fail, record the restriction.
+Link to the public CI result.
+Offline metadata alone cannot verify compatibility.
+
+At 390 CSS pixels, the old 240-pixel navigation left only 150 pixels for the page.
+The room name input had a viewport intersection ratio of 0.734.
+Require full visibility for the navigation links, Logout, the input and both form buttons.
+Check all four member cells at widths of 320, 390, 768 and 769 pixels.
+Use a long email address to test both sides of the layout change.
+
+| Chromium at 390 × 844 | Before | After |
+| --- | --- | --- |
+| Create a room | [Clipped form](/verification/web-rooms-390-before.png) | [Visible controls](/verification/web-rooms-390-after.png) |
+| View members | [Clipped table](/verification/web-members-390-before.png) | [Four columns](/verification/web-members-390-after.png) |
 
 For changes to shared list styles, compare Rooms, Members and Search at desktop and narrow widths.
 Use the same fixtures for loading, empty, populated and error states.

@@ -16,3 +16,9 @@
   overflow-y: auto;
   background: var(--bg-primary);
 }
+
+@media (max-width: 768px) {
+  .body {
+    flex-direction: column;
+  }
+}

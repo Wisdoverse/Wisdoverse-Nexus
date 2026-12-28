@@ -1,5 +1,6 @@
 .container {
   padding: var(--spacing-lg);
+  overflow-wrap: anywhere;
 }
 
 .header,
@@ -42,4 +43,10 @@
   border: 1px solid var(--color-error-border);
   border-radius: var(--radius-md);
   color: var(--color-error);
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding: var(--spacing-md);
+  }
 }

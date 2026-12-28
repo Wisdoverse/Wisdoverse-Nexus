@@ -17,3 +17,10 @@
   outline: none;
   border-color: var(--color-primary);
 }
+
+@media (max-width: 768px) {
+  .switcher,
+  .select {
+    min-width: 0;
+  }
+}

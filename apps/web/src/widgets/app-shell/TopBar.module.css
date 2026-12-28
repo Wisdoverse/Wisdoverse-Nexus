@@ -45,3 +45,27 @@
 .logout:hover {
   background: rgba(255, 255, 255, 0.1);
 }
+
+@media (max-width: 768px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: var(--spacing-sm);
+    height: auto;
+    min-height: 56px;
+    padding: var(--spacing-sm) var(--spacing-md);
+  }
+
+  .actions {
+    flex-wrap: wrap;
+  }
+
+  .actions,
+  .user {
+    min-width: 0;
+    gap: var(--spacing-sm);
+  }
+
+  .user span {
+    overflow-wrap: anywhere;
+  }
+}

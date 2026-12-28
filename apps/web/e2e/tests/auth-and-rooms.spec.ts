@@ -79,4 +79,52 @@ test.describe('Auth + Rooms flow', () => {
     expect(sessionAuthorization).toBe('Bearer invalid-token')
     expect(roomsRequested).toBe(false)
   })
+
+  test('room controls and member details are reachable on a narrow screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+
+    const member = {
+      id: 'member-1',
+      name: 'Ada Test',
+      email: 'member.with.a.long.address.for.project.reviews@example.test',
+      role: 'member',
+      joinedAt: '2025-01-15T12:00:00Z',
+    }
+    await page.route('**/api/v1/auth/session', (route) => route.fulfill({
+      json: {
+        memberId: member.id,
+        user: { id: member.id, email: member.email },
+        memberType: 'human',
+        expiresAt: Date.now() + 60_000,
+        refreshSupported: false,
+      },
+    }))
+    await page.route('**/api/v1/rooms', (route) => route.fulfill({ json: { rooms: [], total: 0 } }))
+    await page.route('**/api/v1/members', (route) => route.fulfill({ json: [member] }))
+
+    await page.goto('/login')
+    await page.getByLabel('Token').fill('test-token')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByText('No rooms yet. Create one to get started!')).toBeVisible()
+    await page.getByRole('button', { name: 'Create Room' }).click()
+
+    const navigation = page.getByRole('navigation')
+    await Promise.all([
+      ...['Rooms', 'Members', 'Search'].map((name) => navigation.getByRole('link', { name })),
+      page.getByPlaceholder('Room name'),
+      page.getByRole('button', { name: 'Create', exact: true }),
+      page.getByRole('button', { name: 'Cancel' }),
+      page.getByRole('button', { name: 'Logout' }),
+    ].map((control) => expect(control).toBeInViewport({ ratio: 1 })))
+
+    await navigation.getByRole('link', { name: 'Members' }).click()
+    const cells = page.getByRole('cell')
+    await expect(cells).toHaveCount(4)
+    for (const width of [390, 320, 768, 769]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const cell of await cells.all()) {
+        await expect(cell).toBeInViewport({ ratio: 1 })
+      }
+    }
+  })
 })

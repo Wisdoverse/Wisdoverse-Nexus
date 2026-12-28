@@ -164,6 +164,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- On narrow Web screens, navigation now appears above the page.
+  Room controls and member details stay visible. Long names and search results wrap within the list.
+
 - The QP-1 runner now reuses a single-connection HTTP client for each active request.
   The report records the pool configuration and the httpcore version.
   Keep these timings separate from earlier shared-pool measurements.
