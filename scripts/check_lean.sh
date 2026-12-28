@@ -32,3 +32,4 @@ run_meta do
 LEAN
 } | lean -j 1 -DwarningAsError=true --stdin
 lean -j 1 -DwarningAsError=true --run run/History.lean | node run/history.mjs
+lean -j 1 -DwarningAsError=true --run run/Search.lean | node run/search.mjs
