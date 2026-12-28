@@ -276,31 +276,56 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["status_counts"], {200: 1})
                 self.assertEqual(report["good_within_2s_of_schedule"], int(valid))
 
-    async def test_history_deadline_includes_json_decoding(self):
-        started = int(asyncio.get_running_loop().time()) + 1
+    def timed_workload(self, elapsed, status, body, *following):
+        now = int(asyncio.get_running_loop().time()) + 1
 
-        class TimedHistory(httpx.Response):
+        class TimedResponse(httpx.Response):
             def json(self):
                 nonlocal now
-                history = super().json()
-                now = started + elapsed
-                return history
+                value = super().json()
+                now += elapsed
+                return value
 
-        for elapsed, outcome, good, p99_ms in (
-            (1.99, "success", 1, 1990), (2.0, "success", 1, 2000), (2.01, "timeout", 0, None),
-        ):
+        responses = iter((TimedResponse(status, json=body), *following))
+        workload = self.workload(lambda _: next(responses))
+        workload.clock = lambda: now
+        return workload
+
+    deadline_cases = ((1.99, "success", 1, 1990), (2.0, "success", 1, 2000), (2.01, "timeout", 0, None))
+
+    def assert_timing(self, report, status, outcome, good, p99_ms):
+        self.assertEqual(report["outcomes"], {outcome: 1})
+        self.assertEqual(report["status_counts"], {status: 1})
+        self.assertEqual((report["attempted"], report["planned"]), (1, 1))
+        self.assertEqual(report["good_within_2s_of_attempt"], good)
+        self.assertEqual(report["good_within_2s_of_schedule"], good)
+        self.assertEqual(report["successful_http_latency"]["p99_ms"], p99_ms)
+        self.assertEqual(report["successful_schedule_to_response"]["p99_ms"], p99_ms)
+
+    async def test_history_deadline_includes_json_decoding(self):
+        for elapsed, outcome, good, p99_ms in self.deadline_cases:
             with self.subTest(elapsed=elapsed):
-                now = started
-                workload = self.workload(lambda _: TimedHistory(200, json=[]))
-                workload.clock = lambda: now
+                workload = self.timed_workload(elapsed, 200, [])
                 report = await self.request(workload, "history", 1)
-                self.assertEqual(report["outcomes"], {outcome: 1})
-                self.assertEqual(report["status_counts"], {200: 1})
-                self.assertEqual((report["attempted"], report["planned"]), (1, 1))
-                self.assertEqual(report["good_within_2s_of_attempt"], good)
-                self.assertEqual(report["good_within_2s_of_schedule"], good)
-                self.assertEqual(report["successful_http_latency"]["p99_ms"], p99_ms)
-                self.assertEqual(report["successful_schedule_to_response"]["p99_ms"], p99_ms)
+                self.assert_timing(report, 200, outcome, good, p99_ms)
+
+    async def test_write_ack_owns_id_even_after_deadline(self):
+        message = self.message(ROOMS)
+        conflict = dict(self.message(2 * ROOMS), id=message["id"])
+        for elapsed, outcome, good, p99_ms in self.deadline_cases:
+            with self.subTest(elapsed=elapsed):
+                workload = self.timed_workload(
+                    elapsed, 201, message, httpx.Response(200, json=[]),
+                    httpx.Response(201, json=conflict), httpx.Response(200, json=[message]),
+                )
+                report = await self.request(workload, "write", ROOMS)
+                self.assert_timing(report, 201, outcome, good, p99_ms)
+                omitted = await self.request(workload, "history", 1)
+                self.assertEqual(omitted["outcomes"], {"invalid_read_response": 1})
+                reused = await self.request(workload, "write", 2 * ROOMS)
+                self.assertEqual(reused["outcomes"], {"invalid_write_ack": 1})
+                included = await self.request(workload, "history", 1)
+                self.assertEqual(included["outcomes"], {"success": 1})
 
     async def test_overlapping_history_requires_only_prior_acks_and_checks_known_ids(self):
         for label, ack_status, wait_for_ack, include, valid in (
