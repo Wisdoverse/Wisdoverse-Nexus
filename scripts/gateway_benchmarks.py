@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Compare gateway benchmark output with the five hosted reference runs."""
-
 import csv
 import re
 import sys
