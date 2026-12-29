@@ -5,7 +5,7 @@ mod rooms;
 
 use axum::{body::Body, http::Request};
 use http::{auth_header, send};
-use nexis_gateway::build_routes;
+use nexis_gateway::{build_routes, export_metrics, metrics::ROOMS_ACTIVE};
 use rooms::{create_room, get_room, json_request, send_message};
 
 const OPERATIONS: [(&str, &str, &str, &str); 7] = [
@@ -45,11 +45,18 @@ async fn room_api_counts_each_completion_once() {
 
     assert_counters(&app, 0, 0).await;
     assert_active_rooms(&app, 0).await;
+    ROOMS_ACTIVE.set(99.0);
 
     let room_id = create_room(&app, &auth, "integration-room", "api").await;
     assert_counters(&app, 1, 0).await;
     let other_app = build_routes();
-    tokio::join!(assert_active_rooms(&app, 1), assert_active_rooms(&other_app, 0));
+    tokio::join!(
+        assert_active_rooms(&app, 1),
+        assert_active_rooms(&other_app, 0)
+    );
+    assert!(export_metrics()
+        .lines()
+        .any(|line| line == "nexis_rooms_active 99"));
 
     send_message(
         &app,
@@ -161,7 +168,10 @@ async fn assert_active_rooms(app: &axum::Router, count: usize) {
         })
         .collect();
     let expected = format!("nexis_rooms_active {count}");
-    assert_eq!(lines, ["# TYPE nexis_rooms_active gauge", expected.as_str()]);
+    assert_eq!(
+        lines,
+        ["# TYPE nexis_rooms_active gauge", expected.as_str()]
+    );
 }
 
 async fn assert_counters(app: &axum::Router, successes: usize, failures: usize) {
