@@ -1,5 +1,3 @@
-"""Check the database test, release, and benchmark contracts in GitHub Actions."""
-
 import shlex
 import subprocess
 import sys
