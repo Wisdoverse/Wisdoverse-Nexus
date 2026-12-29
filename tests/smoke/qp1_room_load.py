@@ -109,8 +109,10 @@ class Subscriber:
 
 
 class Workload:
-    def __init__(self, clients, ws_url, secret, warmup, duration, write_rate=WRITE_RATE, read_rate=READ_RATE):
+    def __init__(self, clients, make_client, ws_url, secret, warmup, duration,
+                 write_rate=WRITE_RATE, read_rate=READ_RATE):
         self.clients = clients
+        self.make_client = make_client
         self.ws_url = ws_url
         self.warmup = warmup
         self.duration = duration
@@ -247,9 +249,11 @@ class Workload:
         required_acks = self.room_ack_counts[room]
         status = None
         outcome = "success"
+        interrupted = False
+        deadline = asyncio.timeout_at(start + DEADLINE)
         http = self.clients.pop()
         try:
-            async with asyncio.timeout_at(start + DEADLINE):
+            async with deadline:
                 if kind == "write":
                     self.sent_at[index] = start
                     text = payload(index)
@@ -286,13 +290,21 @@ class Workload:
             elif not self.valid_history(response.json(), room, required_acks):
                 outcome = "invalid_read_response"
         except (TimeoutError, httpx.TimeoutException):
+            interrupted = deadline.expired()
             outcome = "timeout"
+        except asyncio.CancelledError:
+            interrupted = True
+            raise
         except httpx.TransportError:
             outcome = "transport_error"
         except (KeyError, TypeError, ValueError, RecursionError):
             outcome = "invalid_write_ack" if kind == "write" else "invalid_read_response"
         finally:
-            self.clients.append(http)
+            try:
+                if interrupted:
+                    await http.aclose()
+            finally:
+                self.clients.append(self.make_client() if interrupted else http)
         complete = self.clock()
         if status is not None:
             result.statuses[status] += 1
@@ -450,15 +462,23 @@ async def run(warmup, duration, write_rate, read_rate):
             try:
                 limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
                 context = ssl.create_default_context()
-                async with AsyncExitStack() as stack:
-                    clients = []
+
+                def make_client():
+                    return httpx.AsyncClient(base_url=f"http://{base}", trust_env=False, verify=context,
+                                             timeout=DEADLINE, limits=limits)
+
+                clients = []
+                try:
                     for _ in range(MAX_IN_FLIGHT):
-                        http = httpx.AsyncClient(base_url=f"http://{base}", trust_env=False, verify=context,
-                                                 timeout=DEADLINE, limits=limits)
-                        clients.append(await stack.enter_async_context(http))
+                        clients.append(make_client())
                     await ready(clients[-1], process, port)
-                    workload = Workload(clients, f"ws://{base}/ws", secret, warmup, duration, write_rate, read_rate)
+                    workload = Workload(clients, make_client, f"ws://{base}/ws", secret,
+                                        warmup, duration, write_rate, read_rate)
                     return await workload.exercise(process)
+                finally:
+                    async with AsyncExitStack() as stack:
+                        for http in clients:
+                            stack.push_async_callback(http.aclose)
             finally:
                 process.terminate()
                 try:
@@ -493,7 +513,7 @@ def main():
                           "measurement_s": duration, "deadline_s": DEADLINE, "additional_drain_s": DRAIN,
                           "http_rate_limit_rpm": HTTP_RPM, "max_in_flight_http": MAX_IN_FLIGHT,
                           "http_client_pool": {"clients": MAX_IN_FLIGHT, "max_connections_per_client": 1,
-                                               "reuse": "lifo"}},
+                                               "reuse": "lifo", "replace_on_cancellation": True}},
     }
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     try:

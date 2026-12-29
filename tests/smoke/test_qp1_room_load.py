@@ -13,7 +13,7 @@ from qp1_room_load import (
 
 class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
     async def test_expired_slots_keep_the_full_planned_denominator(self):
-        workload = Workload([], "", "synthetic-secret", warmup=1, duration=1)
+        workload = Workload([], self.fail, "", "synthetic-secret", warmup=1, duration=1)
         workload.clock = lambda: 10.0
         await workload.schedule("write", WRITE_RATE, None)
         report = http_report([workload.phases["measurement"]["write"]])
@@ -38,7 +38,7 @@ class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["status_counts"][503], 1)
 
     async def test_subscriber_delivery_partitions_include_unconfirmed_writes(self):
-        workload = Workload([], "", "synthetic-secret", warmup=1, duration=2)
+        workload = Workload([], self.fail, "", "synthetic-secret", warmup=1, duration=2)
         workload.start = 100
         sub = Subscriber(0, 0, None, array("d", [0]) * (workload.writes // ROOMS), [None] * (workload.writes // ROOMS))
         workload.subscribers.append(sub)
@@ -69,13 +69,14 @@ class Qp1AccountingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
-    def workload(self, *handlers):
-        clients = []
-        for handler in handlers:
+    def workload(self, *handlers, replacement=None):
+        def make_client(handler=replacement):
             http = httpx.AsyncClient(base_url="http://example.test", transport=httpx.MockTransport(handler))
             self.addAsyncCleanup(http.aclose)
-            clients.append(http)
-        workload = Workload(clients, "", "synthetic-secret", warmup=1, duration=3, write_rate=ROOMS)
+            return http
+
+        clients = [make_client(handler) for handler in handlers]
+        workload = Workload(clients, make_client, "", "synthetic-secret", warmup=1, duration=3, write_rate=ROOMS)
         workload.rooms = [f"room-{room}" for room in range(ROOMS)]
         return workload
 
@@ -108,24 +109,27 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(201, json=self.message(index))
             return respond
 
-        workload = self.workload(transport(0), transport(1))
+        workload = self.workload(transport(0), transport(1), replacement=transport(2))
+        interrupted = workload.clients[0]
         async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
             held = tasks.create_task(self.request(workload, "write", 0))
             await started[0].wait()
             cancelled = tasks.create_task(self.request(workload, "write", 1))
             await started[1].wait()
-            held_client, reusable_client = (client for _, client in calls)
-            self.assertNotEqual(held_client, reusable_client)
+            held_client, cancelled_client = (client for _, client in calls)
+            self.assertNotEqual(held_client, cancelled_client)
             cancelled.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await cancelled
+            self.assertTrue(interrupted.is_closed)
             for index, outcome in enumerate(("timeout", "transport_error", "success", "success"), 2):
                 report = await self.request(workload, "write", index)
                 self.assertEqual(report["outcomes"], {outcome: 1})
             finish.set()
 
         self.assertEqual(held.result()["outcomes"], {"success": 1})
-        self.assertEqual(calls, [(0, held_client)] + [(index, reusable_client) for index in range(1, 6)])
+        self.assertEqual(calls, [(0, held_client), (1, cancelled_client)] + [(index, 2) for index in range(2, 6)])
+        self.assertEqual(len(workload.clients), 2)
 
     async def test_cancelled_response_close_does_not_block_later_requests(self):
         requests = []
@@ -164,7 +168,7 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
 
         original = make_client()
         original.event_hooks["request"].append(add_trace)
-        workload = Workload([original], "", "synthetic-secret", warmup=1, duration=1)
+        workload = Workload([original], make_client, "", "synthetic-secret", warmup=1, duration=1)
         workload.rooms[:3] = ["room-0", "room-1", "room-2"]
 
         with patch.object(asyncio, "timeout_at", return_value=timer):
