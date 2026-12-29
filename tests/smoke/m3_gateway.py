@@ -225,6 +225,17 @@ async def request(http, method, path, credential=None, *, status=200, body=None)
     return response
 
 
+async def verify_room_metric(http, expected: int | None) -> None:
+    metrics = (await request(http, "GET", "/metrics")).text
+    samples = re.findall(r"^[ \t]*nexis_rooms_active(?=[{ \t]|$).*", metrics, re.MULTILINE)
+    expected_samples = [] if expected is None else [["nexis_rooms_active", str(expected)]]
+    assert [sample.split() for sample in samples] == expected_samples, (
+        f"Expected nexis_rooms_active count {expected!r}, found samples {samples!r}")
+    if expected is None:
+        assert re.search(r"^nexis_build_info\{[^}\n]+\}[ \t]+1[ \t]*$", metrics, re.MULTILINE), (
+            "Expected a nexis_build_info sample during PostgreSQL outage")
+
+
 async def frame(ws) -> dict:
     return json.loads(await asyncio.wait_for(ws.recv(), 5))
 
@@ -270,6 +281,7 @@ class Fixture:
         address = source.address()
         async with httpx.AsyncClient(base_url=f"http://{address}", trust_env=False, timeout=15) as http:
             await wait_ready(http)
+            await verify_room_metric(http, 0)
             self.room = await create_room(http, self.tokens["owner"], "Recovery room")
             for actor in ("peer", "deleted"):
                 await request(http, "POST", f"/v1/rooms/{self.room}/invite", self.tokens["owner"],
@@ -348,8 +360,10 @@ class Fixture:
             http.base_url = f"http://{new_address}"
             await wait_ready(http)
             assert source.container("postgres") == postgres and source.container(GATEWAY) == gateway
+            crash_to_ready = elapsed(start)
+            await verify_room_metric(http, len(self.history))
             mark(report, "Gateway recovered after SIGKILL with the same PostgreSQL instance",
-                 gateway_exit_code=137, crash_to_ready_seconds=elapsed(start), concurrent_http_attempts=8,
+                 gateway_exit_code=137, crash_to_ready_seconds=crash_to_ready, concurrent_http_attempts=8,
                  acknowledged_message_effects=len(history), websocket_disconnect_code=owner.close_code)
             return new_address
 
@@ -415,16 +429,19 @@ class Fixture:
         assert all(result.json()["code"] == "SERVICE_UNAVAILABLE" for result in failures)
         assert (await request(http, "GET", "/health")).text == "OK"
         unavailable = elapsed(start)
+        await verify_room_metric(http, None)
         restart = time.monotonic()
         source.run("start", "postgres")
         await wait_ready(http)
         assert source.container(GATEWAY) == gateway and source.container("postgres") == postgres
         assert await self.read_history(http, self.room) == self.history[self.room]
         self.history[self.room].append(await write(http, self.tokens["owner"], failed))
+        postgres_start_to_ready = elapsed(restart)
+        await verify_room_metric(http, len(self.history))
         mark(report, "PostgreSQL outage failed closed and recovered",
              readiness_during_outage=503, liveness_during_outage=200,
              failed_routes={"room_list": 503, "privacy_export": 503, "message_write": 503},
-             observed_outage_seconds=unavailable, postgres_start_to_ready_seconds=elapsed(restart))
+             observed_outage_seconds=unavailable, postgres_start_to_ready_seconds=postgres_start_to_ready)
 
     async def fill(self, http, report):
         start = time.monotonic()
@@ -590,6 +607,8 @@ async def exercise(report, temporary):
         rto = elapsed(start)
         report["restore"]["storage_loss_to_verified_client_seconds"] = rto
         assert rto <= 1_800, "Restore exceeded the 30-minute QG-06 target"
+        async with httpx.AsyncClient(base_url=f"http://{address}", trust_env=False, timeout=15) as http:
+            await verify_room_metric(http, restored_counts["rooms"])
         report["recovery_point"] = {
             "last_restored_ack_at": before_ack_at, "first_unrestored_ack_at": after_ack_at,
             "simulated_storage_loss_at": loss_at,
