@@ -32,7 +32,7 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_messages_by_type` | Messages grouped by type |
 | `nexis_message_latency_seconds` | Message processing latency histogram |
 | `nexis_message_size_bytes` | Message size histogram |
-| `nexis_rooms_active` | Active rooms |
+| `nexis_rooms_active` | Stored rooms at scrape time |
 | `nexis_rooms_created_total` | Rooms created since start |
 | `nexis_room_members` | Member count by room |
 | `nexis_operation_throughput_total` | Domain operation throughput |
@@ -42,6 +42,21 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_ai_errors_total` | AI provider errors |
 | `nexis_ai_latency_seconds` | AI provider latency histogram |
 | `nexis_ai_tokens_total` | AI provider token usage |
+
+## Stored rooms
+
+Each scrape samples the room repository for the router that handles `GET /metrics`.
+The `nexis_rooms_active` gauge counts every stored room regardless of connections, membership or recent activity.
+The `nexis_rooms_created_total` counter tracks room creations since process startup.
+
+A zero sample means the repository was empty.
+If the count is unavailable, the gateway returns HTTP 200 with the other metrics and omits the room gauge.
+See [room monitoring](../operations/monitoring.md#stored-rooms) for timeout and dashboard behavior.
+
+Rust callers can still set the process gauge `metrics::ROOMS_ACTIVE`.
+The gateway no longer updates it on room creation.
+`export_metrics()` reads the process registry and includes the gauge if registered.
+The HTTP endpoint ignores that process gauge.
 
 ## WebSocket handlers
 

@@ -110,7 +110,7 @@
       "id": 3,
       "title": "Active Rooms",
       "type": "stat",
-      "targets": [{ "expr": "nexis_rooms_active", "refId": "A" }]
+      "targets": [{ "expr": "nexis_rooms_active", "refId": "A", "instant": true, "range": false }]
     },
     {
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },

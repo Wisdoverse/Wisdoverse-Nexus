@@ -7,9 +7,13 @@ use std::time::Instant;
 
 use lazy_static::lazy_static;
 use prometheus::{
-    register_counter, register_counter_vec, register_gauge, register_gauge_vec, register_histogram,
-    register_histogram_vec, Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec,
+    core::Collector, proto::MetricFamily, register_counter, register_counter_vec, register_gauge,
+    register_gauge_vec, register_histogram, register_histogram_vec, Counter, CounterVec, Gauge,
+    GaugeVec, Histogram, HistogramVec,
 };
+
+const ROOMS_ACTIVE_NAME: &str = "nexis_rooms_active";
+const ROOMS_ACTIVE_HELP: &str = "Number of active rooms";
 
 lazy_static! {
     // ============================================================================
@@ -89,9 +93,11 @@ lazy_static! {
     // Room Metrics
     // ============================================================================
 
-    /// Active rooms
+    /// The process-wide room gauge that application code can set.
+    ///
+    /// The HTTP `/metrics` endpoint samples the repository for its router.
     pub static ref ROOMS_ACTIVE: Gauge =
-        register_gauge!("nexis_rooms_active", "Number of active rooms").unwrap();
+        register_gauge!(ROOMS_ACTIVE_NAME, ROOMS_ACTIVE_HELP).unwrap();
 
     /// Total rooms created (business KPI)
     pub static ref ROOMS_CREATED_TOTAL: Counter =
@@ -199,16 +205,37 @@ pub fn init_metrics() {
         .set(1.0);
 }
 
-/// Export metrics in Prometheus format
+/// Export the process-wide metrics in Prometheus format.
+///
+/// This includes `ROOMS_ACTIVE` if registered.
+/// The HTTP `/metrics` endpoint samples the repository for its router.
 pub fn export() -> String {
-    use prometheus::Encoder;
+    encode_metrics(&gather_metrics())
+}
 
+pub(crate) fn export_with_room_count(room_count: Option<usize>) -> String {
+    let mut metric_families = gather_metrics();
+    metric_families.retain(|family| family.name() != ROOMS_ACTIVE_NAME);
+    if let Some(count) = room_count {
+        let gauge = Gauge::new(ROOMS_ACTIVE_NAME, ROOMS_ACTIVE_HELP).unwrap();
+        gauge.set(count as f64);
+        metric_families.extend(gauge.collect());
+    }
+    encode_metrics(&metric_families)
+}
+
+fn gather_metrics() -> Vec<MetricFamily> {
     lazy_static::initialize(&CONNECTIONS_TOTAL);
     lazy_static::initialize(&CONNECTIONS_ACTIVE);
+    prometheus::gather()
+}
+
+fn encode_metrics(metric_families: &[MetricFamily]) -> String {
+    use prometheus::Encoder;
+
     let encoder = prometheus::TextEncoder::new();
-    let metric_families = prometheus::gather();
     let mut buffer = Vec::new();
-    encoder.encode(&metric_families, &mut buffer).unwrap();
+    encoder.encode(metric_families, &mut buffer).unwrap();
     String::from_utf8(buffer).unwrap()
 }
 

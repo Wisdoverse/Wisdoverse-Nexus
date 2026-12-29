@@ -112,20 +112,16 @@ impl AIProvider for OpenAIProvider {
             .await
             .map_err(|e| ProviderError::Decode(e.to_string()))?;
 
-        // Extract the assistant's message
-        let content = openai_resp
+        let choice = openai_resp
             .choices
-            .first()
-            .map(|c| c.message.content.clone())
+            .into_iter()
+            .next()
             .ok_or_else(|| ProviderError::Decode("No choices in response".to_string()))?;
 
         Ok(GenerateResponse {
-            content,
+            content: choice.message.content,
             model: Some(openai_resp.model),
-            finish_reason: openai_resp
-                .choices
-                .first()
-                .and_then(|c| c.finish_reason.clone()),
+            finish_reason: choice.finish_reason,
         })
     }
 
@@ -246,7 +242,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{ProviderRegistry, StreamChunk};
+    use crate::providers::assert_hello_stream;
+    use crate::ProviderRegistry;
     use httpmock::prelude::*;
     use serde_json::json;
 
@@ -385,12 +382,13 @@ mod tests {
                     "created": 1234567890,
                     "model": "gpt-4",
                     "choices": [{
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": "Hello! How can I help you?"
-                        },
+                        "index": 1,
+                        "message": {"role": "assistant", "content": "Hello! How can I help you?"},
                         "finish_reason": "stop"
+                    }, {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Second choice"},
+                        "finish_reason": "length"
                     }],
                     "usage": {
                         "prompt_tokens": 10,
@@ -424,8 +422,6 @@ mod tests {
 
     #[tokio::test]
     async fn generate_stream_emits_chunks() {
-        use futures::StreamExt;
-
         let server = MockServer::start();
 
         let mock = server.mock(|when, then| {
@@ -450,35 +446,7 @@ mod tests {
 
         let provider = OpenAIProvider::new("test-key", server.base_url(), "gpt-4");
 
-        let req = GenerateRequest {
-            prompt: "Hi".to_string(),
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            metadata: None,
-        };
-
-        let mut stream = provider.generate_stream(req).await.unwrap();
-
-        let mut chunks = vec![];
-        while let Some(chunk) = stream.next().await {
-            chunks.push(chunk.unwrap());
-        }
-
+        assert_hello_stream(&provider).await;
         mock.assert();
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(
-            chunks[0],
-            StreamChunk::Delta {
-                text: "Hello".to_string()
-            }
-        );
-        assert_eq!(
-            chunks[1],
-            StreamChunk::Delta {
-                text: "!".to_string()
-            }
-        );
-        assert_eq!(chunks[2], StreamChunk::Done);
     }
 }
