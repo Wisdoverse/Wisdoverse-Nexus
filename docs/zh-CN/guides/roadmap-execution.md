@@ -535,7 +535,12 @@ M3 Durable Room Recovery CI 作业也会运行这组计数自检。
 
 请求采用绝对时间排程，至多有 160 个并发请求。
 每次活跃尝试独占 160 个可复用 HTTP 客户端中的一个。每个客户端只允许一条连接。
-比较计时前请检查 `configuration.http_client_pool`。
+请求取消时，唯一的连接可能一直无法供后续请求使用。
+此时压测程序会关闭该客户端并补回一个新客户端。
+原请求超时仍计入统计，不重试。完整响应的校验即使超时，客户端也可继续使用。
+
+比较计时前请检查 `configuration.http_client_pool.replace_on_cancellation`。
+旧报告没有这个字段。旧版的 160 客户端配置在请求取消后仍归还原客户端。
 早期版本 3 报告使用共享连接池。[客户端对照与完整负载](../performance/qp1-room-load.md) · [网关配对实测](../performance/gateway-validation.md)
 
 报告保留迟发、过期未发和触及并发上限的请求。

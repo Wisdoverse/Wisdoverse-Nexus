@@ -475,7 +475,13 @@ Version 1 checked read status alone. Keep results from different versions separa
 
 The schedule uses absolute times and a 160-request in-flight limit.
 Each active attempt uses one of 160 reusable HTTP clients. Each client permits one connection.
-Check `configuration.http_client_pool` before comparing timings.
+A cancellation can leave the only connection unavailable to later requests.
+The runner closes the interrupted client and replaces it before reuse.
+The runner counts a missed deadline as a timeout. It never retries the request.
+A completed response can still exceed the deadline during validation. Its client remains available.
+
+Before comparing timings, check `configuration.http_client_pool.replace_on_cancellation`.
+Earlier reports lack this flag. Earlier runners with 160 clients reused each client even after cancellation.
 Older version 3 reports used one shared pool. [Client comparison](../performance/qp1-room-load.md) · [Paired gateway runs](../performance/gateway-validation.md)
 
 It reports late launches and counts each expired or capacity-limited slot in the planned total.

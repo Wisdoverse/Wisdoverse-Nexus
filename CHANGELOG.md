@@ -175,9 +175,10 @@ versions. Breaking changes must be called out in release notes.
 - Web and mobile [search](docs/en/guides/testing.md#search-responses) now read message results from a configured gateway.
   Only the latest search can update the results. Both clients report when the gateway has no search service.
 
-- The QP-1 runner now reuses a single-connection HTTP client for each active request.
-  The report records the pool configuration and the httpcore version.
-  Keep these timings separate from earlier shared-pool measurements.
+- The QP-1 runner gives each active request one HTTP client with a single connection.
+  The runner replaces that client if the task or its deadline cancels the request.
+  A deadline still counts as a timeout. The runner does not retry the request.
+  Check the [pool settings](docs/en/guides/roadmap-execution.md) and httpcore version before comparing measurements.
 
 - The HTTP rate limiter now counts whole tokens with integer arithmetic.
   It rounds down after multiplication and caps refills without overflowing.
