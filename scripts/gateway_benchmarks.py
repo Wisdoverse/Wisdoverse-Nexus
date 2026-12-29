@@ -26,8 +26,8 @@ def positive_integer(value, error):
     try:
         if value.isascii() and value.isdecimal() and (number := int(value)):
             return number
-    except ValueError:
-        pass
+    except ValueError as cause:
+        raise ValueError(error) from cause
     raise ValueError(error)
 
 
