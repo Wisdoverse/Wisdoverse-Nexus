@@ -59,15 +59,21 @@ Dashboard files currently live in:
 - `deploy/grafana/dashboards/nexis-overview.json`
 - `ops/observability/grafana-dashboard-gateway.json`
 
-When adding or changing a dashboard, verify its PromQL against the metrics above
-and include the dashboard path in the pull request.
+Panel 1 on each dashboard uses an instant query for active WebSocket handlers.
+The separate pool chart in the overview tracks entries in the sharded pool.
+
+A local check used one memory gateway, Prometheus 2.48.0, Grafana 10.2.0 and Chromium.
+With one authenticated socket, both panels showed no data on `d6d4b1c`.
+Both now show 0 before connection, 1 during the session and 0 after closure.
+Compare the overview [before](/verification/ws-handler-before.png) and [after](/verification/ws-handler-after.png).
+The [connection check](./troubleshooting.md#websocket-connection-check) describes the steps.
 
 ## Alert Rules
 
 The maintained alert rule entrypoint is
 `ops/observability/prometheus-alert-rules.yaml`. It currently covers:
 
-- high gateway operation error rate
+- room handler unavailability above 5% for 10 minutes
 - high operation p95 latency
 
 Run a syntax check before changing rules:
@@ -92,15 +98,19 @@ histogram_quantile(
 )
 ```
 
-```text
-nexis_pool_connections_active
-```
+Use `nexis_connections_active` for [live WebSocket handlers](../api/metrics.md#websocket-handlers).
+Use `nexis_pool_connections_active` for sharded pool entries.
 
-```text
-sum(rate(nexis_operation_errors_total[5m]))
-/
-clamp_min(sum(rate(nexis_operation_throughput_total[5m])), 1)
-```
+### Room handler unavailability
+
+Query the recording rule `nexis_room_handler_unavailable_ratio`.
+It divides the five-minute rate of unavailable completions by the combined rates of successful and unavailable completions.
+Both terms cover `create_room`, `delete_room`, `get_room`, `invite_member`, `list_messages`, `list_rooms`, and `send_message`.
+
+One `unavailable` result per minute from `create_room` with no other counted completions gives 100%.
+Without counted completions, the rule returns no sample.
+`list_messages` records success before it serializes the response. A client can still time out.
+[QG-03](../guides/roadmap-execution.md#sli-and-error-budget-policy) requires the client to verify the expected response within two seconds.
 
 ## Operating Notes
 
