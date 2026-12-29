@@ -120,6 +120,12 @@ pub trait RoomRepository: Send + Sync {
 
     async fn is_member(&self, room_id: &str, member_id: &str) -> Result<bool, RoomCommandError>;
     async fn active_room_count(&self) -> usize;
+
+    /// Return the current room count, if available.
+    async fn sample_active_room_count(&self) -> Option<usize> {
+        Some(self.active_room_count().await)
+    }
+
     async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError>;
     async fn append_message(
         &self,
@@ -270,6 +276,10 @@ impl RoomApplication {
 
     pub async fn active_room_count(&self) -> usize {
         self.repository.active_room_count().await
+    }
+
+    pub(crate) async fn sample_active_room_count(&self) -> Option<usize> {
+        self.repository.sample_active_room_count().await
     }
 
     pub async fn create_room(&self, command: CreateRoomCommand) -> Result<Room, RoomCommandError> {

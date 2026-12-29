@@ -164,6 +164,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- `GET /metrics` now counts [stored rooms](docs/en/api/metrics.md#stored-rooms) on each scrape.
+  The count reflects deletions, member erasure and restarts. The gateway omits the gauge when the count is unavailable.
+
 - Both [gateway dashboards](docs/en/operations/monitoring.md#dashboards) now show live WebSocket handlers, including connections that await authentication.
   The gateway reports zero on startup. The active count falls when the handler exits.
 
