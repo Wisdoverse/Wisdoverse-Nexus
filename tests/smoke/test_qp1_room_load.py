@@ -2,6 +2,7 @@ from array import array
 import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -125,6 +126,57 @@ class Qp1ReadValidationTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(held.result()["outcomes"], {"success": 1})
         self.assertEqual(calls, [(0, held_client)] + [(index, reusable_client) for index in range(1, 6)])
+
+    async def test_cancelled_response_close_does_not_block_later_requests(self):
+        requests = []
+
+        async def serve(reader, writer):
+            try:
+                while True:
+                    headers = await reader.readuntil(b"\r\n\r\n")
+                    requests.append(headers.split(b" ", 2)[1])
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                    await writer.drain()
+            except (asyncio.IncompleteReadError, OSError):
+                pass
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        timer = asyncio.timeout(None)
+
+        async def add_trace(request):
+            async def trace(event, _):
+                if event == "http11.response_closed.started":
+                    timer.reschedule(asyncio.get_running_loop().time())
+
+            request.extensions["trace"] = trace
+
+        listener = await self.enterAsyncContext(await asyncio.start_server(serve, "127.0.0.1", 0))
+        port = listener.sockets[0].getsockname()[1]
+        limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
+
+        def make_client():
+            http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False,
+                                     timeout=0.5, limits=limits)
+            self.addAsyncCleanup(http.aclose)
+            return http
+
+        original = make_client()
+        original.event_hooks["request"].append(add_trace)
+        workload = Workload([original], "", "synthetic-secret", warmup=1, duration=1)
+        workload.rooms[:3] = ["room-0", "room-1", "room-2"]
+
+        with patch.object(asyncio, "timeout_at", return_value=timer):
+            first = await self.request(workload, "history", 1)
+        self.assertEqual(first["outcomes"], {"timeout": 1})
+        for index in (3, 5):
+            report = await self.request(workload, "history", index)
+            self.assertEqual(report["outcomes"], {"success": 1})
+        self.assertEqual(requests, [b"/v1/rooms/room-0/messages", b"/v1/rooms/room-1/messages",
+                                    b"/v1/rooms/room-2/messages"])
+        self.assertTrue(original.is_closed)
+        self.assertEqual(len(workload.clients), 1)
 
     async def test_only_first_valid_ack_can_claim_an_id(self):
         for pair in ((0, ROOMS), (ROOMS, 2 * ROOMS), (ROOMS, ROOMS + 1)):
