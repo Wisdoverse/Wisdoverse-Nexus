@@ -1,6 +1,6 @@
 # 共享主机上的 QP-1 房间负载
 
-[English](../../en/performance/qp1-room-load.md) · [网关配对实测](gateway-validation.md)
+[English](../../en/performance/qp1-room-load.md) · [网关配对实测](gateway-validation.md) · [取消请求后的客户端](cancelled-clients.md)
 
 许多请求共用一个 HTTPX 连接池时，负载客户端在部分测试中出现了停滞。
 带进度采样时，每个活跃请求独占一个可复用的客户端，六组短测的按时完成数都增加了。
