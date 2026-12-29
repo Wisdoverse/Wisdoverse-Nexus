@@ -211,19 +211,12 @@ impl AIProvider for AnthropicProvider {
             .await
             .map_err(|e| ProviderError::Decode(e.to_string()))?;
 
-        // Extract text from content blocks
         let content = anthropic_resp
             .content
-            .iter()
-            .filter_map(|block| {
-                if block.block_type == "text" {
-                    Some(block.text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("");
+            .into_iter()
+            .filter(|block| block.block_type == "text")
+            .map(|block| block.text)
+            .collect();
 
         Ok(GenerateResponse {
             content,
@@ -240,8 +233,7 @@ impl AIProvider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::StreamChunk;
-    use futures::StreamExt;
+    use crate::providers::assert_hello_stream;
     use httpmock::prelude::*;
     use serde_json::json;
 
@@ -342,36 +334,8 @@ mod tests {
         let provider =
             AnthropicProvider::new("test-key", server.base_url(), "claude-3-5-sonnet-20241022");
 
-        let req = GenerateRequest {
-            prompt: "Hi".to_string(),
-            model: None,
-            max_tokens: None,
-            temperature: None,
-            metadata: None,
-        };
-
-        let mut stream = provider.generate_stream(req).await.unwrap();
-
-        let mut chunks = vec![];
-        while let Some(chunk) = stream.next().await {
-            chunks.push(chunk.unwrap());
-        }
-
+        assert_hello_stream(&provider).await;
         mock.assert();
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(
-            chunks[0],
-            StreamChunk::Delta {
-                text: "Hello".to_string()
-            }
-        );
-        assert_eq!(
-            chunks[1],
-            StreamChunk::Delta {
-                text: "!".to_string()
-            }
-        );
-        assert_eq!(chunks[2], StreamChunk::Done);
     }
 
     #[test]
