@@ -139,18 +139,22 @@ Paging or truncating the reads would change this workload.
 
 ## Why the clients stay bounded
 
-The original runner assigned all HTTP requests to one pool.
-When many requests waited for connections, pool allocation repeatedly searched the pending requests and available connections.
-The new runner creates 160 clients with one connection each. It reuses the most recently returned client first.
+The shared pool searched pending requests and available connections when requests had to wait.
+The exclusive runner in these measurements used 160 clients with one connection each.
+It reused the last client that a task returned.
 
-The scheduler admits at most 160 tasks. Each task takes at most one client.
-When an admitted task needs a client, at most 159 other tasks can hold clients.
-Setup finishes before scheduling starts.
-The event loop cannot switch tasks during a list removal or insertion.
-A `finally` block returns the client before the task finishes, including on cancellation.
-A request that expires before its attempt takes no client.
-Thus the runner always has a client for an admitted attempt.
-This argument assumes one event loop and the existing admission limit. It gives no bound on service time.
+The scheduler admits at most 160 tasks. Each task holds at most one client.
+An expired slot takes none. An admitted task that needs a client has at most 159 other tasks ahead of it.
+Setup finishes before scheduling starts. The event loop cannot switch tasks during a list removal or insertion.
+If each task returns one client before it finishes, the pool always has an entry for the next admitted attempt.
+
+An entry can still fail to send. With HTTPX 0.28.1 and httpcore 1.0.9, a deadline interrupted the first response during close.
+All three reads timed out. The loopback server saw only the first one.
+
+The current runner closes the interrupted client and returns one replacement.
+In the [regression test](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/tests/smoke/test_qp1_room_load.py), the first read still times out. Both later reads reach the server and succeed.
+This argument assumes one event loop, the same admission limit and successful client creation.
+It cannot bound service time or identify which earlier timeouts had this cause.
 
 ## Repeat the measurements
 

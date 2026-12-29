@@ -125,6 +125,8 @@ configuration are recorded in PR #111.
 
 The Web app, mobile app and TypeScript SDK require Axios 1.22.0 or later within major version 1.
 The pnpm workspace and mobile npm lockfile resolve Axios 1.23.0.
+Both lockfiles resolve `node-forge` 1.5.0 for the Expo CLI and `@expo/code-signing-certificates`.
+Both packages accept this version through their existing `^1.3.3` ranges.
 The workspace keeps semver 6 and 7 on their respective patched release lines.
 The Rust lockfile resolves serde_json 1.0.157.
 Run the dependency audits in the [security workflow](https://github.com/Wisdoverse/Wisdoverse-Nexus/blob/main/.github/workflows/security.yml) after refreshing these locks.
