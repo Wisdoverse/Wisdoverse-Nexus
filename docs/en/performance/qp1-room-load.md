@@ -1,6 +1,6 @@
 # QP-1 room load on a shared host
 
-[简体中文](../../zh-CN/performance/qp1-room-load.md) · [Paired gateway runs](gateway-validation.md)
+[简体中文](../../zh-CN/performance/qp1-room-load.md) · [Paired gateway runs](gateway-validation.md) · [Cancelled clients](cancelled-clients.md)
 
 The load generator stalled during some runs with many requests in one HTTPX connection pool.
 With progress sampling, exclusive clients completed more requests on time in all six pairs.

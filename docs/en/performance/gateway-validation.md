@@ -1,6 +1,6 @@
 # Room requests and delivery on a shared host
 
-[简体中文](../../zh-CN/performance/gateway-validation.md)
+[简体中文](../../zh-CN/performance/gateway-validation.md) · [Cancelled clients](cancelled-clients.md)
 
 We compared the release gateway at [`5ffd1cae`](https://github.com/Wisdoverse/Wisdoverse-Nexus/tree/5ffd1cae8f36a037912cd12b402e2fb76afefbf0) with two later revisions.
 Each comparison used the same client on both sides.
@@ -325,6 +325,7 @@ Only the history counter increased, by ten.
 [Short control and failed diagnostic](/benchmarks/qp1-write-readback.json.gz) · Inspect `smoke-1.report.readback` and `trial-1.report.readback`.
 The measurement process exited with status zero in both cases.
 The separate check rejected the full run because it lacked all eight flags.
+The [later experiment](cancelled-clients.md) used an independent client for readback. Its driver returns a nonzero exit code for incomplete checks.
 
 ### Repeat the check
 

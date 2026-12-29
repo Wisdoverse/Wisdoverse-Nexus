@@ -1,6 +1,6 @@
 # 共享主机上的房间请求与投递
 
-[English](../../en/performance/gateway-validation.md)
+[English](../../en/performance/gateway-validation.md) · [取消请求后的客户端](cancelled-clients.md)
 
 我们用 [`5ffd1cae`](https://github.com/Wisdoverse/Wisdoverse-Nexus/tree/5ffd1cae8f36a037912cd12b402e2fb76afefbf0) 的发布构建分别与两个后续网关版本比较。每组的两个网关使用同一份客户端。
 这些结果无法证明端到端提速 100 倍。固定请求速率也无法测出最大容量。
@@ -289,6 +289,7 @@ B3 的已确认写入应投递 431,370 次。除以十得到 43,137 份有效回
 
 [短测和失败的诊断报告](/benchmarks/qp1-write-readback.json.gz)分别保存在 `smoke-1.report.readback` 和 `trial-1.report.readback`。
 两次测量进程的退出码都为零。独立检查发现完整测量缺少八项回读结果，判定回读失败。
+[后续实验](cancelled-clients.md)使用独立客户端回读。若检查不完整，驱动以非零状态退出。
 
 按[英文复现步骤](../../en/performance/gateway-validation.md#repeat-the-check)使用 `007fdeb` 客户端、B 的二进制文件和上文的资源限制。
 复制按钮会省略末尾的换行符。请用 UTF-8 编码和 Unix 换行符保存脚本，文件末尾保留一个换行符。
