@@ -27,6 +27,7 @@ use crate::connection::{
     create_auth_timeout_message, parse_client_message, serialize_server_message, ClientMessage,
     ServerMessage, WebSocketAuthenticator, AUTH_TIMEOUT,
 };
+use crate::metrics::{CONNECTIONS_ACTIVE, CONNECTIONS_TOTAL};
 use crate::rooms::{application::RoomMessageEvent, RoomCommandError};
 
 /// Maximum messages per second allowed per connection
@@ -255,6 +256,22 @@ pub async fn websocket_upgrade_with_state(
     }
 }
 
+struct ConnectionGuard;
+
+impl ConnectionGuard {
+    fn new() -> Self {
+        CONNECTIONS_TOTAL.inc();
+        CONNECTIONS_ACTIVE.inc();
+        Self
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        CONNECTIONS_ACTIVE.dec();
+    }
+}
+
 /// Authenticate, subscribe to rooms, and dispatch through the shared application service.
 async fn handle_connection(
     socket: WebSocket,
@@ -264,6 +281,7 @@ async fn handle_connection(
     use futures::{SinkExt, StreamExt};
     use tokio::time::{timeout, Duration};
 
+    let _connection_guard = ConnectionGuard::new();
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(256);
     let mut writer = tokio::spawn(async move {
