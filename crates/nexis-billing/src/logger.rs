@@ -88,9 +88,15 @@ pub struct RequestLogger {
 impl RequestLogger {
     /// Create and spawn the logger task. Returns the sender half.
     pub fn new(db: DbPool) -> Self {
+        let (logger, worker) = Self::spawn(db);
+        drop(worker);
+        logger
+    }
+
+    fn spawn(db: DbPool) -> (Self, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = mpsc::channel::<RequestLogEntry>(4096);
 
-        tokio::spawn(async move {
+        let worker = tokio::spawn(async move {
             while let Some(entry) = rx.recv().await {
                 if let Err(e) = persist_entry(&db, &entry).await {
                     tracing::warn!("Failed to persist billing log: {e}");
@@ -99,7 +105,7 @@ impl RequestLogger {
             tracing::info!("RequestLogger consumer shut down");
         });
 
-        Self { tx }
+        (Self { tx }, worker)
     }
 
     /// Try to send a log entry. Returns false if dropped (channel full).
@@ -198,18 +204,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("test.db");
         let db = DbPool::open(&db_path).unwrap();
-        let logger = RequestLogger::new(db.clone());
+        let (logger, worker) = RequestLogger::spawn(db.clone());
         insert_test_key(&db).await;
 
         let entry = make_entry();
         assert!(logger.try_log(entry));
 
-        let count = wait_for_request_log_count(&db, 1).await;
-        assert_eq!(count, 1);
+        drop(logger);
+        worker.await.unwrap();
 
         let (cost, timestamp, date): (f64, String, String) = db
             .spawn_blocking(|conn| {
-                conn.query_row(
+                conn.query_one(
                     "SELECT request_logs.cost_usd, timestamp, date FROM request_logs CROSS JOIN daily_usage",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -335,25 +341,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_channel_overflow_returns_false() {
-        let dir = tempdir().unwrap();
-        let _db = DbPool::open(&dir.path().join("test2.db")).unwrap();
+    #[test]
+    fn test_channel_overflow_returns_false() {
+        let (tx, _rx) = mpsc::channel(1);
+        let logger = RequestLogger { tx };
 
-        // Use a tiny channel to test overflow
-        let (tx, _rx) = mpsc::channel::<RequestLogEntry>(1);
-
-        // Fill the channel
-        tx.try_send(make_entry()).unwrap(); // capacity=1
-
-        // Block the receiver so channel stays full
-        let _guard = tokio::spawn(async move {
-            // Never consume — intentionally leak to keep channel full
-            std::future::pending::<()>().await;
-        });
-
-        // This should fail (dropped)
-        assert!(tx.try_send(make_entry()).is_err());
+        assert!(logger.try_log(make_entry()));
+        assert!(!logger.try_log(make_entry()));
     }
 
     #[test]
@@ -375,26 +369,6 @@ mod tests {
                 );
                 assert_eq!(entry.prompt_snippet, expected);
             }
-        }
-    }
-
-    async fn wait_for_request_log_count(db: &DbPool, expected: i64) -> i64 {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let count: i64 = db
-                .spawn_blocking(|conn| {
-                    conn.query_row("SELECT COUNT(*) FROM request_logs", [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-                })
-                .await
-                .unwrap();
-
-            if count >= expected || tokio::time::Instant::now() >= deadline {
-                return count;
-            }
-
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
 }
