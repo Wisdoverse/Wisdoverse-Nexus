@@ -202,6 +202,9 @@ pub fn init_metrics() {
 /// Export metrics in Prometheus format
 pub fn export() -> String {
     use prometheus::Encoder;
+
+    lazy_static::initialize(&CONNECTIONS_TOTAL);
+    lazy_static::initialize(&CONNECTIONS_ACTIVE);
     let encoder = prometheus::TextEncoder::new();
     let metric_families = prometheus::gather();
     let mut buffer = Vec::new();
