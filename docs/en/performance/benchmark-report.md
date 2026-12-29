@@ -46,6 +46,22 @@ The results establish that the benchmarks ran. They do not verify historical ale
 
 [a56685c](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52171425713) · [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188057) · [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724913) · [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186723050) · [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612273)
 
+The job compares only the nine required cases in the raw gateway output against the fixed reference in `docs/public/benchmarks/gateway-hosted.csv`.
+It shows the comparison table in the job summary and keeps the `benchmark-results` artifact.
+The job posts no automatic comments and makes no writes to `gh-pages`.
+
+The job flags a timing for review only if it exceeds 120% of that case's median across the five runs.
+The comparison uses unrounded values. A flag does not fail the job.
+Missing, duplicate, or malformed required timings fail the job.
+Shared hosts and revisions vary, so a flag alone cannot establish a regression or predict production performance.
+
+Download the `benchmark-results` artifact. Extract `benchmark-results.txt` into the repository root.
+Run the comparison from that directory.
+
+```bash
+python3 scripts/gateway_benchmarks.py benchmark-results.txt
+```
+
 ## Run Benchmarks
 
 ```bash

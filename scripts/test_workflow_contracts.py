@@ -1,6 +1,7 @@
-"""Check the database test and release contracts in GitHub Actions."""
-
 import shlex
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -75,6 +76,55 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(len(receipt_reads), 1, "Notes must render the publish job receipt once")
         calls = [args[:3] for step in release["steps"] for args in commands(step)]
         self.assertNotIn(["node", "scripts/sdk-release.mjs", "verify"], calls)
+
+
+class GatewayBenchmarkContract(unittest.TestCase):
+    samples = (
+        ("message/throughput/send_batch/1", 14_174),
+        ("message/throughput/send_batch/10", 123_296),
+        ("message/throughput/send_batch/100", 1_155_426),
+        ("routing/create_room/throughput/single", 15_747),
+        ("routing/health_latency", 2_202),
+        ("routing/send_message/throughput/single_room", 14_595),
+        ("websocket/connections/connect_auth/20", 1_726_582),
+        ("websocket/connections/connect_auth/5", 471_619),
+        ("websocket/connections/connect_auth/1", 241_638),
+    )
+
+    def compare(self, samples):
+        script = Path(__file__).resolve().with_name("gateway_benchmarks.py")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmark-results.txt"
+            lines = [f"test {case} ... bench: {ns:>12} ns/iter (+/- 100)\n" for case, ns in samples]
+            path.write_text("".join(lines), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(script), str(path)], cwd=directory, capture_output=True, text=True
+            )
+
+    def test_gateway_comparison_marks_only_results_above_120_percent_for_review(self):
+        case, threshold = self.samples[-1]
+        for timing in (threshold, threshold + 1):
+            with self.subTest(timing=timing):
+                result = self.compare((*self.samples[:-1], (case, f"{timing:,}")))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                table = [line for line in result.stdout.splitlines() if line.startswith("|")]
+                rows = [line.split("|")[1:-1] for line in table[2:]]
+                self.assertEqual(len(rows), 9)
+                by_case = {row[0].strip().strip("`"): row[1:] for row in rows}
+                self.assertEqual(by_case.keys(), {name for name, _ in self.samples})
+                current, median, *assessment = by_case[case]
+                self.assertEqual(int(current.replace(",", "")), timing)
+                self.assertEqual(int(median.replace(",", "")), 201_365)
+                self.assertEqual("review" in " ".join(assessment).lower(), timing > threshold)
+
+    def test_gateway_comparison_rejects_missing_duplicate_or_malformed_samples(self):
+        case = self.samples[-1][0]
+        for timings in ((), (1, 1), (0,), ("1,,000",), (1, "invalid")):
+            with self.subTest(timings=timings):
+                result = self.compare(self.samples[:-1] + tuple((case, ns) for ns in timings))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(case, result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

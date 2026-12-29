@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/benchmark.yml'
+      - 'scripts/gateway_benchmarks.py'
+      - 'docs/public/benchmarks/gateway-hosted.csv'
       - 'crates/**/Cargo.toml'
       - 'crates/**/*.rs'
       - 'Cargo.toml'
@@ -13,6 +15,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/benchmark.yml'
+      - 'scripts/gateway_benchmarks.py'
+      - 'docs/public/benchmarks/gateway-hosted.csv'
       - 'crates/**/Cargo.toml'
       - 'crates/**/*.rs'
       - 'Cargo.toml'
@@ -30,11 +34,8 @@ defaults:
   run:
     shell: bash
 
-# `github-action-benchmark` posts alert comments on regressions.
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
 
 jobs:
   benchmark:
@@ -59,16 +60,7 @@ jobs:
           set -euo pipefail
           cargo bench --locked -p nexis-gateway \
             --bench routing --bench message_throughput --bench websocket_connections \
-            -- --output-format bencher 2>&1 | tee benchmark-output.log
-          for name in routing/health_latency routing/create_room/throughput/single \
-            routing/send_message/throughput/single_room message/throughput/send_batch/{1,10,100} \
-            websocket/connections/connect_auth/{1,5,20}; do
-            matches=$(grep -Ec "^test $name \.\.\. bench: +[0-9][0-9,]* ns/iter " benchmark-output.log || true)
-            [[ "$matches" == 1 ]] || {
-              echo "::error::Expected one result for $name, got $matches"
-              exit 1
-            }
-          done
+            -- --output-format bencher 2>&1 | tee gateway-output.log benchmark-output.log
           for spec in "nexis-doc --bench crdt_benchmark" "nexis-meeting --bench sfu_benchmark"; do
             cargo bench --locked -p $spec -- --output-format bencher 2>&1 \
               | tee -a benchmark-output.log || echo "::warning::Failed to run $spec"
@@ -76,29 +68,12 @@ jobs:
           grep -E '^test .* \.\.\. bench:' benchmark-output.log > benchmark-results.txt
           cat benchmark-results.txt
 
-      # Store baselines only on pushes to the protected `main` branch. PR
-      # runs upload the raw output as an artifact (below) so reviewers can
-      # eyeball the numbers without a `gh-pages` write-back. `continue-on-
-      # error: true` keeps the workflow green when the `gh-pages` branch
-      # has not yet been bootstrapped on a fresh repository.
-      - name: Store benchmark result
-        if: |
-          github.event_name == 'push'
-          && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc  # v1
-        with:
-          tool: 'cargo'
-          output-file-path: benchmark-results.txt
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          auto-push: false
-          alert-threshold: '120%'
-          comment-on-alert: true
-          fail-on-alert: true
-
       - name: Upload benchmark results
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-results
           path: benchmark-results.txt
           retention-days: 30
+
+      - name: Compare gateway timings
+        run: python3 scripts/gateway_benchmarks.py gateway-output.log | tee -a "$GITHUB_STEP_SUMMARY"

@@ -44,6 +44,22 @@ HTTP 基准直接调用路由。[压力测试](https://github.com/Wisdoverse/Wis
 
 [a56685c](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52171425713) · [31d9033](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52178188057) · [232c93a](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52183724913) · [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186723050) · [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612273)
 
+任务只比较网关原始输出中的九个必测场景，使用 `docs/public/benchmarks/gateway-hosted.csv` 中的固定基准。
+任务在摘要中显示对比表，并保留 `benchmark-results` 产物。
+任务不会自动发表评论，也不会写入 `gh-pages`。
+
+仅当耗时严格超过该场景五次运行耗时中位数的 120% 时，任务才会标记该场景供复核。
+比较使用未经舍入的数值。复核标记不会导致任务失败。
+必测场景的计时缺失、重复或格式错误会导致任务失败。
+共享主机和代码版本可能不同，单凭标记无法确认性能回退或预测生产环境性能。
+
+下载 `benchmark-results` 产物。将 `benchmark-results.txt` 解压到仓库根目录。
+在该目录运行比较命令。
+
+```bash
+python3 scripts/gateway_benchmarks.py benchmark-results.txt
+```
+
 ## 运行 Benchmark
 
 ```bash
