@@ -68,6 +68,26 @@ Both now show 0 before connection, 1 during the session and 0 after closure.
 Compare the overview [before](/verification/ws-handler-before.png) and [after](/verification/ws-handler-after.png).
 The [connection check](./troubleshooting.md#websocket-connection-check) describes the steps.
 
+### Stored rooms
+
+Both **Active Rooms** panels use an instant query for [`nexis_rooms_active`](../api/metrics.md#stored-rooms).
+The local Prometheus configuration scrapes every 15 seconds.
+A panel can show the previous count until the next scrape and dashboard refresh.
+When a successful scrape omits the gauge, Prometheus marks the series stale.
+Treat missing data as an unknown count. Only a zero sample indicates an empty repository.
+
+If gateway replicas share a PostgreSQL room table, each counts the same rooms.
+Select one target to avoid counting rooms twice.
+
+If `GET /metrics` returns HTTP 200 without the gauge, check for overlapping scrapes and storage errors.
+Each PostgreSQL repository instance admits one local sampling task at a time.
+An overlapping scrape can omit the gauge while that task is busy.
+
+When tracing SQL, look for `SELECT COUNT(*) FROM rooms` during a scrape.
+The gateway waits up to two seconds for the sample.
+The gateway caps `statement_timeout` at one second for the count and preserves stricter limits.
+Database cleanup can continue after the gateway stops waiting.
+
 ## Alert Rules
 
 The maintained alert rule entrypoint is
