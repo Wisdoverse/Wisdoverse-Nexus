@@ -5,7 +5,7 @@ mod rooms;
 
 use axum::{body::Body, http::Request};
 use http::{auth_header, send};
-use nexis_gateway::build_routes;
+use nexis_gateway::{build_routes, export_metrics, metrics::ROOMS_ACTIVE};
 use rooms::{create_room, get_room, json_request, send_message};
 
 const OPERATIONS: [(&str, &str, &str, &str); 7] = [
@@ -44,9 +44,20 @@ async fn room_api_counts_each_completion_once() {
     let auth = auth_header("integration-user");
 
     assert_counters(&app, 0, 0).await;
+    assert_active_rooms(&app, 0).await;
+    ROOMS_ACTIVE.set(99.0);
 
     let room_id = create_room(&app, &auth, "integration-room", "api").await;
     assert_counters(&app, 1, 0).await;
+    let other_app = build_routes();
+    tokio::join!(
+        assert_active_rooms(&app, 1),
+        assert_active_rooms(&other_app, 0)
+    );
+    assert!(export_metrics()
+        .lines()
+        .any(|line| line == "nexis_rooms_active 99"));
+
     send_message(
         &app,
         &auth,
@@ -84,8 +95,21 @@ async fn room_api_counts_each_completion_once() {
         send(&app, json_request(method, &path, &auth, body), expected).await;
         assert_counters(&app, index + 4, 0).await;
     }
+    assert_active_rooms(&app, 0).await;
     #[cfg(feature = "persistence-sqlx")]
     assert_room_storage_unavailability(&app, &auth).await;
+
+    create_room(&app, &auth, "erased-room-1", "api").await;
+    create_room(&app, &auth, "erased-room-2", "api").await;
+    let other_auth = auth_header("other-user");
+    let retained_room = create_room(&app, &other_auth, "retained-room", "api").await;
+    assert_active_rooms(&app, 3).await;
+
+    let request = json_request("DELETE", "/v1/members/me", &auth, r#"{"confirm":true}"#);
+    let response = http::json_body(send(&app, request, 200).await).await;
+    assert_eq!(response["deleted_items"]["rooms_created"], 2);
+    assert_active_rooms(&app, 1).await;
+    get_room(&app, &other_auth, &retained_room).await;
 }
 
 #[cfg(feature = "persistence-sqlx")]
@@ -122,7 +146,7 @@ async fn assert_room_storage_unavailability(metrics_app: &axum::Router, auth: &s
     }
 }
 
-async fn assert_counters(app: &axum::Router, successes: usize, failures: usize) {
+async fn scrape_metrics(app: &axum::Router) -> String {
     let request = Request::builder()
         .uri("/metrics")
         .body(Body::empty())
@@ -131,7 +155,27 @@ async fn assert_counters(app: &axum::Router, successes: usize, failures: usize) 
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("metrics body");
-    let payload = std::str::from_utf8(&bytes).unwrap();
+    String::from_utf8(bytes.to_vec()).expect("UTF-8 metrics body")
+}
+
+async fn assert_active_rooms(app: &axum::Router, count: usize) {
+    let payload = scrape_metrics(app).await;
+    let lines: Vec<_> = payload
+        .lines()
+        .filter(|line| {
+            let line = line.strip_prefix("# TYPE ").unwrap_or(line);
+            line.split([' ', '\t', '{']).next() == Some("nexis_rooms_active")
+        })
+        .collect();
+    let expected = format!("nexis_rooms_active {count}");
+    assert_eq!(
+        lines,
+        ["# TYPE nexis_rooms_active gauge", expected.as_str()]
+    );
+}
+
+async fn assert_counters(app: &axum::Router, successes: usize, failures: usize) {
+    let payload = scrape_metrics(app).await;
     for (index, (operation, ..)) in OPERATIONS.iter().enumerate() {
         let success = u8::from(index < successes);
         let unavailable = u8::from(index < failures);

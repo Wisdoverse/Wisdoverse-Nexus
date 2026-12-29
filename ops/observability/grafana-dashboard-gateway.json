@@ -35,7 +35,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "当前活跃连接数",
+      "description": "当前进程中已升级的 /ws 处理器，包括等待认证的连接。",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -69,10 +69,12 @@
       "targets": [
         {
           "expr": "nexis_connections_active",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ],
-      "title": "Active Connections",
+      "title": "Active WebSocket Connections",
       "type": "stat"
     },
     {
@@ -112,7 +114,9 @@
       "targets": [
         {
           "expr": "nexis_rooms_active",
-          "refId": "A"
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ],
       "title": "Active Rooms",

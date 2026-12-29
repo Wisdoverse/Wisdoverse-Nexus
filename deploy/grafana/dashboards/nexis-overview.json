@@ -43,6 +43,7 @@
       },
       "gridPos": { "h": 8, "w": 6, "x": 0, "y": 0 },
       "id": 1,
+      "description": "Upgraded /ws handlers in this process, including clients awaiting authentication.",
       "options": {
         "colorMode": "value",
         "graphMode": "area",
@@ -50,12 +51,14 @@
         "orientation": "auto",
         "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
       },
-      "title": "Active Connections",
+      "title": "Active WebSocket Connections",
       "type": "stat",
       "targets": [
         {
-          "expr": "nexis_pool_connections_active",
-          "refId": "A"
+          "expr": "nexis_connections_active",
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -91,7 +94,7 @@
       },
       "gridPos": { "h": 8, "w": 18, "x": 6, "y": 0 },
       "id": 2,
-      "title": "Connections Over Time",
+      "title": "Sharded Pool Connections Over Time",
       "type": "timeseries",
       "targets": [
         { "expr": "nexis_pool_connections_active", "legendFormat": "Active", "refId": "A" },
@@ -107,7 +110,7 @@
       "id": 3,
       "title": "Active Rooms",
       "type": "stat",
-      "targets": [{ "expr": "nexis_rooms_active", "refId": "A" }]
+      "targets": [{ "expr": "nexis_rooms_active", "refId": "A", "instant": true, "range": false }]
     },
     {
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },

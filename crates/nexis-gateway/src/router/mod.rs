@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::Instrument;
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ use crate::agent_runs::postgres::SqlxAgentRunRepository;
 use crate::agent_runs::{infrastructure::configured_provider, AgentApplication};
 use crate::connection::WebSocketState;
 use crate::metrics::{
-    export as export_metrics, HTTP_LATENCY, HTTP_REQUESTS_TOTAL, HTTP_RESPONSES,
+    export_with_room_count, HTTP_LATENCY, HTTP_REQUESTS_TOTAL, HTTP_RESPONSES,
     OPERATION_ERRORS_TOTAL,
 };
 use crate::privacy::{PrivacyApplication, PrivacyInterfaceState};
@@ -238,7 +238,7 @@ async fn readiness_check(
     #[cfg(feature = "persistence-sqlx")]
     if let Some(runs) = state.durable_runs {
         if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), runs.ready()).await,
+            tokio::time::timeout(Duration::from_secs(2), runs.ready()).await,
             Ok(Ok(_))
         ) {
             return StatusCode::SERVICE_UNAVAILABLE;
@@ -247,11 +247,18 @@ async fn readiness_check(
     StatusCode::OK
 }
 
-async fn metrics_handler() -> impl IntoResponse {
+async fn metrics_handler(State(state): State<SharedState>) -> impl IntoResponse {
+    let room_count = tokio::time::timeout(
+        Duration::from_secs(2),
+        state.rooms.sample_active_room_count(),
+    )
+    .await
+    .ok()
+    .flatten();
     (
         StatusCode::OK,
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-        export_metrics(),
+        export_with_room_count(room_count),
     )
 }
 

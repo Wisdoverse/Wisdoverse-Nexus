@@ -19,8 +19,8 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_http_requests_total` | HTTP request count by method and path |
 | `nexis_http_responses_total` | HTTP response count by method, path, and status |
 | `nexis_http_latency_seconds` | HTTP request latency histogram |
-| `nexis_connections_active` | Active WebSocket connections |
-| `nexis_connections_total` | Total WebSocket connections established |
+| `nexis_connections_active` | Live WebSocket handlers after the `/ws` upgrade |
+| `nexis_connections_total` | All `/ws` handler starts since process startup |
 | `nexis_connection_errors` | Connection errors by type |
 | `nexis_pool_connections_active` | Active sharded-pool connections |
 | `nexis_pool_connections_peak` | Peak sharded-pool connection count since start |
@@ -32,7 +32,7 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_messages_by_type` | Messages grouped by type |
 | `nexis_message_latency_seconds` | Message processing latency histogram |
 | `nexis_message_size_bytes` | Message size histogram |
-| `nexis_rooms_active` | Active rooms |
+| `nexis_rooms_active` | Stored rooms at scrape time |
 | `nexis_rooms_created_total` | Rooms created since start |
 | `nexis_room_members` | Member count by room |
 | `nexis_operation_throughput_total` | Domain operation throughput |
@@ -42,6 +42,36 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_ai_errors_total` | AI provider errors |
 | `nexis_ai_latency_seconds` | AI provider latency histogram |
 | `nexis_ai_tokens_total` | AI provider token usage |
+
+## Stored rooms
+
+Each scrape samples the room repository for the router that handles `GET /metrics`.
+The `nexis_rooms_active` gauge counts every stored room regardless of connections, membership or recent activity.
+The `nexis_rooms_created_total` counter tracks room creations since process startup.
+
+A zero sample means the repository was empty.
+If the count is unavailable, the gateway returns HTTP 200 with the other metrics and omits the room gauge.
+See [room monitoring](../operations/monitoring.md#stored-rooms) for timeout and dashboard behavior.
+
+Rust callers can still set the process gauge `metrics::ROOMS_ACTIVE`.
+The gateway no longer updates it on room creation.
+`export_metrics()` reads the process registry and includes the gauge if registered.
+The HTTP endpoint ignores that process gauge.
+
+## WebSocket handlers
+
+Each gateway process starts both connection metrics at zero. A restart resets both.
+The gauge includes handlers awaiting authentication. A failed first message still counts toward the total.
+Rejected HTTP upgrades start no handlers.
+
+Each handler takes one guard on entry. The guard adds one to both metrics.
+When the handler returns or its task drops the guard, the active count falls by one.
+Between updates, the active count equals starts minus guard releases.
+A scrape can sample the two values at different stages of an update.
+
+A replacement can overlap the previous handler for the same member.
+Neither metric counts authenticated users.
+The sharded pool has [separate metrics](#sharded-connection-pools).
 
 ## Sharded connection pools
 
