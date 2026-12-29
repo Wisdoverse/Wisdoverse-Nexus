@@ -97,7 +97,7 @@ class GatewayBenchmarkContract(unittest.TestCase):
         script = Path(__file__).resolve().with_name("gateway_benchmarks.py")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "benchmark-results.txt"
-            lines = [f"test {case} ... bench: {ns:>12,} ns/iter (+/- 100)\n" for case, ns in samples]
+            lines = [f"test {case} ... bench: {ns:>12} ns/iter (+/- 100)\n" for case, ns in samples]
             path.write_text("".join(lines), encoding="utf-8")
             return subprocess.run(
                 [sys.executable, str(script), str(path)], cwd=directory, capture_output=True, text=True
@@ -107,7 +107,7 @@ class GatewayBenchmarkContract(unittest.TestCase):
         case, threshold = self.samples[-1]
         for timing in (threshold, threshold + 1):
             with self.subTest(timing=timing):
-                result = self.compare((*self.samples[:-1], (case, timing)))
+                result = self.compare((*self.samples[:-1], (case, f"{timing:,}")))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 table = [line for line in result.stdout.splitlines() if line.startswith("|")]
                 rows = [line.split("|")[1:-1] for line in table[2:]]
@@ -119,12 +119,13 @@ class GatewayBenchmarkContract(unittest.TestCase):
                 self.assertEqual(int(median.replace(",", "")), 201_365)
                 self.assertEqual("review" in " ".join(assessment).lower(), timing > threshold)
 
-    def test_gateway_comparison_rejects_missing_or_duplicate_samples(self):
-        for samples in (self.samples[:-1], (*self.samples, self.samples[-1])):
-            with self.subTest(sample_count=len(samples)):
-                result = self.compare(samples)
+    def test_gateway_comparison_rejects_missing_duplicate_or_malformed_samples(self):
+        case = self.samples[-1][0]
+        for timings in ((), (1, 1), (0,), ("1,,000",), (1, "invalid")):
+            with self.subTest(timings=timings):
+                result = self.compare(self.samples[:-1] + tuple((case, ns) for ns in timings))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(self.samples[-1][0], result.stderr)
+                self.assertIn(case, result.stderr)
                 self.assertEqual(result.stdout, "")
 
 
