@@ -44,6 +44,10 @@ versions. Breaking changes must be called out in release notes.
 
 ### Changed
 
+- The job summary now compares [gateway timings](docs/en/performance/benchmark-report.md#gateway-load-tests)
+  with the median for each case across five main-branch runs.
+  It flags slow cases for review without failing the job.
+
 - The PostgreSQL gateway now counts invitations only for the rooms on the requested page.
   The visible total and room order stay the same. See the [page measurements](docs/en/performance/postgres-room-pages.md).
 
