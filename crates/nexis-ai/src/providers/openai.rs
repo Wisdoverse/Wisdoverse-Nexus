@@ -385,12 +385,13 @@ mod tests {
                     "created": 1234567890,
                     "model": "gpt-4",
                     "choices": [{
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": "Hello! How can I help you?"
-                        },
+                        "index": 1,
+                        "message": {"role": "assistant", "content": "Hello! How can I help you?"},
                         "finish_reason": "stop"
+                    }, {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Second choice"},
+                        "finish_reason": "length"
                     }],
                     "usage": {
                         "prompt_tokens": 10,

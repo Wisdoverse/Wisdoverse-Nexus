@@ -280,10 +280,11 @@ mod tests {
                 "id": "msg_test",
                 "type": "message",
                 "role": "assistant",
-                "content": [{
-                    "type": "text",
-                    "text": "Hello! I'm Claude."
-                }],
+                "content": [
+                    {"type": "text", "text": "Hello! "},
+                    {"type": "tool_use", "text": "Ignored"},
+                    {"type": "text", "text": "I'm Claude."}
+                ],
                 "model": "claude-3-5-sonnet-20241022",
                 "stop_reason": "end_turn",
                 "usage": {
@@ -309,6 +310,7 @@ mod tests {
         mock.assert();
         assert_eq!(resp.content, "Hello! I'm Claude.");
         assert_eq!(resp.model, Some("claude-3-5-sonnet-20241022".to_string()));
+        assert_eq!(resp.finish_reason, Some("end_turn".to_string()));
     }
 
     #[tokio::test]
