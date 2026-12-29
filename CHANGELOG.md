@@ -164,6 +164,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The workspace and mobile lockfiles now resolve the Expo tools' `node-forge` dependency to 1.5.0.
+
 - The documentation language menu opens the selected language's home page.
   The architecture sidebar links to the list of decision records.
 
