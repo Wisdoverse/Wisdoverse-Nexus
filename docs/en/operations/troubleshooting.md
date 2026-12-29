@@ -53,9 +53,20 @@ histogram_quantile(
 )
 ```
 
-```text
-nexis_pool_connections_active
-```
+For room failures, check the [room handler unavailability ratio](./monitoring.md#room-handler-unavailability).
+
+## WebSocket connection check
+
+Before rollout, run `cargo test --locked -p nexis-gateway --test ws_metrics`.
+The test opens and closes real loopback WebSockets in one process.
+
+1. On one idle test gateway, record `nexis_connections_active` and `nexis_connections_total` from `/metrics`.
+2. Open one WebSocket to `/ws` on that process. Check that both values increase by one.
+3. Close the socket. Repeat the scrape until the active gauge returns to baseline. Check that the total stays one higher.
+
+A fresh process reports two zeros. Older builds can omit both metrics.
+If either sample is missing, check the target and build before rollout.
+After rollback, check metric availability before you interpret a blank chart.
 
 ## WebSocket Issues
 

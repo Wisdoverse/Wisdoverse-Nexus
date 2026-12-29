@@ -19,8 +19,8 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_http_requests_total` | HTTP request count by method and path |
 | `nexis_http_responses_total` | HTTP response count by method, path, and status |
 | `nexis_http_latency_seconds` | HTTP request latency histogram |
-| `nexis_connections_active` | Active WebSocket connections |
-| `nexis_connections_total` | Total WebSocket connections established |
+| `nexis_connections_active` | Live WebSocket handlers after the `/ws` upgrade |
+| `nexis_connections_total` | All `/ws` handler starts since process startup |
 | `nexis_connection_errors` | Connection errors by type |
 | `nexis_pool_connections_active` | Active sharded-pool connections |
 | `nexis_pool_connections_peak` | Peak sharded-pool connection count since start |
@@ -42,6 +42,21 @@ The endpoint is implemented by `crates/nexis-gateway` and is registered beside
 | `nexis_ai_errors_total` | AI provider errors |
 | `nexis_ai_latency_seconds` | AI provider latency histogram |
 | `nexis_ai_tokens_total` | AI provider token usage |
+
+## WebSocket handlers
+
+Each gateway process starts both connection metrics at zero. A restart resets both.
+The gauge includes handlers awaiting authentication. A failed first message still counts toward the total.
+Rejected HTTP upgrades start no handlers.
+
+Each handler takes one guard on entry. The guard adds one to both metrics.
+When the handler returns or its task drops the guard, the active count falls by one.
+Between updates, the active count equals starts minus guard releases.
+A scrape can sample the two values at different stages of an update.
+
+A replacement can overlap the previous handler for the same member.
+Neither metric counts authenticated users.
+The sharded pool has [separate metrics](#sharded-connection-pools).
 
 ## Sharded connection pools
 
