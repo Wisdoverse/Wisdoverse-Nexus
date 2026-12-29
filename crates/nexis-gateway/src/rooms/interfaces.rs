@@ -15,7 +15,7 @@ use crate::auth::AuthenticatedUser;
 use crate::handlers::error_response;
 use crate::metrics::{
     record_operation_error, record_operation_success, MESSAGES_SENT, OPERATION_ERRORS_TOTAL,
-    OPERATION_THROUGHPUT_TOTAL, ROOMS_ACTIVE, ROOMS_CREATED_TOTAL,
+    OPERATION_THROUGHPUT_TOTAL, ROOMS_CREATED_TOTAL,
 };
 
 use super::application::{
@@ -249,7 +249,6 @@ where
     };
 
     ROOMS_CREATED_TOTAL.inc();
-    ROOMS_ACTIVE.set(state.rooms().active_room_count().await as f64);
     record_operation_success(operation, started);
 
     (StatusCode::CREATED, Json(response)).into_response()

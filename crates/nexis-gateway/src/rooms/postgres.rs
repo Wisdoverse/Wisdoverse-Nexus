@@ -1,7 +1,10 @@
 //! PostgreSQL adapter for the single-tenant room store.
 
+use std::{sync::Arc, time::Duration};
+
 use async_trait::async_trait;
 use sqlx::{postgres::PgRow, PgConnection, PgExecutor, Postgres, Row, Transaction};
+use tokio::{sync::Mutex, time::timeout};
 
 use crate::db::DatabasePool;
 
@@ -13,15 +16,20 @@ use super::application::{
 use super::domain::{Room, StoredMessage};
 
 const RETRY_CAPACITY: i64 = 10_000;
+const COUNT_ROOMS: &str = "SELECT COUNT(*) FROM rooms";
 
 #[derive(Clone)]
 pub struct SqlxRoomRepository {
     pool: DatabasePool,
+    room_count_lock: Arc<Mutex<()>>,
 }
 
 impl SqlxRoomRepository {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            room_count_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     async fn snapshot(&self) -> Result<Transaction<'_, Postgres>, RoomCommandError> {
@@ -32,6 +40,28 @@ impl SqlxRoomRepository {
             .map_err(database_error)?;
         Ok(transaction)
     }
+}
+
+async fn sample_room_count(pool: &DatabasePool) -> Option<usize> {
+    let mut transaction = timeout(Duration::from_secs(1), async {
+        let mut transaction = pool.begin().await?;
+        sqlx::query_scalar::<_, String>(
+            "SELECT set_config('statement_timeout', LEAST(NULLIF(setting::int, 0), 1000)::text, true) \
+             FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
+        Ok::<_, sqlx::Error>(transaction)
+    })
+    .await
+    .ok()?
+    .ok()?;
+
+    let count = sqlx::query_scalar::<_, i64>(COUNT_ROOMS)
+        .fetch_one(&mut *transaction)
+        .await;
+    transaction.rollback().await.ok()?;
+    usize::try_from(count.ok()?).ok()
 }
 
 fn database_error(error: sqlx::Error) -> RoomCommandError {
@@ -189,7 +219,7 @@ impl RoomRepository for SqlxRoomRepository {
     }
 
     async fn active_room_count(&self) -> usize {
-        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM rooms")
+        match sqlx::query_scalar::<_, i64>(COUNT_ROOMS)
             .fetch_one(&self.pool)
             .await
         {
@@ -199,6 +229,18 @@ impl RoomRepository for SqlxRoomRepository {
                 0
             }
         }
+    }
+
+    async fn sample_active_room_count(&self) -> Option<usize> {
+        let room_count_guard = Arc::clone(&self.room_count_lock).try_lock_owned().ok()?;
+        let pool = self.pool.clone();
+        let room_count_worker = tokio::spawn(async move {
+            let _room_count_guard = room_count_guard;
+            timeout(Duration::from_secs(2), sample_room_count(&pool))
+                .await
+                .ok()?
+        });
+        room_count_worker.await.ok()?
     }
 
     async fn create_room(&self, room: Room) -> Result<Room, RoomCommandError> {
