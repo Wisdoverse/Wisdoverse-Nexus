@@ -46,6 +46,14 @@ impl Fixture {
         }
     }
 
+    async fn with_schema() -> Self {
+        let fixture = Self::new().await;
+        initialize_schema_with_legacy_plaintext(&fixture.pool, false)
+            .await
+            .unwrap();
+        fixture
+    }
+
     async fn clean(self) {
         self.pool.close().await;
         let schema = format!("{SCHEMA_PREFIX}{}", self.schema_id.simple());
@@ -72,6 +80,29 @@ async fn owned_room(rooms: &RoomApplication) -> Room {
         })
         .await
         .unwrap()
+}
+
+async fn invite_member(rooms: &RoomApplication, room_id: &str, member_id: &str) {
+    rooms
+        .invite_member(InviteMemberCommand {
+            room_id: room_id.to_string(),
+            member_id: member_id.to_string(),
+        })
+        .await
+        .unwrap();
+}
+
+fn message_without_reply(
+    room_id: impl Into<String>,
+    sender: &str,
+    text: impl Into<String>,
+) -> SendMessageCommand {
+    SendMessageCommand {
+        room_id: room_id.into(),
+        sender: sender.to_string(),
+        text: text.into(),
+        reply_to: None,
+    }
 }
 
 #[tokio::test]
@@ -192,10 +223,7 @@ async fn migrates_confirmed_legacy_plaintext_and_rejects_tenant_data() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn paginates_visible_rooms_with_explicit_invitation_counts() {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     sqlx::raw_sql(
         "INSERT INTO rooms (id, name, creator_id, topic, created_at) VALUES
              ('c', 'Overlap', 'owner', 'Planning', '2026-03-02 00:00:00+00'),
@@ -256,25 +284,11 @@ async fn paginates_visible_rooms_with_explicit_invitation_counts() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn commits_retries_once_across_connections_and_reuses_keys_after_expiry() {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let room = owned_room(&rooms).await;
-    rooms
-        .invite_member(InviteMemberCommand {
-            room_id: room.id.clone(),
-            member_id: "member".to_string(),
-        })
-        .await
-        .unwrap();
-    let command = SendMessageCommand {
-        room_id: room.id.clone(),
-        sender: "member".to_string(),
-        text: "  exact\0雪\n".to_string(),
-        reply_to: None,
-    };
+    invite_member(&rooms, &room.id, "member").await;
+    let command = message_without_reply(&room.id, "member", "  exact\0雪\n");
     let key = Some("retry\0key".to_string());
     let owner_page = rooms.list_rooms_for("owner", 1, 0).await.unwrap();
     assert_eq!(owner_page.total, 1);
@@ -365,10 +379,7 @@ async fn commits_retries_once_across_connections_and_reuses_keys_after_expiry() 
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn failure_at_commit_preserves_key_and_emits_no_event() {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     sqlx::raw_sql(
         "CREATE FUNCTION reject_synthetic_payload() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
@@ -387,12 +398,7 @@ async fn failure_at_commit_preserves_key_and_emits_no_event() {
 
     let rooms = fixture.rooms();
     let room = owned_room(&rooms).await;
-    let mut command = SendMessageCommand {
-        room_id: room.id.clone(),
-        sender: "owner".to_string(),
-        text: "fail at commit".to_string(),
-        reply_to: None,
-    };
+    let mut command = message_without_reply(&room.id, "owner", "fail at commit");
     let mut events = rooms.subscribe();
     let retry_key = Some("failed-write-key".to_string());
     assert_eq!(
@@ -416,10 +422,7 @@ async fn failure_at_commit_preserves_key_and_emits_no_event() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn membership_revocation_and_network_writes_have_a_serial_outcome() {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let concurrent = fixture.rooms();
     for keyed in [false, true] {
@@ -427,20 +430,11 @@ async fn membership_revocation_and_network_writes_have_a_serial_outcome() {
             for race_end in before..=3 {
                 let member = format!("member-{keyed}-{before}-{race_end}");
                 let room = owned_room(&rooms).await;
-                rooms
-                    .invite_member(InviteMemberCommand {
-                        room_id: room.id.clone(),
-                        member_id: member.clone(),
-                    })
-                    .await
-                    .unwrap();
+                invite_member(&rooms, &room.id, &member).await;
                 rooms.authorize(&room.id, &member, false).await.unwrap();
 
-                let command = |index| SendMessageCommand {
-                    room_id: room.id.clone(),
-                    sender: member.clone(),
-                    text: format!("Synthetic content {index}"),
-                    reply_to: None,
+                let command = |index| {
+                    message_without_reply(&room.id, &member, format!("Synthetic content {index}"))
                 };
                 let send = |index| {
                     concurrent.send_authorized_message(
@@ -515,10 +509,7 @@ async fn membership_revocation_and_network_writes_have_a_serial_outcome() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn enforces_retry_capacity_across_connections() {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let another = fixture.rooms();
     let room = owned_room(&rooms).await;
@@ -536,12 +527,7 @@ async fn enforces_retry_capacity_across_connections() {
     .await
     .unwrap();
 
-    let command = SendMessageCommand {
-        room_id: room.id,
-        sender: "owner".to_string(),
-        text: "fixture".to_string(),
-        reply_to: None,
-    };
+    let command = message_without_reply(room.id, "owner", "fixture");
     let (first, second) = tokio::join!(
         rooms.send_authorized_message(command.clone(), Some("fresh-a".to_string())),
         another.send_authorized_message(command.clone(), Some("fresh-b".to_string())),
@@ -565,19 +551,10 @@ async fn history_excludes_content_committed_after_the_authorized_snapshot() {
     use crate::agent_runs::{domain::RunError, AgentApplication, RunActor};
     use std::time::Duration;
 
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
-        .await
-        .unwrap();
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let room = owned_room(&rooms).await;
-    rooms
-        .invite_member(InviteMemberCommand {
-            room_id: room.id.clone(),
-            member_id: "member".to_string(),
-        })
-        .await
-        .unwrap();
+    invite_member(&rooms, &room.id, "member").await;
 
     let mut revocation = fixture.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
