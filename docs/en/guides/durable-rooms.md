@@ -144,6 +144,38 @@ Propagate repository errors from list, membership and export operations.
 Embedded callers can select runtime storage through `router::try_build_runtime_routes().await`.
 The synchronous router constructors select memory.
 
+## Rehearse a room upgrade and rollback
+
+Use a disposable Linux host with Docker Compose.
+Run this optional rehearsal from the root of a clean, full Git clone.
+The script runs the historical Python fixture on the host. Docker builds and runs both gateway revisions.
+Keep the Python 3.12 environment outside the checkout because an untracked `.venv` fails the clean tree check.
+If Docker has exhausted its address pools, use the [recovery drill subnet settings](#reproduce-the-recovery-drill).
+
+The commands check the historical commit against `FETCH_HEAD`, install the pinned smoke dependencies and run the script with Python assertions enabled.
+
+```bash
+(
+  set -e
+  git fetch https://github.com/Wisdoverse/Wisdoverse-Nexus.git refs/pull/150/head
+  git merge-base --is-ancestor 707eb33800c7468a4c3604316fbc2a2b4954e770 FETCH_HEAD
+  venv=$(mktemp -d /tmp/nexis-upgrade.XXXXXXXX)
+  trap 'rm -rf -- "$venv"' EXIT
+  python3.12 -m venv "$venv"
+  "$venv/bin/python" -m pip install -r tests/smoke/requirements.txt
+  env -u PYTHONOPTIMIZE "$venv/bin/python" tests/smoke/m3_upgrade.py
+)
+```
+
+The script verifies a restored schema 5 copy with the old gateway. The current gateway upgrades that same database to schema 6.
+Rollback restores the original backup into a separate empty database for the old gateway.
+The backup excludes the one probe message acknowledged after the upgrade.
+
+The script prints the status and records timings and observed row counts in `artifacts/m3-upgrade/report.json`.
+Compare `source_counts` with each scenario's `counts`. The upgrade scenario also records `before_write` for the extra probe.
+Upgrade timing starts when the script stops the old gateway. Rollback timing starts when it removes the upgraded project.
+Both intervals end after client and schema verification. The report marks `scheduled_rpo` as `NOT_RUN`.
+
 ## Reproduce the recovery drill
 
 Use Docker Compose and Python 3.12 from the repository root.
