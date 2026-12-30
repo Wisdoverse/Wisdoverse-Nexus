@@ -32,7 +32,7 @@ async fn chunks(
     let server = MockServer::start_async().await;
     let mock = server
         .mock_async(|when, then| {
-            when.method(POST);
+            when.method(POST).header("accept", "text/event-stream");
             then.status(200)
                 .header("content-type", "text/event-stream")
                 .body(body);
@@ -64,6 +64,22 @@ fn anthropic(base: String) -> Box<dyn AIProvider> {
 
 fn gemini(base: String) -> Box<dyn AIProvider> {
     Box::new(GeminiProvider::new("test-key").with_base_url(base))
+}
+
+fn ai_openai(base: String) -> Box<dyn AIProvider> {
+    Box::new(nexis_ai::OpenAIProvider::new(
+        "test-key",
+        base,
+        "gpt-4o-mini",
+    ))
+}
+
+fn ai_anthropic(base: String) -> Box<dyn AIProvider> {
+    Box::new(nexis_ai::AnthropicProvider::new(
+        "test-key",
+        base,
+        "claude-sonnet-4-5",
+    ))
 }
 
 struct CompletionCase {
@@ -111,9 +127,12 @@ fn completion_cases() -> [CompletionCase; 2] {
             }),
             finish_reason: "stop",
             sse: concat!(
-                "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                ": keep-alive\r\n\r\n",
+                "id: fixture-1\r\nretry: 10000\r\n\r\n",
+                "data: {\"choices\":[\r\n",
+                "data: {\"delta\":{\"content\":\"Hel\"}}]}\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\n"
             ),
         },
         CompletionCase {
@@ -136,7 +155,9 @@ fn completion_cases() -> [CompletionCase; 2] {
             }),
             finish_reason: "end_turn",
             sse: concat!(
-                "event: content_block_delta\ndata: {\"delta\":{\"text\":\"Hel\"}}\n\n",
+                "event: content_block_delta\r\n",
+                "data: {\"delta\":\r\n",
+                "data: {\"text\":\"Hel\"}}\r\n\r\n",
                 "event: content_block_delta\ndata: {\"delta\":{\"text\":\"lo\"}}\n\n",
                 "event: message_stop\ndata: {}\n\n"
             ),
@@ -156,9 +177,9 @@ async fn completions_preserve_request_fields_and_ordered_stream_results() {
             .await;
         let stream = server
             .mock_async(|when, then| {
-                case.expect_request(when, true);
+                case.expect_request(when.header("accept", "text/event-stream"), true);
                 then.status(200)
-                    .header("content-type", "text/event-stream")
+                    .header("content-type", "text/event-stream; charset=utf-8")
                     .body(case.sse);
             })
             .await;
@@ -343,18 +364,74 @@ async fn openai_honors_done_and_provider_error_frames() {
 }
 
 #[tokio::test]
-async fn eof_without_protocol_completion_is_an_error() {
-    let results = [
-        chunks(openai, "").await,
-        chunks(anthropic, "").await,
-        chunks(gemini, "").await,
+async fn streams_preserve_text_until_the_first_terminal_event() {
+    let cases = [
+        (
+            "OpenAI",
+            [
+                ("nexis-mcp", openai as ProviderFactory),
+                ("nexis-ai", ai_openai),
+            ],
+            concat!(
+                r#"data: {"id":"a","object":"chat.completion.chunk","created":0,"model":"test","#,
+                r#""choices":[{"index":0,"delta":{"content":"$text"}}]}"#,
+            ),
+            "data: [DONE]",
+        ),
+        (
+            "Anthropic",
+            [
+                ("nexis-mcp", anthropic as ProviderFactory),
+                ("nexis-ai", ai_anthropic),
+            ],
+            concat!(
+                "event: content_block_delta\n",
+                r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"$text"}}"#,
+            ),
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}",
+        ),
+        (
+            "Gemini",
+            GEMINI_PROVIDERS,
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"$text"}]}}]}"#,
+            r#"data: {"candidates":[{"finishReason":"STOP"}]}"#,
+        ),
     ];
-    assert!(
-        results
-            .iter()
-            .all(|result| matches!(result.as_slice(), [Err(ProviderError::Transport(_))])),
-        "{results:?}",
-    );
+    let error = "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}";
+    let texts = ["é", "界", "🙂"];
+    for (family, providers, delta, done) in cases {
+        let frames = [delta, ": keep-alive", done, error];
+        let histories = std::iter::once(Vec::new())
+            .chain((0..4_usize.pow(3)).map(|n| vec![n / 16, n / 4 % 4, n % 4]));
+        for history in histories {
+            let body: String = history
+                .iter()
+                .zip(texts)
+                .map(|(&event, text)| frames[event].replace("$text", text) + "\n\n")
+                .collect();
+            let terminal = match history.iter().find(|&&event| event >= 2) {
+                Some(2) => Ok(StreamChunk::Done),
+                Some(3) => Err(ProviderError::Message("overloaded".into())),
+                None => Err(ProviderError::Transport("Stream ended".into())),
+                _ => unreachable!(),
+            };
+            let expected: Vec<_> = history
+                .iter()
+                .zip(texts)
+                .take_while(|(&event, _)| event < 2)
+                .filter(|(&event, _)| event == 0)
+                .map(|(_, text)| Ok(StreamChunk::Delta { text: text.into() }))
+                .chain(std::iter::once(terminal))
+                .collect();
+            for (name, make) in providers {
+                assert_eq!(
+                    chunks(make, &body).await,
+                    expected,
+                    "{name} {family} {history:?}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -551,25 +628,7 @@ async fn dropping_a_stream_closes_the_pending_response() {
 
 #[tokio::test]
 async fn streaming_posts_do_not_follow_redirects() {
-    let providers: [ProviderFactory; 5] = [
-        openai,
-        anthropic,
-        gemini,
-        |base| {
-            Box::new(nexis_ai::OpenAIProvider::new(
-                "test-key",
-                base,
-                "gpt-4o-mini",
-            ))
-        },
-        |base| {
-            Box::new(nexis_ai::AnthropicProvider::new(
-                "test-key",
-                base,
-                "claude-sonnet-4-5",
-            ))
-        },
-    ];
+    let providers: [ProviderFactory; 5] = [openai, anthropic, gemini, ai_openai, ai_anthropic];
     let target = MockServer::start_async().await;
     let redirected = target
         .mock_async(|when, then| {
