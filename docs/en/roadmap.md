@@ -207,9 +207,9 @@ The candidate met the latency thresholds in 0/6 runs and the attempted-request t
 These measurements used a shared host. The 24-hour soak remains open.
 
 The M1 multi-tenant regression test uses a synthetic token and first checks
-that the session GET returns HTTP 200. Eight inputs cover seven REST operations,
-including room creation with and without `tenant_id`. Each returns HTTP 503
-and `UNSUPPORTED_MODE`. The WebSocket upgrade returns HTTP 503.
+that the session GET returns HTTP 200. Nine inputs cover seven REST operations.
+Room creation cases include requests with and without `tenant_id` and a request with a blank room name.
+All nine requests return HTTP 503 and `UNSUPPORTED_MODE`. The WebSocket upgrade returns HTTP 503.
 
 The CLI WebSocket change passed 22 M1 groups and 158 M2 checks.
 Two local M2 attempts reached the 45-second client limit, first on mobile and then on Web.

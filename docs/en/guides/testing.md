@@ -100,8 +100,7 @@ Run the offline checks from the repository root.
 cargo test --locked -p nexis-ai -p nexis-doc -p nexis-calendar -p nexis-task -p nexis-meeting
 cargo test --locked -p nexis-gateway --lib router::tests
 cargo test --locked -p nexis-gateway --test boundary_conditions --test ws_integration_test
-cargo test --locked -p nexis-gateway --features multi-tenant --lib auth::
-cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_integration_test multi_tenant_core
+cargo test --locked -p nexis-gateway --features multi-tenant --tests
 ```
 
 | Behavior | Pass criteria |
@@ -111,15 +110,15 @@ cargo test --locked -p nexis-gateway --features multi-tenant --lib --test ws_int
 | Calendar conflicts | Partial overlaps report the exact interval. The test for four weekly occurrences finds a conflict only in the third occurrence. |
 | Task workflow | A task keeps its assignee when it completes. Resuming a blocked task clears its block reason and produces no side effects. |
 | Meeting media | The video payload remains available until the publisher leaves. The subscriber stays in the room. Routing excludes the sender across mixed subscriptions. |
-| Gateway HTTP with default features | The health check returns 200. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
+| Gateway HTTP with default features | The health check returns 200. The gateway returns 400 for a blank room name and 404 for a message to an unknown room. A room read includes the message sent to that room. Ten concurrent authenticated room creates return 201 with ten distinct IDs. |
 | Gateway WebSocket with default features | The gateway requires authentication for room operations, acknowledges authenticated heartbeats, and rejects malformed messages. This protocol supersedes the legacy text echo. |
-| M1 with `multi-tenant` enabled | Room HTTP operations return 503 with JSON code `UNSUPPORTED_MODE`. A WebSocket upgrade returns 503 with a plain text response. |
+| M1 with `multi-tenant` enabled | The session check returns 200. The gateway rejects M1 room and message requests with 503 and JSON code `UNSUPPORTED_MODE`. It rejects room creation before it validates the room name. A WebSocket upgrade returns 503 with a plain text response. |
 | Optional tenant checks | The tests extract the tenant from claims, accept same-tenant access, and reject cross-tenant access with the expected error text. |
 
 CI reruns the gateway API, boundary, WebSocket and small stress tests with a custom JWT issuer and audience.
 The [gateway benchmarks](../performance/benchmark-report.md#gateway-load-tests) use the same claims.
 
-Keep `api_integration` in its own test process. It checks seven room
+In single-tenant mode, keep `api_integration` in its own test process. It checks seven room
 operation counters before and after the first successful requests.
 The API and boundary tests share request builders in `tests/common`.
 The search boundary cases check both `GET` with `q` and `POST` with `query`.
@@ -135,7 +134,7 @@ use the ID in the path, even when the body names another resource.
 
 The `ws_integration_test` target checks delivery to two humans and to
 a human and an AI. It also checks room membership and connection replacement.
-Its loopback join test requires an error for a missing room. It then
+In single-tenant mode, the loopback join test requires an error for a missing room. It then
 creates two rooms over HTTP and checks both WebSocket confirmation IDs.
 
 ### PostgreSQL storage contracts
