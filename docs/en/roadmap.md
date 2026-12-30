@@ -207,7 +207,8 @@ The candidate met the latency thresholds in 0/6 runs and the attempted-request t
 These measurements used a shared host. The 24-hour soak remains open.
 
 The [cancellation study](performance/cancelled-clients.md) kept the gateway fixed for another six pairs.
-After replacement, pool timeouts fell from 511 to zero across 960 post-run probes per runner.
+Each runner made 960 post-run `/ready` probes through its client pool.
+The original clients recorded 511 pool timeouts. With replacement after cancellation, the count fell to zero.
 The median change in timely scheduled HTTP responses was +3.29 percentage points. Timely full history checks fell from 70,784 to 38,525.
 None of the 12 runs passed either QG-02 or QG-03.
 

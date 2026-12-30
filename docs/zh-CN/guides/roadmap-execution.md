@@ -326,10 +326,30 @@ Python 生成场景使用受控时钟和独立的源事件日志。
 模型中的反例在错误后追加了 `Done`。
 模型不覆盖帧解码和网络行为。
 
-在仓库根目录运行该测试。
+旧版本缺少这项测试。在旧版本上直接按名称筛选会运行零项测试。
+请在完整克隆的根目录执行以下 Bash 命令。
+命令将 `aa9592a` 的同一份测试文件写入两份导出的源码，其他文件保持原样。
+命令检查两个构建是否都通过了指定测试。第一行输出给出保留这两个构建的临时目录。
 
 ```bash
-cargo test --locked -p nexis-mcp --test stream_contract streams_preserve_text_until_the_first_terminal_event -- --exact
+(
+set -euo pipefail
+tmp=$(mktemp -d)
+echo "$tmp"
+old=319daff661f27f504aae1af33064597a86dc64b3
+new=aa9592ad985694e16f745b688cd2ce21c95262df
+test_file=crates/nexis-mcp/tests/stream_contract.rs
+case_name=streams_preserve_text_until_the_first_terminal_event
+for rev in "$old" "$new"; do
+  tree="$tmp/$rev"
+  mkdir "$tree"
+  git archive "$rev" | tar -x -C "$tree"
+  git show "$new:$test_file" > "$tree/$test_file"
+  cargo test --locked --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
+    -p nexis-mcp --test stream_contract "$case_name" -- --exact | tee "$tree/test.log"
+  grep -Fxq "test $case_name ... ok" "$tree/test.log"
+done
+)
 ```
 
 在 Linux 的完整克隆中执行[历史回放命令](../../en/guides/roadmap-execution.md#provider-stream-termination)。
@@ -344,6 +364,9 @@ cargo test --locked -p nexis-mcp --test stream_contract streams_preserve_text_un
 改动前后的 13 个测试名称、183 处字符串字面量和 89 条断言均一致。
 
 在 `aa9592a` 和 `882b003` 上各运行两次，四次本地运行都使用全新的 PostgreSQL 16.16 数据库，全部通过了 13 个场景。
+
+复现第二个版本时可以使用主线提交 `ab571a7`。它与 `882b003` 的 Git 文件树相同。
+每次运行前，将 `NEXIS_TEST_DATABASE_URL` 设为全新测试数据库的连接地址。
 本地命令为 `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1`。
 另一次[托管运行 52742414042](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) 在 `ab571a7` 上通过了相同的 13 个场景和一项 PostgreSQL API 测试。
 

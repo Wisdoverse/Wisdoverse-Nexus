@@ -361,10 +361,31 @@ If the stream ends without either event, the adapter must report a transport err
 Its counterexample appends `Done` after an error.
 The model excludes frame decoding and network behavior.
 
-Run this test from the repository root.
+The older revision lacks this test. Filtering by its name on that revision alone would run zero tests.
+Run this Bash block from the root of a full clone.
+It copies only the test file from `aa9592a` into each exported tree.
+It checks that the named test passed in both builds.
+The first output line gives the temporary directory that contains both builds.
 
 ```bash
-cargo test --locked -p nexis-mcp --test stream_contract streams_preserve_text_until_the_first_terminal_event -- --exact
+(
+set -euo pipefail
+tmp=$(mktemp -d)
+echo "$tmp"
+old=319daff661f27f504aae1af33064597a86dc64b3
+new=aa9592ad985694e16f745b688cd2ce21c95262df
+test_file=crates/nexis-mcp/tests/stream_contract.rs
+case_name=streams_preserve_text_until_the_first_terminal_event
+for rev in "$old" "$new"; do
+  tree="$tmp/$rev"
+  mkdir "$tree"
+  git archive "$rev" | tar -x -C "$tree"
+  git show "$new:$test_file" > "$tree/$test_file"
+  cargo test --locked --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
+    -p nexis-mcp --test stream_contract "$case_name" -- --exact | tee "$tree/test.log"
+  grep -Fxq "test $case_name ... ok" "$tree/test.log"
+done
+)
 ```
 
 To repeat the historical comparison, run this Bash block from a full clone on Linux.
@@ -429,6 +450,9 @@ Twelve scenarios now share schema setup. The migration scenario still starts wit
 The 13 test names, 183 string literal occurrences and 89 assertions matched before and after the change.
 
 All 13 scenarios passed twice at `aa9592a` and twice at `882b003`. Each local run used a fresh PostgreSQL 16.16 database.
+
+Use the main commit `ab571a7` for the second revision. Its Git tree matches `882b003`.
+Before each run, set `NEXIS_TEST_DATABASE_URL` to the connection URL of a fresh test database.
 The command was `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1`.
 Separately, [hosted run 52742414042](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) at `ab571a7` passed the same 13 scenarios and one PostgreSQL API test.
 
