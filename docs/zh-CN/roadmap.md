@@ -168,8 +168,9 @@ Web 通过 218 项，移动端通过 175 项，Chromium 通过 3 项。
 按计划发起时间计算的 HTTP 按时成功率，配对差值中位数为 +3.29 个百分点。完整历史按时验证成功的次数从 70,784 降至 38,525。
 12 次运行均未通过 QG-02 或 QG-03。
 
-M1 多租户回归测试使用合成令牌，先检查会话 GET 返回 HTTP 200。七个 REST 操作共覆盖八个输入，
-包括创建房间时显式提供或省略 `tenant_id`。八个输入均返回 HTTP 503 和 `UNSUPPORTED_MODE`。
+M1 多租户回归测试使用合成令牌，先检查会话 GET 返回 HTTP 200。九个输入覆盖七个 REST 操作。
+创建房间的用例包括提供 `tenant_id`、省略 `tenant_id` 和房间名称全为空格。
+九个请求均返回 HTTP 503 和 `UNSUPPORTED_MODE`。
 WebSocket 升级也返回 HTTP 503。
 
 CLI WebSocket 修复通过 22 组 M1 和 158 项 M2 检查。

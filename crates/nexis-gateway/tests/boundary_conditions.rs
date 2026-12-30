@@ -1,8 +1,9 @@
 #[path = "common/http.rs"]
 mod http;
 #[path = "common/rooms.rs"]
-mod rooms;
+pub mod rooms;
 
+#[cfg(not(feature = "multi-tenant"))]
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -11,11 +12,14 @@ use nexis_gateway::{
     build_routes, router::build_routes_with_search, search::SearchError, SearchRequest,
     SearchResponse, SearchService,
 };
-use rooms::{create_room, get_room, json_request, send_message};
+use rooms::json_request;
+#[cfg(not(feature = "multi-tenant"))]
+use rooms::{create_room, get_room, send_message};
 use serde_json::json;
 use uuid::Uuid;
 
 const SUBJECT: &str = "boundary-user";
+#[cfg(not(feature = "multi-tenant"))]
 const TOPIC: &str = "boundary-tests";
 
 struct TestSearch;
@@ -82,6 +86,7 @@ async fn search_get_and_post_preserve_their_http_contracts() {
     }
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_room_creates_return_distinct_ids() {
     let app = build_routes();
@@ -102,6 +107,7 @@ async fn concurrent_room_creates_return_distinct_ids() {
     assert_eq!(ids.len(), 10);
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn rejects_oversized_messages() {
     let app = build_routes();
@@ -112,6 +118,7 @@ async fn rejects_oversized_messages() {
     send_message(&app, &auth, &room_id, SUBJECT, &oversized_text, 400).await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn supports_concurrent_message_writes() {
     let app = build_routes();
@@ -146,6 +153,7 @@ async fn supports_concurrent_message_writes() {
     );
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn recovers_after_bad_request_and_accepts_next_message() {
     let app = build_routes();
