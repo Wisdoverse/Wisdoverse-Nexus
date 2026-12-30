@@ -219,6 +219,16 @@ CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions �
 | [#248](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/248) | OpenAI 适配器使用首个候选项。Anthropic 适配器只按顺序拼接文本块。两项测试均使用模拟 HTTP 响应。 | `default_openai_provider_sends_bearer_and_decodes_completion` 和 `generate_calls_anthropic_api` |
 | [#249](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/249) | 脚本按网关基准用例分别计算五次参考运行的耗时中位数。仅当本次耗时超过该中位数的 120% 时，脚本才提示复核。 | `test_gateway_comparison_marks_only_results_above_120_percent_for_review` 和[基准报告](../performance/benchmark-report.md) |
 
+在 `e26879f` 上启用 `multi-tenant` 后，19 个本地测试仍预期单租户行为，因此失败。默认配置下，这 19 个测试全部通过。
+[PR #256](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/256) 将这些测试保留在默认模式下，并在拒绝测试中加入全为空格的房间名。
+默认模式仍通过 179 项，忽略 4 项。
+[`85b1194` 的可选模式运行](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52798754870)通过 196 项，忽略 2 项。每个测试所属的目标、名称和结果均与本地一致。
+
+两组测试共有 161 项重合，合计保留了全部 220 个不同的网关测试。
+运行 `cargo test --locked -p nexis-gateway --features multi-tenant --tests` 可复现可选模式的检查。
+同一个全为空格的房间名在默认模式下返回 400，启用该特性后返回 503。
+这验证了针对该输入的检查顺序。M1 房间仍仅支持单租户模式。
+
 在 #246 的本地对照测试中，另一个 SQLite 写入连接持锁 2.5 秒。
 旧测试在两秒后查到零条日志，锁释放后查到一条。
 相同延迟下，新测试通过。缺行、重复行和写入被拒的对照用例均按预期失败。

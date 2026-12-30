@@ -243,6 +243,18 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | [#248](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/248) | The OpenAI adapter takes the first choice. The Anthropic adapter joins only text blocks in order. Both tests use mock HTTP responses. | `default_openai_provider_sends_bearer_and_decodes_completion` and `generate_calls_anthropic_api` |
 | [#249](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/249) | The comparison flags a gateway timing for review only if it exceeds 120% of that case's median across five reference runs. | `test_gateway_comparison_marks_only_results_above_120_percent_for_review` and the [benchmark report](../performance/benchmark-report.md) |
 
+With `multi-tenant` enabled at `e26879f`, 19 local tests expected single-tenant behavior and failed.
+All 19 passed with the default features.
+[PR #256](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/256) kept them in the default suite and added a blank room name to the rejection test.
+The default suite still passed 179 tests and ignored four.
+The [feature run at `85b1194`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52798754870) matched the local run by test target, name and outcome.
+It passed 196 tests and ignored two.
+
+The two suites retained all 220 distinct gateway tests. They shared 161.
+To run the feature suite, use `cargo test --locked -p nexis-gateway --features multi-tenant --tests`.
+A blank room name returned 400 by default and 503 with the feature.
+This confirms which check ran first for that input. M1 rooms still require single-tenant mode.
+
 For #246, a second SQLite writer held a lock for 2.5 seconds in a local test.
 The old test found no log row after two seconds and one after the writer released the lock.
 The revised test passed with the same delay.
