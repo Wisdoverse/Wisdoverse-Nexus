@@ -1,3 +1,5 @@
+#![cfg(not(feature = "multi-tenant"))]
+
 #[path = "common/http.rs"]
 mod http;
 #[path = "common/rooms.rs"]

@@ -162,8 +162,9 @@ Web 通过 218 项，移动端通过 175 项，Chromium 通过 3 项。
 六轮中，候选版本没有一轮达到延迟门槛，也没有一轮达到请求成功率门槛。
 主机为共享资源，24 小时持续测试尚未执行。
 
-M1 多租户回归测试使用合成令牌，先检查会话 GET 返回 HTTP 200。七个 REST 操作共覆盖八个输入，
-包括创建房间时显式提供或省略 `tenant_id`。八个输入均返回 HTTP 503 和 `UNSUPPORTED_MODE`。
+M1 多租户回归测试使用合成令牌，先检查会话 GET 返回 HTTP 200。九个输入覆盖七个 REST 操作。
+创建房间的用例包括提供 `tenant_id`、省略 `tenant_id` 和房间名称全为空格。
+九个请求均返回 HTTP 503 和 `UNSUPPORTED_MODE`。
 WebSocket 升级也返回 HTTP 503。
 
 CLI WebSocket 修复通过 22 组 M1 和 158 项 M2 检查。
