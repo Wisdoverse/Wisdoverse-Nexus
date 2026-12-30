@@ -1,7 +1,7 @@
 #[path = "common/http.rs"]
 mod http;
 #[path = "common/rooms.rs"]
-mod rooms;
+pub mod rooms;
 
 #[cfg(not(feature = "multi-tenant"))]
 use std::collections::HashSet;
