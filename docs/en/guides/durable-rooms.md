@@ -171,7 +171,8 @@ The script verifies a restored schema 5 copy with the old gateway. The current g
 Rollback restores the original backup into a separate empty database for the old gateway.
 The backup excludes the one probe message acknowledged after the upgrade.
 
-The script prints the status to standard output and records timings in `artifacts/m3-upgrade/report.json`.
+The script prints the status and records timings and observed row counts in `artifacts/m3-upgrade/report.json`.
+Compare `source_counts` with each scenario's `counts`. The upgrade scenario also records `before_write` for the extra probe.
 Upgrade timing starts when the script stops the old gateway. Rollback timing starts when it removes the upgraded project.
 Both intervals end after client and schema verification. The report marks `scheduled_rpo` as `NOT_RUN`.
 

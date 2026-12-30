@@ -22,8 +22,9 @@ REPORT = m.ROOT / "artifacts/m3-upgrade/report.json"
 MIGRATIONS = "crates/nexis-gateway/migrations"
 
 
-def check_snapshot(project, version, original=None, extra=0) -> list[str]:
-    assert project.database_counts() == {
+def check_snapshot(project, version, original=None, extra=0) -> tuple[list[str], dict[str, int]]:
+    counts = project.database_counts()
+    assert counts == {
         **m.expected_counts(probe_messages=1 + extra),
         "schema_version": version,
     }, "Room snapshot counts differ"
@@ -46,7 +47,7 @@ def check_snapshot(project, version, original=None, extra=0) -> list[str]:
             "SELECT (SELECT count(*) FROM public.agent_runs), "
             "(SELECT count(*) FROM public.agent_run_sources)"
         ) == ["0|0"], "Agent tables contain rows"
-    return checksums
+    return checksums, counts
 
 
 async def verify(fixture, http, address):
@@ -94,12 +95,13 @@ async def gateway_client(project):
         yield http, address
 
 
-async def verify_schema_five_restore(project, image, original, fixture) -> None:
+async def verify_schema_five_restore(project, image, original, fixture) -> dict[str, int]:
     check_snapshot(project, 5, original)
     start_gateway(project, image)
     async with gateway_client(project) as (http, address):
         await verify(fixture, http, address)
-    check_snapshot(project, 5, original)
+    _, counts = check_snapshot(project, 5, original)
+    return counts
 
 
 async def exercise(report, temporary):
@@ -158,13 +160,13 @@ async def exercise(report, temporary):
                 probe = await m.create_room(http, owner, "Upgrade probe")
                 before = await m.write(http, owner, {"roomId": probe, "text": "Before upgrade"})
                 fixture.history[probe] = [before]
-            original = check_snapshot(source, 5)
+            original, report["source_counts"] = check_snapshot(source, 5)
             dump, report["backup"] = source.snapshot(temporary / "rooms.dump")
 
         report["stage"] = "Restore and verify the copy on schema 5"
         with database(copy, dump=dump, expected_image=postgres_image) as (postgres, _):
-            await verify_schema_five_restore(copy, old_image, original, fixture)
-            m.mark(report, "Schema 5 copy preserved the acknowledged snapshot")
+            counts = await verify_schema_five_restore(copy, old_image, original, fixture)
+            m.mark(report, "Schema 5 copy preserved the acknowledged snapshot", counts=counts)
 
             report["stage"] = "Upgrade the same database to schema 6"
             started_at, start = m.now(), time.monotonic()
@@ -175,7 +177,7 @@ async def exercise(report, temporary):
             assert upgraded.container("postgres") == postgres, "Upgrade replaced the PostgreSQL container"
             async with gateway_client(upgraded) as (http, address):
                 await verify(fixture, http, address)
-                check_snapshot(upgraded, 6, original)
+                _, before_write = check_snapshot(upgraded, 6, original)
                 report["upgrade"] = {
                     "started_at": started_at, "verified_at": m.now(), "seconds": m.elapsed(start),
                     "old_gateway_removal_seconds": removed_seconds,
@@ -183,8 +185,9 @@ async def exercise(report, temporary):
                 after = await m.write(http, owner, {"roomId": probe, "text": "After upgrade"})
                 assert after["id"] != before["id"]
                 assert await fixture.read_history(http, probe) == [before, after], "Upgrade probe order differs"
-            check_snapshot(upgraded, 6, original, extra=1)
-            m.mark(report, "Schema 6 preserved the snapshot and accepted one new probe message")
+            _, counts = check_snapshot(upgraded, 6, original, extra=1)
+            m.mark(report, "Schema 6 preserved the snapshot and accepted one new probe message",
+                   before_write=before_write, counts=counts)
 
             report["stage"] = "Remove the upgraded project"
             started_at, start = m.now(), time.monotonic()
@@ -192,12 +195,12 @@ async def exercise(report, temporary):
 
         report["stage"] = "Restore and verify rollback on schema 5"
         with database(rollback, dump=dump, expected_image=postgres_image):
-            await verify_schema_five_restore(rollback, old_image, original, fixture)
+            counts = await verify_schema_five_restore(rollback, old_image, original, fixture)
             report["rollback"] = {
                 "started_at": started_at, "verified_at": m.now(), "seconds": m.elapsed(start),
                 "upgraded_project_removal_seconds": removed_seconds, "unrestored_probe_messages": 1,
             }
-            m.mark(report, "Schema 5 rollback restored the snapshot from the original backup")
+            m.mark(report, "Schema 5 rollback restored the snapshot from the original backup", counts=counts)
 
         report["stage"] = "Verify the source and remove the build tags"
         assert m.source_identity() == identity, "Source changed during the rehearsal"
