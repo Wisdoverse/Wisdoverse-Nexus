@@ -56,6 +56,18 @@ SELECT json_build_object(
 """
 
 
+def expected_counts(probe_messages: int) -> dict[str, int]:
+    return {
+        "rooms": ROOMS + 1,
+        "messages": ROOMS * MESSAGES_PER_ROOM + probe_messages,
+        "owners": ROOMS + 1,
+        "invitations": 1,
+        "effective_memberships": ROOMS + 2,
+        "retry_keys": 3,
+        "named_retry_keys": 3,
+    }
+
+
 def verify_generated_membership_counts(psql) -> int:
     rooms = ("property-room-a", "property-room-b")
     members = ("property-member-a", "property-member-b")
@@ -199,6 +211,32 @@ class Compose:
             ["bash", str(ROOT / "scripts/m3_backup.sh"), self.project, str(archive)],
             cwd=ROOT, env={**self.env, "COMPOSE_ENV_FILES": os.devnull}, capture_output=True, timeout=180,
         )
+
+    def snapshot(self, archive: Path) -> tuple[bytes, dict]:
+        starts_at = now()
+        start = time.monotonic()
+        result = self.backup(archive)
+        assert result.returncode == 0, f"Backup exited {result.returncode}. {docker_diagnostic(result.stderr)}"
+        completed_at = now()
+        backup_seconds = elapsed(start)
+        dump = archive.read_bytes()
+        assert dump.startswith(b"PGDMP"), "PostgreSQL did not produce a custom archive"
+        assert archive.stat().st_mode & 0o777 == 0o600, "Archive permissions are broader than expected"
+        return dump, {
+            "started_at": starts_at, "completed_at": completed_at, "seconds": backup_seconds,
+            "bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest(),
+        }
+
+    def start_database(self, dump: bytes | None = None) -> None:
+        self.run("up", "-d", "--wait", "--wait-timeout", "90", "postgres")
+        assert self.psql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == ["0"]
+        if dump is not None:
+            self.run("exec", "-T", "postgres", "pg_restore", "--no-owner", "--no-privileges",
+                     "--single-transaction", "--exit-on-error", "--username=nexis", "--dbname=nexis",
+                     data=dump)
+
+    def image_id(self, service: str) -> str:
+        return self.docker("inspect", "--format", "{{.Image}}", self.container(service)).decode().strip()
 
     def down(self) -> None:
         self.run("down", "--volumes", "--timeout", "5")
@@ -472,6 +510,30 @@ class Fixture:
             assert await self.read_history(http, room) == expected, "Acknowledged history differs"
 
 
+def fixture_environment() -> dict[str, str]:
+    env = {
+        name: value for name, value in os.environ.items()
+        if not name.startswith(("COMPOSE_", "NEXIS_", "JWT_")) and name != "RUST_LOG"
+    }
+    env.update(JWT_SECRET=secrets.token_hex(32), NEXIS_POSTGRES_PASSWORD=secrets.token_hex(32),
+               NEXIS_M3_PORT="0", RUST_LOG="warn")
+    return env
+
+
+def write_override(override_path: Path, image: str) -> None:
+    override = {
+        "services": {GATEWAY: {"image": image, "environment": {
+            "NEXIS_RATE_LIMIT_RPM": str(FIXTURE_RATE_LIMIT),
+        }}},
+        "networks": {},
+    }
+    for network in ("edge", "storage"):
+        subnet = os.getenv(f"NEXIS_M3_{network.upper()}_SUBNET")
+        if subnet:
+            override["networks"][network] = {"ipam": {"config": [{"subnet": str(ip_network(subnet))}]}}
+    override_path.write_text(json.dumps(override), encoding="utf-8")
+
+
 async def exercise(report, temporary):
     stage = "configure Docker and Compose"
     active = []
@@ -481,25 +543,9 @@ async def exercise(report, temporary):
         suffix = secrets.token_hex(8)
         source_project = f"nexis-m3-{suffix}"
         image = f"{source_project}-gateway:smoke"
-        env = {
-            name: value for name, value in os.environ.items()
-            if not name.startswith(("COMPOSE_", "NEXIS_", "JWT_")) and name != "RUST_LOG"
-        }
-        secret = secrets.token_hex(32)
-        env.update(JWT_SECRET=secret, NEXIS_POSTGRES_PASSWORD=secrets.token_hex(32),
-                   NEXIS_M3_PORT="0", RUST_LOG="warn")
-        override = {
-            "services": {GATEWAY: {"image": image, "environment": {
-                "NEXIS_RATE_LIMIT_RPM": str(FIXTURE_RATE_LIMIT),
-            }}},
-            "networks": {},
-        }
-        for network in ("edge", "storage"):
-            subnet = os.getenv(f"NEXIS_M3_{network.upper()}_SUBNET")
-            if subnet:
-                override["networks"][network] = {"ipam": {"config": [{"subnet": str(ip_network(subnet))}]}}
+        env = fixture_environment()
         override_path = temporary / "compose.override.json"
-        override_path.write_text(json.dumps(override), encoding="utf-8")
+        write_override(override_path, image)
         source = Compose(source_project, override_path, env)
         restore = Compose(f"{source_project}-restore", override_path, env)
         report["docker"] = source.docker("version", "--format", "{{.Server.Version}}").decode().strip()
@@ -510,14 +556,12 @@ async def exercise(report, temporary):
         owned_image = True
         active.append(source)
         source.run("up", "-d", "--build", timeout=45 * 60)
-        report["gateway_image_id"] = source.docker("inspect", "--format", "{{.Image}}",
-                                                   source.container(GATEWAY)).decode().strip()
-        report["postgres_image_id"] = source.docker("inspect", "--format", "{{.Image}}",
-                                                    source.container("postgres")).decode().strip()
+        report["gateway_image_id"] = source.image_id(GATEWAY)
+        report["postgres_image_id"] = source.image_id("postgres")
         report["postgres_version"] = source.psql("SHOW server_version")[0]
 
         stage = "verify crash and database outage recovery"
-        fixture = Fixture(secret)
+        fixture = Fixture(env["JWT_SECRET"])
         await fixture.seed(source, report)
 
         stage = "verify generated PostgreSQL membership counts"
@@ -535,36 +579,19 @@ async def exercise(report, temporary):
             before_ack_at = now()
             fixture.history[probe] = [before]
 
-            starts_at = now()
-            start = time.monotonic()
-            result = source.backup(archive)
-            assert result.returncode == 0, f"Backup exited {result.returncode}. {docker_diagnostic(result.stderr)}"
-            completed_at = now()
-            backup_seconds = elapsed(start)
-            dump = archive.read_bytes()
-            assert dump.startswith(b"PGDMP"), "PostgreSQL did not produce a custom archive"
-            assert archive.stat().st_mode & 0o777 == 0o600, "Archive permissions are broader than expected"
+            dump, backup = source.snapshot(archive)
 
             after = await write(http, credential, {"roomId": probe, "text": "After backup"})
             after_ack_at = now()
             assert await fixture.read_history(http, probe) == [before, after], "Source probe history differs"
 
         counts_at_loss = report["source_counts"] = source.database_counts()
-        expected_counts = {
-            "rooms": ROOMS + 1,
-            "messages": ROOMS * MESSAGES_PER_ROOM + 2,
-            "owners": ROOMS + 1,
-            "invitations": 1,
-            "effective_memberships": ROOMS + 2,
-            "retry_keys": 3,
-            "named_retry_keys": 3,
-        }
-        assert {field: counts_at_loss[field] for field in expected_counts} == expected_counts, "Source row counts differ"
+        expected = expected_counts(probe_messages=2)
+        assert {field: counts_at_loss[field] for field in expected} == expected, "Source row counts differ"
         assert counts_at_loss["schema_version"] >= 5, "Durable schema migration missing"
         report["backup"] = {
             "consistency_boundary": "One PostgreSQL snapshot between the two acknowledged probe writes.",
-            "started_at": starts_at, "completed_at": completed_at, "seconds": backup_seconds,
-            "bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest(),
+            **backup,
             "scheduled_rpo": "NOT_RUN",
         }
         mark(report, "Published a PostgreSQL snapshot between acknowledged client writes")
@@ -584,11 +611,7 @@ async def exercise(report, temporary):
 
         stage = "restore the last successful archive into empty storage"
         active.append(restore)
-        restore.run("up", "-d", "--wait", "--wait-timeout", "90", "postgres")
-        assert restore.psql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == ["0"]
-        restore.run("exec", "-T", "postgres", "pg_restore", "--no-owner", "--no-privileges",
-                    "--single-transaction", "--exit-on-error", "--username=nexis", "--dbname=nexis",
-                    data=archive.read_bytes())
+        restore.start_database(archive.read_bytes())
         restored_counts = restore.database_counts()
         report["restore"] = {
             **restored_counts, "target_started_empty": True, "source_removal_seconds": removal_seconds,
@@ -596,8 +619,7 @@ async def exercise(report, temporary):
         assert restored_counts == {**counts_at_loss, "messages": counts_at_loss["messages"] - 1}, (
             "Restored counts differ from the expected snapshot")
         restore.run("up", "-d", "--no-build", "--pull", "never", GATEWAY)
-        image_id = restore.docker("inspect", "--format", "{{.Image}}", restore.container(GATEWAY))
-        assert image_id.decode().strip() == report["gateway_image_id"]
+        assert restore.image_id(GATEWAY) == report["gateway_image_id"]
         address = restore.address()
         async with httpx.AsyncClient(base_url=f"http://{address}", trust_env=False, timeout=15) as http:
             await wait_ready(http)
