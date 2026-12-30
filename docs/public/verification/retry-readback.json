@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "candidate": {
+    "revision": "11c9510f2c3a3453bfb4aa9e8c173c7cd2f93ff3",
+    "tree": "59abc9432d7369f6eaed8b4ee7375fbabe786fcd",
+    "squash": "e26879fef3b3e594a01a573a788f90cdaa10201e"
+  },
+  "scripts": {
+    "model": {
+      "text": "\"\"\"Pin M3 retry behavior with scripted HTTP and WebSocket responses.\"\"\"\n\nimport argparse\nimport asyncio\nfrom collections import Counter\nfrom contextlib import asynccontextmanager\nfrom copy import deepcopy\nfrom itertools import permutations\nimport json\nfrom types import SimpleNamespace\nfrom unittest.mock import patch\n\nimport m3_gateway as smoke\n\n\nADDRESS = \"retry-model.example.test:8080\"\nROOM = \"synthetic-room\"\nORIGINAL = [\n    {\"id\": \"message-1\", \"roomId\": ROOM, \"sender\": \"m3-peer\", \"text\": \"Concurrent HTTP message\"},\n    {\"id\": \"message-2\", \"roomId\": ROOM, \"sender\": \"m3-owner\", \"text\": \"WS reply\",\n     \"reply_to\": \"message-1\"},\n    {\"id\": \"message-3\", \"roomId\": ROOM, \"sender\": \"[deleted]\", \"text\": \"[deleted]\"},\n]\nHTTP_BODY = {\"roomId\": ROOM, \"text\": \"Concurrent HTTP message\", \"clientMessageId\": \"http-key\"}\nWS_BODY = {\"type\": \"send_message\", \"room_id\": ROOM, \"content\": \"WS reply\", \"reply_to\": \"message-1\",\n           \"client_message_id\": \"ws-key\"}\nWS_ACK = {\"type\": \"message_accepted\", \"room_id\": ROOM, \"message_id\": \"message-2\",\n          \"client_message_id\": \"ws-key\"}\n\nPROTOCOL = [\n    \"owner:open\", \"owner:auth\", \"owner:authenticated\", \"owner:join\", \"owner:joined\",\n    \"peer:open\", \"peer:auth\", \"peer:authenticated\", \"peer:join\", \"peer:joined\",\n    \"http:replay\", \"http:conflict\", \"owner:replay\", \"owner:ack\",\n    \"owner:quiet-start\", \"peer:quiet-start\", \"owner:quiet\", \"peer:quiet\",\n]\nCLOSE = [\"peer:close\", \"owner:close\"]\nFAULTS = {\n    \"http_ack\": (\"http:replay\", smoke.Fixture.verify_retries, \"\"),\n    \"conflict\": (\"http:conflict\", smoke.request, \"POST /v1/messages returned 201, expected 409\"),\n    \"ws_ack\": (\"owner:ack\", smoke.Fixture.verify_retries, \"\"),\n    \"owner_event\": (\"peer:quiet\", smoke.no_event, \"A suppressed or unauthorized broadcast arrived\"),\n    \"peer_event\": (\"peer:quiet\", smoke.no_event, \"A suppressed or unauthorized broadcast arrived\"),\n}\n\n\ndef history_cases():\n    for order in permutations(ORIGINAL):\n        yield \"order\", list(order)\n    for index in range(len(ORIGINAL)):\n        yield \"missing\", ORIGINAL[:index] + ORIGINAL[index + 1:]\n    extra = {\"id\": \"message-4\", \"roomId\": ROOM, \"sender\": \"m3-peer\", \"text\": \"Extra row\"}\n    for index in range(len(ORIGINAL) + 1):\n        for row in [*ORIGINAL, extra]:\n            yield \"extra\", ORIGINAL[:index] + [row] + ORIGINAL[index:]\n    for index, row in enumerate(ORIGINAL):\n        variants = [(\"field\", {**row, field: value}) for field, value in {\n            \"id\": \"other-id\", \"roomId\": \"other-room\", \"sender\": \"other-sender\", \"text\": \"Other text\",\n        }.items()]\n        if \"reply_to\" in row:\n            variants.append((\"reply\", {key: value for key, value in row.items() if key != \"reply_to\"}))\n        variants.append((\"reply\", {**row, \"reply_to\": \"other-target\"}))\n        variants.extend((\"repeated_in_place\", other) for other in ORIGINAL if other is not row)\n        for group, replacement in variants:\n            yield group, ORIGINAL[:index] + [replacement] + ORIGINAL[index + 1:]\n\n\nasync def check(mode, name, history, fault=None):\n    fixture = smoke.Fixture(\"synthetic-local-secret\")\n    fixture.room = ROOM\n    fixture.history[ROOM] = deepcopy(ORIGINAL)\n    fixture.http_body = deepcopy(HTTP_BODY)\n    fixture.http_message = deepcopy(ORIGINAL[0])\n    fixture.ws_body = deepcopy(WS_BODY)\n    fixture.ws_ack = deepcopy(WS_ACK)\n    trace = []\n    actors = iter((\"owner\", \"peer\"))\n\n    class Socket:\n        def __init__(self, actor):\n            self.actor = actor\n            sends = [\n                (\"auth\", {\"type\": \"auth\", \"token\": fixture.tokens[actor]}),\n                (\"join\", {\"type\": \"join_room\", \"room_id\": ROOM}),\n            ]\n            receives = [\n                (\"authenticated\", {\"type\": \"auth_success\"}),\n                (\"joined\", {\"type\": \"room_joined\", \"room_id\": ROOM}),\n            ]\n            if actor == \"owner\":\n                sends.append((\"replay\", WS_BODY))\n                ack = {**WS_ACK, \"message_id\": \"wrong-id\"} if fault == \"ws_ack\" else WS_ACK\n                receives.append((\"ack\", ack))\n            event = {\"type\": \"new_message\"} if fault == f\"{actor}_event\" else None\n            self.sends = iter(sends)\n            self.receives = iter([*receives, (\"quiet\", event)])\n\n        async def send(self, raw):\n            label, body = next(self.sends)\n            assert json.loads(raw) == body\n            trace.append(f\"{self.actor}:{label}\")\n\n        async def recv(self):\n            label, body = next(self.receives)\n            if label == \"quiet\":\n                trace.append(f\"{self.actor}:quiet-start\")\n                await asyncio.sleep(0)\n            trace.append(f\"{self.actor}:{label}\")\n            if body is None:\n                raise TimeoutError\n            return json.dumps(body)\n\n    @asynccontextmanager\n    async def connect(url, *, proxy):\n        assert url == f\"ws://{ADDRESS}/ws\" and proxy is None\n        actor = next(actors)\n        trace.append(f\"{actor}:open\")\n        try:\n            yield Socket(actor)\n        finally:\n            trace.append(f\"{actor}:close\")\n\n    async def request(method, path, *, headers, json):\n        if (method, path) == (\"POST\", \"/v1/messages\"):\n            assert headers == {\"Authorization\": f\"Bearer {fixture.tokens['peer']}\"}\n            if json == HTTP_BODY:\n                trace.append(\"http:replay\")\n                row = {**ORIGINAL[0], \"id\": \"wrong-id\"} if fault == \"http_ack\" else ORIGINAL[0]\n                return smoke.httpx.Response(201, json=row)\n            assert json == {**HTTP_BODY, \"text\": \"Different payload\"}\n            trace.append(\"http:conflict\")\n            return smoke.httpx.Response(201 if fault == \"conflict\" else 409)\n\n        assert (method, path, json) == (\"GET\", f\"/v1/rooms/{ROOM}/messages\", None)\n        assert headers == {\"Authorization\": f\"Bearer {fixture.tokens['owner']}\"}\n        trace.append(\"http:history\")\n        return smoke.httpx.Response(200, json=history)\n\n    expected_trace = PROTOCOL + CLOSE\n    expected_failure = None\n    if fault:\n        stop, fn, message = FAULTS[fault]\n        expected_trace = PROTOCOL[:PROTOCOL.index(stop) + 1] + CLOSE\n        expected_failure = (fn, message)\n    elif mode == \"after\":\n        expected_trace += [\"http:history\"]\n        if history != ORIGINAL:\n            expected_failure = (smoke.Fixture.verify_retries, None)\n\n    with patch.object(smoke.websockets, \"connect\", connect):\n        try:\n            await fixture.verify_retries(SimpleNamespace(request=request), ADDRESS)\n        except AssertionError as error:\n            if expected_failure is None:\n                raise\n            fn, message = expected_failure\n            leaf = error.__traceback__\n            while leaf.tb_next is not None:\n                leaf = leaf.tb_next\n            if leaf.tb_frame.f_code is not fn.__code__ or (message is not None and str(error) != message):\n                raise\n            rejected = True\n        else:\n            assert expected_failure is None, (mode, name, \"accepted an expected failure\")\n            rejected = False\n    assert trace == expected_trace, (mode, name, trace, expected_trace)\n    assert fixture.history[ROOM] == ORIGINAL, (mode, name, \"fixture history changed\")\n    return rejected\n\n\nasync def run(mode):\n    seen = set()\n    groups = Counter()\n    rejected = 0\n    for group, history in history_cases():\n        key = json.dumps(history, sort_keys=True)\n        if key in seen:\n            continue\n        seen.add(key)\n        groups[group] += 1\n        rejected += await check(mode, f\"{group}/{groups[group]}\", history)\n\n    assert groups == {\"order\": 6, \"missing\": 3, \"extra\": 13, \"field\": 12, \"reply\": 4,\n                      \"repeated_in_place\": 6}\n    assert rejected == (len(seen) - 1 if mode == \"after\" else 0)\n    faults_rejected = sum([await check(mode, fault, ORIGINAL, fault=fault) for fault in FAULTS])\n    assert faults_rejected == len(FAULTS) == 5\n    print(json.dumps({\n        \"method\": \"M3 Fixture.verify_retries with scripted HTTP and WebSocket transports\",\n        \"mode\": mode,\n        \"distinct_histories\": len(seen),\n        \"history_groups\": groups,\n        \"history_accepted\": len(seen) - rejected,\n        \"history_rejected\": rejected,\n        \"protocol_faults_rejected\": faults_rejected,\n    }, sort_keys=True))\n\n\nif __name__ == \"__main__\":\n    if not __debug__:\n        raise RuntimeError(\"Run with Python assertions enabled\")\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument(\"mode\", choices=(\"before\", \"after\"))\n    asyncio.run(run(parser.parse_args().mode))\n",
+      "sha256": "ebad67e11908dce8644aaaa4ebfe024c903962921891c292b5885e504c4d2012"
+    },
+    "controlled": {
+      "text": "\"\"\"Run the unchanged M3 drill with one controlled extra write inside the restored fixture.\"\"\"\nimport inspect\nimport json\nfrom contextlib import asynccontextmanager\nfrom ipaddress import ip_address\nfrom pathlib import Path\nimport sys\nfrom unittest.mock import patch\n\nimport m3_gateway as m\n\nout, revision, expectation = sys.argv[1:]\nassert expectation in (\"before\", \"after\")\nout = Path(out)\nassert __debug__ and out.is_dir()\nassert m.ROOT.resolve() == Path.cwd() and m.source_identity()[\"commit_sha\"] == revision\nassert not m.source_identity()[\"dirty\"]\nassert (m.ROOMS, m.MESSAGES_PER_ROOM) == (10, 1000)\n\nm.REPORT = out / \"controlled.json\"\nassert not m.REPORT.exists()\noriginal, join = m.Fixture.verify_retries, m.joined\nvisits = []\nmarker = \"Additional synthetic client write\"\n\n\nasync def visit(self, http, address):\n    assert ip_address(http.base_url.host).is_loopback\n    assert http.base_url.netloc.decode() == address\n    expected = self.history[self.room]\n    size = len(expected)\n    assert (len(visits), size) in ((0, 3), (1, 1000))\n    read = self.read_history\n    events = []\n    after = []\n    async def record(*args, **kwargs):\n        result = await read(*args, **kwargs)\n        events.append(\"read\")\n        return result\n\n    @asynccontextmanager\n    async def observed(address, credential, room):\n        role = \"owner\" if credential == self.tokens[\"owner\"] else \"peer\"\n        assert credential == self.tokens[role] and room == self.room\n        async with join(address, credential, room) as socket:\n            events.append(role + \"-in\")\n            yield socket\n        events.append(role + \"-out\")\n        if role == \"owner\" and len(visits) == 1:\n            assert events == [\"owner-in\", \"peer-in\", \"peer-out\", \"owner-out\"]\n            assert await read(http, room) == expected\n            extra = await m.write(http, credential, {\"roomId\": room, \"text\": marker})\n            assert extra[\"text\"] == marker and all(extra[\"id\"] != x[\"id\"] for x in expected)\n            actual = await read(http, room)\n            assert actual == [*expected, extra]\n            after.append(len(actual))\n            events.append(\"post\")\n\n    try:\n        with patch.object(m, \"joined\", observed), patch.object(self, \"read_history\", record):\n            return await original(self, http, address)\n    finally:\n        visits.append(dict(size=size, events=events, after=after))\n\n\nwith patch.object(m.Fixture, \"verify_retries\", visit):\n    code = m.main()\nreport = json.loads(m.REPORT.read_text())\nassert \"cleanup_failure\" not in report and report[\"source\"] == m.source_identity()\nassert report[\"restore\"][\"target_started_empty\"]\nassert len(visits) == 2\nsequence = [\"owner-in\", \"peer-in\", \"peer-out\", \"owner-out\"]\nextra_read = [\"read\"] if expectation == \"after\" else []\nassert visits[0] == dict(size=3, events=sequence + extra_read, after=[])\nassert visits[1] == dict(size=1000, events=sequence + [\"post\"] + extra_read, after=[1001])\nif expectation == \"before\":\n    assert code == 0 and report[\"passed\"] and len(report[\"results\"]) == 8\n    assert \"failure\" not in report and report[\"restore\"][\"storage_loss_to_verified_client_seconds\"] < 1800\nelse:\n    assert code == 1 and not report[\"passed\"]\n    failure = report[\"failure\"]\n    assert failure[\"stage\"] == \"restore the last successful archive into empty storage\"\n    assert failure[\"type\"] == \"AssertionError\" and failure[\"file\"] == \"m3_gateway.py\"\n    source, start = inspect.getsourcelines(original)\n    assert source[failure[\"line\"] - start].strip() == \"assert await self.read_history(http, self.room) == self.history[self.room]\"\n    assert \"storage_loss_to_verified_client_seconds\" not in report[\"restore\"]\nprint(json.dumps(dict(revision=revision, case=expectation, drill_passed=report[\"passed\"], visits=visits)))\n",
+      "sha256": "6b0a6a93fea87daa8240cc46de5de4cf222fa1b2a469c5a06a1226b53aad547f"
+    }
+  },
+  "model": [
+    {
+      "revision": "152ee3856f1a385d9417db5f5f8b9f979dc596d7",
+      "fixture_sha256": "5ad00c960c821c2ac56897f0e04c4841a546ba423bcd85ce59f6dac9b3afd750",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "221c11442b00d0f4ba4777b95751406dee821a1a",
+      "fixture_sha256": "a47c8481ef0d1aec0bbdbe9d97bd12f6d11f05f7f9efcc51108461636eb56168",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "a192f3a8e4c7112f5c703285f034fb99b378afdb",
+      "fixture_sha256": "f025d192fbefc3fefafe97f2b8a79b939d87c5ba0e7ae1b31feabdb7a7604bd5",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "7a02bde7e3000c33e7c9afbccc4d1cccf6c39e0a",
+      "fixture_sha256": "be6ded1f2a924650020e50aea76bd68badd561fd037a62fc097d751e058890d4",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "aa9592ad985694e16f745b688cd2ce21c95262df",
+      "fixture_sha256": "be6ded1f2a924650020e50aea76bd68badd561fd037a62fc097d751e058890d4",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "ab571a7003dcd441be7390de9f697e1c63b53308",
+      "fixture_sha256": "be6ded1f2a924650020e50aea76bd68badd561fd037a62fc097d751e058890d4",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 44,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 0,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "before",
+        "protocol_faults_rejected": 5
+      }
+    },
+    {
+      "revision": "11c9510f2c3a3453bfb4aa9e8c173c7cd2f93ff3",
+      "fixture_sha256": "5b8a837099296878245be5f8505360d7b01b99eecf4abd6de576d41c7df250b4",
+      "result": {
+        "distinct_histories": 44,
+        "history_accepted": 1,
+        "history_groups": {
+          "extra": 13,
+          "field": 12,
+          "missing": 3,
+          "order": 6,
+          "repeated_in_place": 6,
+          "reply": 4
+        },
+        "history_rejected": 43,
+        "method": "M3 Fixture.verify_retries with scripted HTTP and WebSocket transports",
+        "mode": "after",
+        "protocol_faults_rejected": 5
+      }
+    }
+  ],
+  "controlled": [
+    {
+      "revision": "ab571a7003dcd441be7390de9f697e1c63b53308",
+      "fixture_sha256": "be6ded1f2a924650020e50aea76bd68badd561fd037a62fc097d751e058890d4",
+      "result": {
+        "revision": "ab571a7003dcd441be7390de9f697e1c63b53308",
+        "case": "before",
+        "drill_passed": true,
+        "visits": [
+          {
+            "size": 3,
+            "events": [
+              "owner-in",
+              "peer-in",
+              "peer-out",
+              "owner-out"
+            ],
+            "after": []
+          },
+          {
+            "size": 1000,
+            "events": [
+              "owner-in",
+              "peer-in",
+              "peer-out",
+              "owner-out",
+              "post"
+            ],
+            "after": [
+              1001
+            ]
+          }
+        ]
+      },
+      "target_started_empty": true,
+      "cleanup_complete": true
+    },
+    {
+      "revision": "11c9510f2c3a3453bfb4aa9e8c173c7cd2f93ff3",
+      "fixture_sha256": "5b8a837099296878245be5f8505360d7b01b99eecf4abd6de576d41c7df250b4",
+      "result": {
+        "revision": "11c9510f2c3a3453bfb4aa9e8c173c7cd2f93ff3",
+        "case": "after",
+        "drill_passed": false,
+        "visits": [
+          {
+            "size": 3,
+            "events": [
+              "owner-in",
+              "peer-in",
+              "peer-out",
+              "owner-out",
+              "read"
+            ],
+            "after": []
+          },
+          {
+            "size": 1000,
+            "events": [
+              "owner-in",
+              "peer-in",
+              "peer-out",
+              "owner-out",
+              "post",
+              "read"
+            ],
+            "after": [
+              1001
+            ]
+          }
+        ]
+      },
+      "target_started_empty": true,
+      "cleanup_complete": true
+    }
+  ]
+}

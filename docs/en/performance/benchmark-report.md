@@ -62,6 +62,31 @@ Run the comparison from that directory.
 python3 scripts/gateway_benchmarks.py benchmark-results.txt
 ```
 
+### How much the review flags varied
+
+The [seven runs](/verification/gateway-comparisons.csv) contain 63 gateway timings.
+For each run, we checked the source revision, the archive digest and one timing per case.
+The CSV identifies the PR head for a `pull_request` event and the squash commit for a `push` event.
+
+In the first four push runs, the optional storage step still failed to fetch `gh-pages`.
+We calculated those flags from the artifacts. The CI jobs did not report them.
+For #249 we also checked the table from the job log against the timings, reference medians and unrounded threshold.
+
+| Revision | Event | Cases over 120% | Evidence |
+| --- | --- | ---: | --- |
+| [#245 (`120e41f`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52472166943) | `push` | 0/9 | Artifact only |
+| [#246 (`f6f874e`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52483997005) | `push` | 8/9 | Artifact only |
+| [#247 (`7a02bde`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503774954) | `push` | 0/9 | Artifact only |
+| [#248 (`e89bb50`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52517191607) | `push` | 8/9 | Artifact only |
+| [#249 (`4d28685`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52543080087) | `push` | 4/9 | Summary and artifact |
+| [#249 (`aeb46a4`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52529563954) | `pull_request` | 0/9 | Summary and artifact |
+| [#249 (`79eb4bd`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52541063251) | `pull_request` | 8/9 | Summary and artifact |
+
+Only two lines in `scripts/gateway_benchmarks.py` changed between the two PR revisions.
+The script runs after the measurements. The number of flagged cases changed from zero to eight.
+The gateway source was also identical for #245 and #246.
+These runs show how much flags can vary with unchanged gateway code. They cannot isolate the cause.
+
 ## Run Benchmarks
 
 ```bash

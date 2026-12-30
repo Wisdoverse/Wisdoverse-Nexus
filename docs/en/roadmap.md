@@ -206,6 +206,11 @@ In full runs, the median change in timely scheduled HTTP responses was -3.04 per
 The candidate met the latency thresholds in 0/6 runs and the attempted-request threshold in 0/6 runs.
 These measurements used a shared host. The 24-hour soak remains open.
 
+The [cancellation study](performance/cancelled-clients.md) kept the gateway fixed for another six pairs.
+After replacement, pool timeouts fell from 511 to zero across 960 post-run probes per runner.
+The median change in timely scheduled HTTP responses was +3.29 percentage points. Timely full history checks fell from 70,784 to 38,525.
+None of the 12 runs passed either QG-02 or QG-03.
+
 The M1 multi-tenant regression test uses a synthetic token and first checks
 that the session GET returns HTTP 200. Eight inputs cover seven REST operations,
 including room creation with and without `tenant_id`. Each returns HTTP 503

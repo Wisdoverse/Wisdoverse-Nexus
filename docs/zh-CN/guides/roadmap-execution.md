@@ -114,6 +114,21 @@ CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions �
 我们核对了四个归档的摘要及各报告中的源码提交。
 房间和助手数据从空库恢复分别耗时 8.356 秒和 3.013 秒。定时备份检查仍为 `NOT_RUN`。
 
+以下 6 个主线版本分别通过了 24 组 M1 测试、158 项合成 M2 测试和 15 项 M3 恢复场景。
+我们核对了 [24 份归档的摘要及报告中的源码提交](/verification/gateway-contracts.csv)。
+两项演练都从 PostgreSQL 16.16 空库开始恢复。定时备份检查仍为 `NOT_RUN`。
+
+| PR | 主线 CI | 房间恢复至客户端验证完成 | 助手恢复至验证完成 |
+| --- | --- | ---: | ---: |
+| #247 | [`7a02bde`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503775225) | 7.928 秒 | 2.305 秒 |
+| #249 | [`4d28685`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52543079916) | 8.442 秒 | 2.439 秒 |
+| #252 | [`aa9592a`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52727546937) | 8.744 秒 | 2.996 秒 |
+| #251 | [`ab571a7`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) | 9.116 秒 | 1.788 秒 |
+| #254 | [`e26879f`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52777057002) | 8.423 秒 | 2.443 秒 |
+| #255 | [`a690acd`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52791236718) | 9.27 秒 | 2.57 秒 |
+
+从 #254 开始，房间恢复计时包含在 HTTP 和 WebSocket 重试后再次读取历史记录的时间。各版本仅跑一次，无法据此判断恢复速度的变化。
+
 ## 网关改动与行覆盖率
 
 [逐行数据](/verification/gateway-line-hits.csv)覆盖 `crates/nexis-gateway/src` 下选定改动的新增行和替换行。
@@ -127,6 +142,10 @@ CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions �
 | `63fa273` | `sqlx` | 10 | 0 | 0 |
 | [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186722560) | `default` | 116 | 111 | 111 |
 | [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612267) | `default` | 38 | 35 | 35 |
+| [120e41f](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52472166921) | `default` | 21 | 11 | 11 |
+| [7a02bde](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503774982) | `default` | 102 | 31 | 31 |
+| [f111db1](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/247) | `sqlx-scrape` | 102 | 64 | 60 |
+| `f111db1` | `sqlx-api` | 102 | 64 | 35 |
 
 用 `git diff -U0` 比较每次合并和它的第一个父提交。
 排除 `tests.rs` 文件和文件末尾的 `#[cfg(test)] mod tests` 测试模块。
@@ -136,6 +155,17 @@ CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions �
 两种配置都没有为十行 SQL 改动单独分配计数器。
 [七种查询改动](../performance/postgres-room-pages.md)分别使相同的性质测试失败。
 持久化路径的变更行覆盖率是否达到 80% 仍无法验证。
+
+在 `7a02bde` 上，工作区默认配置命中 15,604 行中的 13,408 行（85.93%）。
+该配置没有为 `rooms/postgres.rs` 分配计数器。
+本地两次运行均使用文件树相同的 `f111db1` 并启用 `persistence-sqlx`。
+我们用 Rust 1.99.0 为网关插桩，用 LLVM 23.1.1 分别导出两份覆盖率报告。
+
+- `sqlx-scrape` 连接实际的 PostgreSQL 16.16 实例，命中 `rooms/postgres.rs` 中全部 32 个有计数器的新增行。
+- `sqlx-api` 使用两个内存路由实例执行 `api_integration`，覆盖进程级指标导出和默认计数逻辑。
+
+两份报告为相同的 64 行分配了计数器。其中 31 行两次均命中，合计命中全部 64 行。
+其余 38 行没有计数器。命中某一行无法证明测试检查了所有结果。
 
 ## 历史修复的验证范围
 
@@ -182,6 +212,18 @@ CSV 还列出了 14 个合并提交上由推送触发的 61 次 GitHub Actions �
 | #239 | 保留消息的顺序和可选房间链接。过期请求成功或失败都不改写当前结果。 | [客户端核对](#搜索响应)和 [Lean 比对](#lean-证明) |
 | [#240](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/240) | 语言菜单和架构决策索引必须指向构建产物中的文件。 | [导航回归检查](../../en/guides/testing.md#documentation-commands) |
 | [#241](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/241) | 有效回执的校验即使超时，消息 ID 仍归原写入，后续历史仍须包含该消息。 | `test_write_ack_owns_id_even_after_deadline` |
+| [#243](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/243) | 如果在清理响应时取消请求，QP-1 会更换客户端。回环测试中，随后两次历史读取均成功。 | `test_cancelled_response_close_does_not_block_later_requests` 和[取消请求测试](../performance/cancelled-clients.md) |
+| [#245](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/245) | 同一进程内的路由器共用 WebSocket 处理器计数。活跃数包含等待认证的处理器。即使认证失败，启动次数也计入总数。 | `websocket_metrics_follow_upgraded_handlers_across_apps` |
+| [#246](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/246) | 日志写入任务退出后，测试要求请求日志表和每日用量表各有且仅有一行。测试还核对费用，并检查两行记录的 UTC 日期是否一致。 | `test_logger_persists_entry` |
+| [#247](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/247) | 每次采集指标时，各路由器统计各自存储的房间数。PostgreSQL 不可用时，网关省略 `nexis_rooms_active`，保留 `nexis_build_info`。 | `room_api_counts_each_completion_once` 和 `verify_room_metric` |
+| [#248](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/248) | OpenAI 适配器使用首个候选项。Anthropic 适配器只按顺序拼接文本块。两项测试均使用模拟 HTTP 响应。 | `default_openai_provider_sends_bearer_and_decodes_completion` 和 `generate_calls_anthropic_api` |
+| [#249](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/249) | 脚本按网关基准用例分别计算五次参考运行的耗时中位数。仅当本次耗时超过该中位数的 120% 时，脚本才提示复核。 | `test_gateway_comparison_marks_only_results_above_120_percent_for_review` 和[基准报告](../performance/benchmark-report.md) |
+
+在 #246 的本地对照测试中，另一个 SQLite 写入连接持锁 2.5 秒。
+旧测试在两秒后查到零条日志，锁释放后查到一条。
+相同延迟下，新测试通过。缺行、重复行和写入被拒的对照用例均按预期失败。
+日志进入队列后，仍无法保证 SQLite 会提交该记录。
+#245 的托管 CI 中有一次测试失败，原因仍不明。
 
 针对 #228，本地对照覆盖三个序号的全部六种顺序，每次写入从三个候选 ID 中选一个。
 162 种调度共得到 486 次观测。第 2 版客户端与模型有 180 次不一致，第 3 版全部一致。
@@ -262,6 +304,149 @@ Python 生成场景使用受控时钟和独立的源事件日志。
 
 清单将配置和依赖检查与性质测试分开。文件树相同只能说明最终内容一致，不能说明测试覆盖了每条中间变更。
 例如，#197 在自定义声明下重跑网关测试，未单独证明测试数据与进程环境完全隔离。
+
+### 提供商流的终止行为（#157）
+
+每条流只能以一次错误或一个 `Done` 结束。
+回放 [#157](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/157) 时，模拟服务器先发送 `null`，随后发送有效的终止事件。
+在 `a165ebc` 上，六个适配器都在解码错误之后又返回了 `Done`。
+在 `5ffd1ca` 上，六个适配器都在错误后停止输出。
+
+[#252](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/252) 新增的生成式测试在 `319daff` 和 `aa9592a` 上均通过。
+`nexis-ai` 和 `nexis-mcp` 各有 OpenAI、Anthropic 和 Gemini 三种适配器。
+六个适配器各通过模拟服务器接收 65 个抽象事件序列，每轮共调用 390 次。
+这些序列包括空序列和恰好含三个事件的全部 64 种序列。
+每个事件可以是 Unicode 文本增量、保活注释、成功标记或提供商错误。
+
+测试检查文本顺序，并要求流恰好返回一个终止结果。
+流在首次遇到成功标记或错误时停止输出。
+如果流结束时两者都未出现，适配器必须报告传输错误。
+
+`tests/models/provider_stream_terminal.smt2` 逐步检查解码后的事件，禁止流在终止后继续输出。
+模型中的反例在错误后追加了 `Done`。
+模型不覆盖帧解码和网络行为。
+
+在仓库根目录运行该测试。
+
+```bash
+cargo test --locked -p nexis-mcp --test stream_contract streams_preserve_text_until_the_first_terminal_event -- --exact
+```
+
+在 Linux 的完整克隆中执行[历史回放命令](../../en/guides/roadmap-execution.md#provider-stream-termination)。
+命令从固定版本读取适配器的构造函数，每次调用最多读取两个结果。
+两个版本的构建产物保留在首行输出的临时目录中。
+预期输出先出现 `violations 6 of 6`，随后出现 `violations 0 of 6`。
+
+### PostgreSQL 存储测试
+
+[PR #251](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/251) 仅修改了两个测试模块，净减少 63 行。网关实现和迁移脚本均未改变。
+12 个场景共用数据库结构初始化步骤。迁移场景仍从空结构开始。
+改动前后的 13 个测试名称、183 处字符串字面量和 89 条断言均一致。
+
+在 `aa9592a` 和 `882b003` 上各运行两次，四次本地运行都使用全新的 PostgreSQL 16.16 数据库，全部通过了 13 个场景。
+本地命令为 `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1`。
+另一次[托管运行 52742414042](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) 在 `ab571a7` 上通过了相同的 13 个场景和一项 PostgreSQL API 测试。
+
+### M3 重试后的房间消息历史
+
+[PR #254](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/254) 将消息历史比对移入 `Fixture.verify_retries`。
+崩溃恢复演练保留了原有检查。备份恢复演练现在也会在两个 WebSocket 连接关闭后再次读取目标房间的消息历史。
+即使重试确认与原记录一致，且两个连接在 0.5 秒内都没有收到事件，也无法证明消息历史未变。
+
+有限模型以三条合成消息为基准，用预设的 HTTP 和 WebSocket 响应运行该方法。
+44 种不同的历史包括 6 种排列（含原序列）、3 种删除、13 种插入、12 种字段修改、4 种回复关系修改和 6 种用已有消息替换另一条消息的情况。
+在 `152ee38`、`221c114`、`a192f3a`、`7a02bde`、`aa9592a` 和 `ab571a7` 上，该方法均未读取历史，接受了全部 44 种情况。
+在 `11c9510` 上，该方法只接受原序列，拒绝了全部 43 种改动。
+七个版本都拒绝了 5 种协议异常，涵盖 HTTP 响应错误、WebSocket 确认错误、未返回冲突以及任一连接收到额外事件。
+
+两次 Docker Compose 对照演练都让客户端在两个连接关闭后额外写入一条消息。
+对照脚本确认，恢复后的目标房间保留了原来的 1,000 条消息，末尾新增一条 ID 不同的消息。
+在 `ab571a7` 上，八个场景全部通过。在 `11c9510` 上，演练在 `m3_gateway.py:413` 比对历史时失败，尚未记录恢复耗时。
+额外消息来自对照客户端。该结果不能证明网关重复写入了消息。
+
+在没有并发写入的前提下，两次 HTTP 读取结果的长度、顺序及字段值都必须与保存的序列一致。
+比对无法发现之后的变化或 HTTP 接口未呈现的变化。
+
+在 `11c9510` 上，常规命令 `bash scripts/m3_smoke.sh` 在 PostgreSQL 16.16 上通过了全部八个场景。
+这次单租户演练使用合成数据，关闭了助手。
+从模拟存储丢失到客户端验证完成，恢复 11 个房间和 10,001 条消息共耗时 13.778 秒。
+快照未包含之后确认的一条探测消息。定时备份 RPO 为 `NOT_RUN`。生产环境的恢复能力仍未验证。
+
+按[恢复演练指南](../../en/guides/durable-rooms.md#reproduce-the-recovery-drill)准备冒烟测试环境。
+运行 `NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_smoke.sh` 执行常规演练。
+
+#### 重放 M3 重试检查
+
+运行前先检查[两份重放脚本及结果](/verification/retry-readback.json)中的 `scripts.model.text` 和 `scripts.controlled.text`。
+两份脚本共 290 行 Python，单独记录，不计入[源码统计](../performance/source-size.md)。摘要可核对内容是否一致，无法验证提供者身份。
+
+使用完整的 Git 仓库，在仓库根目录打开新的 Bash 会话。
+按[恢复演练指南](../../en/guides/durable-rooms.md#reproduce-the-recovery-drill)的前两条命令准备 `.venv`。
+第一段命令创建独立副本，在七个版本上运行模拟检查。重放 PR 版本时，先核对 Git 文件树，再用合并提交执行相同的检查。
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --is-shallow-repository)" = false
+test -x .venv/bin/python
+work=$(mktemp -d)
+echo "$work"
+git clone --quiet --no-hardlinks --no-checkout . "$work/repo"
+cat > "$work/replay.py" <<'PY'
+import hashlib, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+
+kind = sys.argv[1]
+work = Path(__file__).parent
+repo = work / "repo"
+data = json.loads(Path("docs/public/verification/retry-readback.json").read_bytes())
+candidate = data["candidate"]
+script = data["scripts"][kind]
+source = script["text"].encode()
+assert hashlib.sha256(source).hexdigest() == script["sha256"]
+driver = work / "driver.py"
+driver.write_bytes(source)
+env = dict(os.environ, PYTHONPATH=f"{repo}/tests/smoke:{repo}/sdk/python")
+assert len(data[kind]) == {"model": 7, "controlled": 2}[kind]
+for row in data[kind]:
+    rev = row["revision"]
+    merged = rev == candidate["revision"]
+    if merged:
+        rev = candidate["squash"]
+    assert re.fullmatch("[a-f0-9]{40}", rev)
+    subprocess.run(["git", "switch", "--quiet", "--detach", rev], cwd=repo, check=True)
+    if merged:
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=repo)
+        assert tree.decode().strip() == candidate["tree"]
+    fixture = (repo / "tests/smoke/m3_gateway.py").read_bytes()
+    assert hashlib.sha256(fixture).hexdigest() == row["fixture_sha256"]
+    expected = row["result"]
+    command = [sys.executable, "-B", driver]
+    if kind == "model":
+        command.append(expected["mode"])
+    else:
+        out = Path(tempfile.mkdtemp(dir=work))
+        command.extend([out, rev, expected["case"]])
+        expected = dict(expected, revision=rev)
+    result = subprocess.check_output(command, cwd=repo, env=env)
+    actual = json.loads(result.splitlines()[-1])
+    assert actual == expected, rev
+    print(rev[:10], actual, flush=True)
+PY
+env -u PYTHONOPTIMIZE .venv/bin/python -I -B "$work/replay.py" model
+```
+
+第二段命令可选，在同一会话中运行两次真实的 Docker Compose 演练。
+它在恢复房间的重试协议检查之后、最后一次历史比对之前，额外写入一条合成消息。
+确认两个示例子网均可用。必要时请换成其他空闲子网。
+预期 `drill_passed` 从 `True` 变成 `False`。对照脚本仅在观察到预期结果时成功退出。
+仓库副本和两份对照报告保留在 `$work` 中。
+
+```bash
+docker info >/dev/null
+docker compose version
+NEXIS_M3_EDGE_SUBNET=192.0.2.16/28 NEXIS_M3_STORAGE_SUBNET=192.0.2.32/28 \
+  env -u PYTHONOPTIMIZE .venv/bin/python -I -B "$work/replay.py" controlled
+```
 
 ### HTTP 请求限流
 
@@ -485,6 +670,29 @@ bash scripts/m3_backup.sh nexis-eval /var/backups/nexis/rooms.dump
 快照之后确认的 1 条消息没有恢复。最后一条已恢复消息的确认时间距模拟存储丢失 2.004 秒。
 两次重放擦除操作共删除 1 条消息和 1 次运行，没有调用模型。
 
+### 房间升级与回滚
+
+[PR #255](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/255) 增加了使用两个网关构建版本和合成房间数据的[本地演练](../../en/guides/durable-rooms.md#rehearse-a-room-upgrade-and-rollback)。
+脚本使用 `707eb33` 版本的网关验证从备份恢复的版本 5 数据库副本。副本包含 11 个房间、10,001 条消息和 3 个重试键。
+`3ab2abe` 版本的网关在同一个 PostgreSQL 16 容器内将副本升级至版本 6。
+升级后必须保留快照内容，并确认一条新的探测消息，消息总数达到 10,002 条。
+
+回滚时，脚本将原备份恢复到空数据库，并启动旧网关。升级后确认的那条探测消息会丢失。
+
+脚本在每个阶段检查消息历史、访问权限以及 HTTP 和 WebSocket 重试。
+它还核对行数、迁移顺序、迁移成功标志和前五次迁移的校验和，并检查版本 6 的两张智能体表是否为空。
+在 `9b739c6` 上，脚本使用模拟数据库响应运行 `check_snapshot`。该函数接受了 3 个有效快照，拒绝了 126 个经过改动的快照。
+禁用 Python 断言后，脚本在环境准备前停止。
+
+| [本地报告](/verification/room-upgrade.json)的计时区间 | 秒 |
+| --- | ---: |
+| 发出旧网关停止命令至完成版本 6 的客户端和数据库结构验证 | 4.496 |
+| 开始移除升级后的项目至完成版本 5 的客户端和数据库结构验证 | 13.842 |
+| 完整演练，含两次构建、备份和清理 | 114.353 |
+
+演练结束后，脚本删除临时备份。定时备份 RPO 为 `NOT_RUN`。
+演练未验证归档保留策略、原地降级、助手数据迁移或生产环境的恢复目标。
+
 ### 本地房间负载
 
 在 Linux 的仓库根目录运行工具。工具会在回环地址启动一个全新的内存网关。
@@ -541,7 +749,7 @@ M3 Durable Room Recovery CI 作业也会运行这组计数自检。
 
 比较计时前请检查 `configuration.http_client_pool.replace_on_cancellation`。
 旧报告没有这个字段。旧版的 160 客户端配置在请求取消后仍归还原客户端。
-早期版本 3 报告使用共享连接池。[客户端对照与完整负载](../performance/qp1-room-load.md) · [网关配对实测](../performance/gateway-validation.md)
+早期版本 3 报告使用共享连接池。[客户端对照与完整负载](../performance/qp1-room-load.md) · [网关配对实测](../performance/gateway-validation.md) · [请求取消与回读](../performance/cancelled-clients.md)
 
 报告保留迟发、过期未发和触及并发上限的请求。
 HTTP 报告包含结果计数、状态码、成功请求 p50/p95/p99 和启动延迟。
@@ -570,6 +778,20 @@ QP-1 资格需要完成三轮测试并满足上述配置。短测量和 24 小�
 运行 `cargo test --locked -p nexis-gateway --test ws_metrics` 检查两个路由实例中的连接生命周期。
 本地两个 Grafana 面板在单个连接打开前、打开后和关闭后依次显示 0、1、0。
 这项检查无法衡量消息投递延迟或服务可用性。
+
+[房间指标](../../en/api/metrics.md#stored-rooms)统计处理本次抓取的路由实例所连接的存储中的房间总数。
+原先删除房间再擦除账户，存储中的房间数从 3 降到 2、再降到 1，指标始终显示 3。
+在 `f111db1` 上，指标随两次变更更新，网关重启后仍显示 1。
+PostgreSQL 16.16 记录到三次创建没有触发计数查询，随后的一次抓取触发了一次查询。
+
+Prometheus 2.48.0 每四秒抓取一次时，两个 Grafana 10.2.0 面板都依次显示 0、2、1。
+暂停 PostgreSQL 后，`up = 1`，面板显示[无数据](/verification/rooms-unavailable.png)。
+恢复后显示[一个房间](/verification/rooms-recovered.png)，擦除账户后显示[零个房间](/verification/rooms-empty.png)。
+即使存储正常，同时发起的 16 次抓取也有 13 次因采样器忙而缺少该指标。
+不能仅凭缺值确定原因。共用存储的多个副本会重复统计同一批房间。
+
+运行 `cargo test --locked -p nexis-gateway --test api_integration` 复核双路由场景。
+按[恢复演练](../../en/guides/durable-rooms.md#reproduce-the-recovery-drill)检查启动、重启、中断和还原。
 
 RD-012 监控房间处理器完成请求中的服务不可用比例。
 五分钟分母包含同一组七个房间处理器的成功和服务不可用结果。
