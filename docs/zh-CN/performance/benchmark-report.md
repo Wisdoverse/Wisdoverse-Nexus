@@ -60,6 +60,31 @@ HTTP 基准直接调用路由。[压力测试](https://github.com/Wisdoverse/Wis
 python3 scripts/gateway_benchmarks.py benchmark-results.txt
 ```
 
+### 复查提示的波动
+
+[七次运行](/verification/gateway-comparisons.csv)共记录 63 个网关计时值。
+每次运行都核对了源码提交、压缩包摘要和每个用例唯一的计时值。
+CSV 中，`pull_request` 事件记录 PR 的分支头，`push` 事件记录压缩合并后的提交。
+
+前四次推送的可选存储步骤仍然无法获取 `gh-pages`。
+表中这四次的超限数量由我们根据归档补算，CI 当时没有报告这些提示。
+对于 #249，我们还核对了任务日志中的摘要表，逐项检查计时值、参考中位数和舍入前的判断结果。
+
+| 提交 | 触发方式 | 超过 120% 的用例 | 证据 |
+| --- | --- | ---: | --- |
+| [#245 (`120e41f`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52472166943) | `push` | 0/9 | 仅归档 |
+| [#246 (`f6f874e`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52483997005) | `push` | 8/9 | 仅归档 |
+| [#247 (`7a02bde`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503774954) | `push` | 0/9 | 仅归档 |
+| [#248 (`e89bb50`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52517191607) | `push` | 8/9 | 仅归档 |
+| [#249 (`4d28685`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52543080087) | `push` | 4/9 | 摘要和归档 |
+| [#249 (`aeb46a4`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52529563954) | `pull_request` | 0/9 | 摘要和归档 |
+| [#249 (`79eb4bd`)](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52541063251) | `pull_request` | 8/9 | 摘要和归档 |
+
+#249 两个 PR 版本之间仅修改了 `scripts/gateway_benchmarks.py` 中的两行代码。
+该脚本在计时结束后才运行。触发复查提示的用例数从零变为八。
+#245 与 #246 的网关源码也完全相同。
+这些结果展示了网关代码不变时提示数量的波动幅度。仅凭它们无法确定波动原因。
+
 ## 运行 Benchmark
 
 ```bash

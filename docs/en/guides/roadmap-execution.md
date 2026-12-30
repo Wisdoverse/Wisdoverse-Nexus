@@ -135,6 +135,22 @@ We checked the four archive digests and the source revision in each report.
 The room and assistant drills restored data into empty databases in 8.356 s and 3.013 s, respectively.
 The scheduled backup check remained `NOT_RUN`.
 
+These six main revisions each passed 24 M1 groups, 158 synthetic M2 cases and 15 M3 recovery scenarios.
+We checked all [24 archive digests and report revisions](/verification/gateway-contracts.csv).
+Both recovery drills started with empty restore targets on PostgreSQL 16.16.
+Scheduled backup checks remained `NOT_RUN`.
+
+| PR | Main CI | Room restore to client verification | Assistant restore to verification |
+| --- | --- | ---: | ---: |
+| #247 | [`7a02bde`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503775225) | 7.928 s | 2.305 s |
+| #249 | [`4d28685`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52543079916) | 8.442 s | 2.439 s |
+| #252 | [`aa9592a`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52727546937) | 8.744 s | 2.996 s |
+| #251 | [`ab571a7`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) | 9.116 s | 1.788 s |
+| #254 | [`e26879f`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52777057002) | 8.423 s | 2.443 s |
+| #255 | [`a690acd`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52791236718) | 9.27 s | 2.57 s |
+
+From #254, the room timer includes another history read after retrying both transports. These single runs cannot establish a change in recovery speed.
+
 ## Gateway changes and line coverage
 
 The [line data](/verification/gateway-line-hits.csv) cover selected additions and replacements under `crates/nexis-gateway/src`.
@@ -149,6 +165,10 @@ The CI floor is 60%.
 | `63fa273` | `sqlx` | 10 | 0 | 0 |
 | [aea0859](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52186722560) | `default` | 116 | 111 | 111 |
 | [feb92f6](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52191612267) | `default` | 38 | 35 | 35 |
+| [120e41f](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52472166921) | `default` | 21 | 11 | 11 |
+| [7a02bde](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52503774982) | `default` | 102 | 31 | 31 |
+| [f111db1](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/247) | `sqlx-scrape` | 102 | 64 | 60 |
+| `f111db1` | `sqlx-api` | 102 | 64 | 35 |
 
 For each merge, compare its source to its first parent with `git diff -U0`.
 Exclude `tests.rs` files and the final `#[cfg(test)] mod tests` blocks.
@@ -159,6 +179,17 @@ The local `sqlx` run used the same tree as `232c93a` and enabled `persistence-sq
 Neither profile assigned line counters to the ten changed SQL lines.
 [Seven changes to the query](../performance/postgres-room-pages.md) each caused the unchanged property test to fail.
 The 80% changed-line target remains unverified for persistence.
+
+At `7a02bde`, the default workspace job hit 13,408 of 15,604 lines (85.93%).
+It assigned no counters to `rooms/postgres.rs`.
+Two local runs enabled `persistence-sqlx` on the same tree at `f111db1`.
+We instrumented the gateway with Rust 1.99.0 and used LLVM 23.1.1 to export both profiles separately.
+
+- `sqlx-scrape` used a real PostgreSQL 16.16 database. It hit all 32 mapped additions in `rooms/postgres.rs`.
+- `sqlx-api` ran `api_integration` with two in-memory routers. It covered the process export and the default count.
+
+The profiles mapped the same 64 lines. They hit 31 in common and all 64 between them.
+The other 38 lines have no counters. A hit cannot show that a test checked every outcome.
 
 ## Historical regression coverage
 
@@ -205,6 +236,31 @@ These counts include repeated descriptions. For example, the title of PR #150 me
 | #239 | Keep ordered messages and optional room links. Ignore superseded success and error replies. | [Store and browser checks](testing.md#search-responses) and the [Lean comparison](testing.md#lean-proofs) |
 | [#240](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/240) | The language menu and decision index link to files in the built site. | [Generated navigation test](testing.md#documentation-commands) |
 | [#241](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/241) | A valid acknowledgement keeps its ID and history obligation even if validation finishes late. | `test_write_ack_owns_id_even_after_deadline` |
+| [#243](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/243) | If cancellation interrupts response cleanup, QP-1 replaces the client. The next two history requests succeed on loopback. | `test_cancelled_response_close_does_not_block_later_requests` and the [cancellation tests](../performance/cancelled-clients.md) |
+| [#245](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/245) | Routers in one process share WebSocket handler counts. Active handlers include those awaiting authentication. A failed authentication still counts toward total starts. | `websocket_metrics_follow_upgraded_handlers_across_apps` |
+| [#246](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/246) | After the worker exits, the test checks for exactly one request log and one daily usage row. It checks the cost and matching UTC dates. | `test_logger_persists_entry` |
+| [#247](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/247) | Each router counts stored rooms at scrape time. During a PostgreSQL outage, the gateway omits `nexis_rooms_active` and retains `nexis_build_info`. | `room_api_counts_each_completion_once` and `verify_room_metric` |
+| [#248](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/248) | The OpenAI adapter takes the first choice. The Anthropic adapter joins only text blocks in order. Both tests use mock HTTP responses. | `default_openai_provider_sends_bearer_and_decodes_completion` and `generate_calls_anthropic_api` |
+| [#249](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/249) | The comparison flags a gateway timing for review only if it exceeds 120% of that case's median across five reference runs. | `test_gateway_comparison_marks_only_results_above_120_percent_for_review` and the [benchmark report](../performance/benchmark-report.md) |
+
+With `multi-tenant` enabled at `e26879f`, 19 local tests expected single-tenant behavior and failed.
+All 19 passed with the default features.
+[PR #256](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/256) kept them in the default suite and added a blank room name to the rejection test.
+The default suite still passed 179 tests and ignored four.
+The [feature run at `85b1194`](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52798754870) matched the local run by test target, name and outcome.
+It passed 196 tests and ignored two.
+
+The two suites retained all 220 distinct gateway tests. They shared 161.
+To run the feature suite, use `cargo test --locked -p nexis-gateway --features multi-tenant --tests`.
+A blank room name returned 400 by default and 503 with the feature.
+This confirms which check ran first for that input. M1 rooms still require single-tenant mode.
+
+For #246, a second SQLite writer held a lock for 2.5 seconds in a local test.
+The old test found no log row after two seconds and one after the writer released the lock.
+The revised test passed with the same delay.
+It failed as expected for missing rows, duplicate rows, and a rejected write.
+Queue admission gives no guarantee that SQLite will commit the entry.
+The cause of the single failure in hosted CI on #245 remains unknown.
 
 For #228, a local comparison used all six orders of three sequences and three possible IDs per write.
 The 162 schedules gave 486 observations. The version 2 runner disagreed with the model 180 times. Version 3 matched all observations.
@@ -295,6 +351,227 @@ Each final topic tree matches the corresponding mainline tree.
 The inventory separates configuration and dependency checks from properties.
 A matching tree establishes the final file contents. It does not show that a test exercises each intermediate change.
 For example, the #197 CI matrix reruns the gateway suites under custom claims. It supplies no separate proof of fixture isolation.
+
+### Provider stream termination
+
+A stream can return an error or `Done` once.
+In a replay of [#157](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/157), the server sent `null` followed by a valid stop event.
+At `a165ebc` all six adapters emitted a decoding error and then `Done`.
+At `5ffd1ca` all six stopped after the error.
+
+The generated test from [#252](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/252) passed against both `319daff` and `aa9592a`.
+OpenAI, Anthropic, and Gemini each have an adapter in `nexis-ai` and `nexis-mcp`.
+Each of the six adapters received 65 abstract histories through a mock server, for 390 calls per run.
+These were the empty history and all 64 histories of exactly three events.
+Each event was a Unicode text delta, a keepalive comment, a success marker, or a provider error.
+
+The test checks text order and requires exactly one terminal result.
+The first success or error ends output.
+If the stream ends without either event, the adapter must report a transport error.
+
+`tests/models/provider_stream_terminal.smt2` checks individual decoded steps and forbids output after termination.
+Its counterexample appends `Done` after an error.
+The model excludes frame decoding and network behavior.
+
+The older revision lacks this test. Filtering by its name on that revision alone would run zero tests.
+Run this Bash block from the root of a full clone.
+It copies only the test file from `aa9592a` into each exported tree.
+It checks that the named test passed in both builds.
+The first output line gives the temporary directory that contains both builds.
+
+```bash
+(
+set -euo pipefail
+tmp=$(mktemp -d)
+echo "$tmp"
+old=319daff661f27f504aae1af33064597a86dc64b3
+new=aa9592ad985694e16f745b688cd2ce21c95262df
+test_file=crates/nexis-mcp/tests/stream_contract.rs
+case_name=streams_preserve_text_until_the_first_terminal_event
+for rev in "$old" "$new"; do
+  tree="$tmp/$rev"
+  mkdir "$tree"
+  git archive "$rev" | tar -x -C "$tree"
+  git show "$new:$test_file" > "$tree/$test_file"
+  cargo test --locked --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
+    -p nexis-mcp --test stream_contract "$case_name" -- --exact | tee "$tree/test.log"
+  grep -Fxq "test $case_name ... ok" "$tree/test.log"
+done
+)
+```
+
+To repeat the historical comparison, run this Bash block from a full clone on Linux.
+It reads the pinned adapter factories and limits collection to two items per call.
+It leaves two builds in the temporary directory printed on the first line.
+Expect `violations 6 of 6` followed by `violations 0 of 6`.
+
+::: details Replay the six adapters before and after the fix
+
+```bash
+(
+set -euo pipefail
+tmp=$(mktemp -d)
+echo "$tmp"
+before=a165ebccb22e40110b2c07480c34ed64b9d4ec2d
+after=5ffd1cae8f36a037912cd12b402e2fb76afefbf0
+helpers=aa9592ad985694e16f745b688cd2ce21c95262df
+git show "$helpers:crates/nexis-mcp/tests/stream_contract.rs" | sed \
+  -e '/^struct CompletionCase /,$d' -e '/^use serde_json::/d' -e 's/, When//; s/, GenerateResponse//' \
+  -e 's/stream.collect()/stream.take(2).collect()/' > "$tmp/replay157.rs"
+cat >> "$tmp/replay157.rs" <<'RS'
+#[tokio::test]
+async fn replay157() {
+    let openai_body = "data: null\n\ndata: [DONE]\n\n";
+    let anthropic_body = "event: content_block_delta\ndata: null\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    let gemini_body = "data: null\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n";
+    let cases: [(&str, ProviderFactory, &str); 6] = [
+        ("ai-openai", ai_openai, openai_body), ("mcp-openai", openai, openai_body),
+        ("ai-anthropic", ai_anthropic, anthropic_body), ("mcp-anthropic", anthropic, anthropic_body),
+        ("ai-gemini", GEMINI_PROVIDERS[1].1, gemini_body), ("mcp-gemini", GEMINI_PROVIDERS[0].1, gemini_body),
+    ];
+    let mut extra = 0;
+    for (name, make, body) in cases {
+        let actual = chunks(make, body).await;
+        let done = matches!(actual.as_slice(), [Err(ProviderError::Decode(_)), Ok(StreamChunk::Done)]);
+        assert!(done || matches!(actual.as_slice(), [Err(ProviderError::Decode(_))]), "{name}: {actual:?}");
+        println!("adapter {name} decode_then_done={done}");
+        extra += usize::from(done);
+    }
+    println!("violations {extra} of {}", cases.len());
+}
+RS
+for sample in "$before 6" "$after 0"; do
+  read -r revision expected <<< "$sample"
+  tree="$tmp/$revision"
+  mkdir "$tree"
+  git archive "$revision" | tar -xf - -C "$tree"
+  install -Dm644 "$tmp/replay157.rs" "$tree/crates/nexis-mcp/tests/replay157.rs"
+  (cd "$tree" && cargo test --locked -p nexis-mcp \
+    --target-dir "$tmp/target-$revision" --test replay157 -- --nocapture) | tee "$tree/replay157.log"
+  grep -Fxq "violations $expected of 6" "$tree/replay157.log"
+done
+)
+```
+
+:::
+
+### PostgreSQL storage tests
+
+[PR #251](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/251) removed a net 63 lines from two test modules. The gateway implementation and migrations stayed the same.
+Twelve scenarios now share schema setup. The migration scenario still starts with an empty schema.
+The 13 test names, 183 string literal occurrences and 89 assertions matched before and after the change.
+
+All 13 scenarios passed twice at `aa9592a` and twice at `882b003`. Each local run used a fresh PostgreSQL 16.16 database.
+
+Use the main commit `ab571a7` for the second revision. Its Git tree matches `882b003`.
+Before each run, set `NEXIS_TEST_DATABASE_URL` to the connection URL of a fresh test database.
+The command was `cargo test --locked -p nexis-gateway --features persistence-sqlx --lib db::tests:: -- --ignored --test-threads=1`.
+Separately, [hosted run 52742414042](https://github.com/Wisdoverse/Wisdoverse-Nexus/actions/runs/52742414042) at `ab571a7` passed the same 13 scenarios and one PostgreSQL API test.
+
+### M3 room history after retries
+
+[PR #254](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/254) moved the history comparison into `Fixture.verify_retries`.
+The crash drill kept its check. The restore drill now reads the target room again after both WebSocket connections close.
+Matching acknowledgements and 0.5 seconds without events on either connection cannot establish that the history stayed unchanged.
+
+A finite model ran the method with scripted HTTP and WebSocket responses for three synthetic messages.
+The model covered 44 distinct histories. Six came from permutations of the three messages, including the original order.
+The other histories covered three deletions, 13 insertions, 12 field changes, four reply changes and six replacements with duplicate messages.
+
+At `152ee38`, `221c114`, `a192f3a`, `7a02bde`, `aa9592a` and `ab571a7`, the method accepted all 44 without reading history.
+At `11c9510`, it accepted only the original and rejected all 43 changes.
+All seven revisions rejected five protocol faults covering incorrect HTTP and WebSocket responses, a missing conflict and an event on either connection.
+
+In two Docker Compose controls, a client added one message after both connections closed.
+The control verified that the restored room held the original 1,000 messages followed by a new message with a distinct ID.
+At `ab571a7`, the drill passed all eight scenarios. At `11c9510`, the history comparison failed at `m3_gateway.py:413` before the drill recorded the restore time.
+The extra message came from the control client. This result gives no evidence that the gateway duplicated a write.
+
+Without concurrent writers, both HTTP reads must match the saved sequence, including length, order and field values.
+The comparison cannot detect later changes or changes that HTTP hides.
+
+The normal `bash scripts/m3_smoke.sh` run at `11c9510` passed all eight scenarios on PostgreSQL 16.16.
+The single-tenant drill used synthetic data with the assistant disabled.
+Restoring 11 rooms and 10,001 messages took 13.778 seconds from simulated storage loss through client verification.
+The snapshot excluded one later acknowledged probe. Scheduled backup RPO was `NOT_RUN`. Production recovery remains unverified.
+
+Prepare the [smoke environment](./durable-rooms.md#reproduce-the-recovery-drill).
+Run the normal drill with `NEXIS_SMOKE_PYTHON=.venv/bin/python bash scripts/m3_smoke.sh`.
+
+#### Replay the M3 retry checks
+
+Inspect the [two replay drivers and their results](/verification/retry-readback.json) before running them.
+Read `scripts.model.text` and `scripts.controlled.text`. Together they contain 290 Python lines outside the [source count](../performance/source-size.md).
+The hashes check consistency. They cannot establish who supplied the drivers.
+
+Use a full checkout and a fresh Bash session at the repository root.
+Prepare `.venv` with the first two commands in the [recovery guide](durable-rooms.md#reproduce-the-recovery-drill).
+The first block creates a private clone and runs seven scripted checks.
+It replays the reviewed PR commit on its merge commit after checking their Git tree IDs.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --is-shallow-repository)" = false
+test -x .venv/bin/python
+work=$(mktemp -d)
+echo "$work"
+git clone --quiet --no-hardlinks --no-checkout . "$work/repo"
+cat > "$work/replay.py" <<'PY'
+import hashlib, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+
+kind = sys.argv[1]
+work = Path(__file__).parent
+repo = work / "repo"
+data = json.loads(Path("docs/public/verification/retry-readback.json").read_bytes())
+candidate = data["candidate"]
+script = data["scripts"][kind]
+source = script["text"].encode()
+assert hashlib.sha256(source).hexdigest() == script["sha256"]
+driver = work / "driver.py"
+driver.write_bytes(source)
+env = dict(os.environ, PYTHONPATH=f"{repo}/tests/smoke:{repo}/sdk/python")
+assert len(data[kind]) == {"model": 7, "controlled": 2}[kind]
+for row in data[kind]:
+    rev = row["revision"]
+    merged = rev == candidate["revision"]
+    if merged:
+        rev = candidate["squash"]
+    assert re.fullmatch("[a-f0-9]{40}", rev)
+    subprocess.run(["git", "switch", "--quiet", "--detach", rev], cwd=repo, check=True)
+    if merged:
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=repo)
+        assert tree.decode().strip() == candidate["tree"]
+    fixture = (repo / "tests/smoke/m3_gateway.py").read_bytes()
+    assert hashlib.sha256(fixture).hexdigest() == row["fixture_sha256"]
+    expected = row["result"]
+    command = [sys.executable, "-B", driver]
+    if kind == "model":
+        command.append(expected["mode"])
+    else:
+        out = Path(tempfile.mkdtemp(dir=work))
+        command.extend([out, rev, expected["case"]])
+        expected = dict(expected, revision=rev)
+    result = subprocess.check_output(command, cwd=repo, env=env)
+    actual = json.loads(result.splitlines()[-1])
+    assert actual == expected, rev
+    print(rev[:10], actual, flush=True)
+PY
+env -u PYTHONOPTIMIZE .venv/bin/python -I -B "$work/replay.py" model
+```
+
+The optional second block runs two real Docker Compose drills in the same shell.
+It adds one synthetic write after the restored room's retry checks and before the final history comparison.
+Check that both example subnets are free. Use other free subnets if necessary.
+Expect `drill_passed` to change from `True` to `False`. The control exits successfully only if it observes the expected outcome.
+The clone and both controlled reports stay under `$work`.
+
+```bash
+docker info >/dev/null
+docker compose version
+NEXIS_M3_EDGE_SUBNET=192.0.2.16/28 NEXIS_M3_STORAGE_SUBNET=192.0.2.32/28 \
+  env -u PYTHONOPTIMIZE .venv/bin/python -I -B "$work/replay.py" controlled
+```
 
 ### HTTP request limits
 
@@ -420,6 +697,30 @@ Crash recovery took 2.944 s. Room and assistant restores took 27.939 s and 37.94
 The snapshot excluded one later acknowledgement. The last restored acknowledgement preceded storage loss by 2.004 s.
 Replaying the erasure twice removed one message and one run in total, without model calls.
 
+### Room upgrade and rollback
+
+[PR #255](https://github.com/Wisdoverse/Wisdoverse-Nexus/pull/255) adds a [local rehearsal](./durable-rooms.md#rehearse-a-room-upgrade-and-rollback) with two gateway builds and synthetic room data.
+The script verifies a restored schema 5 copy with the gateway built from `707eb33`.
+The copy contains 11 rooms, 10,001 messages and three retry keys.
+The gateway at `3ab2abe` upgrades the copy to schema 6 in the same PostgreSQL 16 container.
+The snapshot must survive the upgrade. A new acknowledged probe must raise the message count to 10,002.
+
+Rollback restores the original backup into an empty database with the old gateway. It loses the one acknowledged probe written after the upgrade.
+
+At each stage, the script checks histories and access. It retries writes over HTTP and WebSocket.
+It verifies row counts, migration order and success, the first five checksums and two empty agent tables on schema 6.
+At `9b739c6`, `check_snapshot` accepted three valid snapshots and rejected 126 altered snapshots with simulated database responses.
+With Python assertions disabled, the script stopped before setup.
+
+| Interval in the [local report](/verification/room-upgrade.json) | Seconds |
+| --- | ---: |
+| Start of old gateway shutdown to completed client and schema checks on schema 6 | 4.496 |
+| Start of upgraded project removal to completed client and schema checks on schema 5 | 13.842 |
+| Full rehearsal including both builds, backup and cleanup | 114.353 |
+
+The script removes the temporary backup after the rehearsal. Scheduled backup RPO is `NOT_RUN`.
+The rehearsal excludes archive retention, in-place downgrade, assistant data migration and production recovery targets.
+
 ### Local room workload
 
 Run the Linux harness from the repository root. It starts one fresh in-memory gateway on loopback.
@@ -482,7 +783,7 @@ A completed response can still exceed the deadline during validation. Its client
 
 Before comparing timings, check `configuration.http_client_pool.replace_on_cancellation`.
 Earlier reports lack this flag. Earlier runners with 160 clients reused each client even after cancellation.
-Older version 3 reports used one shared pool. [Client comparison](../performance/qp1-room-load.md) · [Paired gateway runs](../performance/gateway-validation.md)
+Older version 3 reports used one shared pool. [Client comparison](../performance/qp1-room-load.md) · [Paired gateway runs](../performance/gateway-validation.md) · [Cancellation and readback](../performance/cancelled-clients.md)
 
 It reports late launches and counts each expired or capacity-limited slot in the planned total.
 The report gives HTTP outcomes and status counts, successful p50/p95/p99 latency, and launch delay.
@@ -516,6 +817,20 @@ A connection awaiting authentication and an overlapping replacement each add one
 Run `cargo test --locked -p nexis-gateway --test ws_metrics` to check the lifecycle across two routers.
 Two local Grafana panels showed 0, 1 and 0 as one connection opened and closed.
 This check does not measure delivery latency or availability.
+
+The [room gauge](../api/metrics.md#stored-rooms) counts stored rooms for the router serving the scrape.
+The old gauge stayed at three after deletion and account erasure left two rooms and then one.
+At `f111db1`, the sample followed both changes. It still showed one after a gateway restart.
+PostgreSQL 16.16 recorded no count queries for three creations and one for the subsequent scrape.
+
+With Prometheus 2.48.0 scraping every four seconds, both Grafana 10.2.0 panels showed 0, 2 and 1.
+Pausing PostgreSQL gave [no data](/verification/rooms-unavailable.png) with `up = 1`.
+The panels showed [one room](/verification/rooms-recovered.png) after recovery and [zero](/verification/rooms-empty.png) after erasure.
+Even with healthy storage, 13 of 16 overlapping scrapes omitted the gauge while the sampler was busy.
+A missing sample cannot identify the cause. Replicas that share storage count the same rooms.
+
+Run `cargo test --locked -p nexis-gateway --test api_integration` for the two-router check.
+Follow the [recovery drill](durable-rooms.md#reproduce-the-recovery-drill) to check startup, restart, outage and restore.
 
 RD-012 monitors service-unavailable results among counted room handler completions.
 The five-minute denominator includes successful and service-unavailable results from the same seven room handlers.

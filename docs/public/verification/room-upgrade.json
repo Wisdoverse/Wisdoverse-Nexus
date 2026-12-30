@@ -1,0 +1,105 @@
+{
+  "started_at": "2026-12-30T16:08:36.619392+00:00",
+  "passed": true,
+  "results": [
+    {
+      "scenario": "Schema 5 copy preserved the acknowledged snapshot",
+      "counts": {
+        "rooms": 11,
+        "messages": 10001,
+        "owners": 11,
+        "invitations": 1,
+        "effective_memberships": 12,
+        "retry_keys": 3,
+        "named_retry_keys": 3,
+        "schema_version": 5
+      }
+    },
+    {
+      "scenario": "Schema 6 preserved the snapshot and accepted one new probe message",
+      "before_write": {
+        "rooms": 11,
+        "messages": 10001,
+        "owners": 11,
+        "invitations": 1,
+        "effective_memberships": 12,
+        "retry_keys": 3,
+        "named_retry_keys": 3,
+        "schema_version": 6
+      },
+      "counts": {
+        "rooms": 11,
+        "messages": 10002,
+        "owners": 11,
+        "invitations": 1,
+        "effective_memberships": 12,
+        "retry_keys": 3,
+        "named_retry_keys": 3,
+        "schema_version": 6
+      }
+    },
+    {
+      "scenario": "Schema 5 rollback restored the snapshot from the original backup",
+      "counts": {
+        "rooms": 11,
+        "messages": 10001,
+        "owners": 11,
+        "invitations": 1,
+        "effective_memberships": 12,
+        "retry_keys": 3,
+        "named_retry_keys": 3,
+        "schema_version": 5
+      }
+    }
+  ],
+  "scheduled_rpo": "NOT_RUN",
+  "docker": "29.10.2",
+  "compose": "5.8.1",
+  "gateway_builds": {
+    "old": {
+      "commit_sha": "707eb33800c7468a4c3604316fbc2a2b4954e770",
+      "cargo_lock_sha256": "0d222a511802b2c81227ee73a0184ade4ac8e53f83acf57b6aa3be57d2cab7c1",
+      "image_id": "sha256:18c24686066367c0187e508c7cb5fb5507264ea271933c98e277abd2c10e1285"
+    },
+    "current": {
+      "commit_sha": "3ab2abed5675bf28c950088d39bd56248e5b33a8",
+      "cargo_lock_sha256": "dbd0cf90b6bbee162bb14b419a68d15f75ee9b75dd76a671561c14b2bf46c7d9",
+      "image_id": "sha256:76894a3845f2256329613036710dfbe4e5db8a51ed23299b9012452d0e745bea"
+    }
+  },
+  "postgres": {
+    "image_id": "sha256:f67ed0fd71923a18e1e67a6a1a3592056b3b85616fdff9c8dc17ef2ea0ebc729",
+    "version": "16.16"
+  },
+  "source_counts": {
+    "rooms": 11,
+    "messages": 10001,
+    "owners": 11,
+    "invitations": 1,
+    "effective_memberships": 12,
+    "retry_keys": 3,
+    "named_retry_keys": 3,
+    "schema_version": 5
+  },
+  "backup": {
+    "started_at": "2026-12-30T16:09:54.405464+00:00",
+    "completed_at": "2026-12-30T16:09:55.181529+00:00",
+    "seconds": 0.776,
+    "bytes": 358640,
+    "sha256": "ee5ebca672c73b09a5df2198988da13a5f0d0b9455eaa646a1d148c6d68e4dd5"
+  },
+  "upgrade": {
+    "started_at": "2026-12-30T16:10:09.420455+00:00",
+    "verified_at": "2026-12-30T16:10:13.916237+00:00",
+    "seconds": 4.496,
+    "old_gateway_removal_seconds": 0.966
+  },
+  "rollback": {
+    "started_at": "2026-12-30T16:10:14.836930+00:00",
+    "verified_at": "2026-12-30T16:10:28.679209+00:00",
+    "seconds": 13.842,
+    "upgraded_project_removal_seconds": 1.8,
+    "unrestored_probe_messages": 1
+  },
+  "elapsed_seconds": 114.353
+}
