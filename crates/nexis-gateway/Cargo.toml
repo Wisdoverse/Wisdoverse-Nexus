@@ -46,7 +46,7 @@ tracing-subscriber = { workspace = true }
 # OpenTelemetry (optional)
 opentelemetry = { version = "0.31", features = ["trace"], optional = true }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["grpc-tonic", "tls-roots", "trace"], optional = true }
-opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"], optional = true }
+opentelemetry_sdk = { version = "0.32", default-features = false, features = ["trace"], optional = true }
 tracing-log = { version = "0.2", optional = true }
 tracing-opentelemetry = { version = "0.32", optional = true }
 
