@@ -75,9 +75,11 @@ pub(super) fn stream_request(
     Ok(until_terminal(chunks))
 }
 
+type FrameParser<I> = fn(&str, &str) -> Result<(I, bool), ProviderError>;
+
 pub fn spawn_stream<I>(
     request: RequestBuilder,
-    parse: fn(&str, &str) -> Result<(I, bool), ProviderError>,
+    parse: FrameParser<I>,
 ) -> Result<ProviderStream, ProviderError>
 where
     I: IntoIterator<Item = String> + Send + 'static,
