@@ -1,5 +1,3 @@
-"""Upgrade a PostgreSQL room database from schema 5 to 6 and rehearse rollback."""
-
 from __future__ import annotations
 
 import asyncio
