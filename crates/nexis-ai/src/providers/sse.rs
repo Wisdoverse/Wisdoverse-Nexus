@@ -1,9 +1,12 @@
 use std::time::Duration;
 
-use futures::{future, stream, Stream, StreamExt};
-use reqwest::{Client, RequestBuilder};
-use reqwest_eventsource::{retry::Never, Event, EventSource};
+use futures::{future, stream, Stream, StreamExt, TryStreamExt};
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
+use sseer::{event::Event, EventStream};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{ProviderError, ProviderStream, StreamChunk};
 
@@ -22,22 +25,92 @@ pub(crate) fn build_stream_client(https_only: bool) -> Client {
         .expect("streaming HTTP client should build")
 }
 
+fn transport(error: reqwest::Error) -> ProviderError {
+    ProviderError::Transport(error.without_url().to_string())
+}
+
+fn events(
+    request: RequestBuilder,
+) -> Result<stream::BoxStream<'static, Result<Event, ProviderError>>, ProviderError> {
+    let (client, request) = request.header(ACCEPT, "text/event-stream").build_split();
+    let request = request.map_err(transport)?;
+    let source = stream::once(async move {
+        let response = client.execute(request).await.map_err(transport)?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(ProviderError::Transport(format!(
+                "Invalid status code: {status}"
+            )));
+        }
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<mime::Mime>().ok());
+        if !content_type
+            .is_some_and(|ty| ty.type_() == mime::TEXT && ty.subtype() == mime::EVENT_STREAM)
+        {
+            return Err(ProviderError::Transport(
+                "Expected text/event-stream".into(),
+            ));
+        }
+        let body = response.bytes_stream().map_err(reqwest::Error::without_url);
+        Ok(EventStream::new(body).map_err(|error| ProviderError::Transport(error.to_string())))
+    });
+    Ok(source
+        .try_flatten()
+        .chain(stream::once(async {
+            Err(ProviderError::Transport("Stream ended".into()))
+        }))
+        .boxed())
+}
+
 pub(super) fn stream_request(
     request: RequestBuilder,
     parse: fn(&str) -> Result<Option<StreamChunk>, ProviderError>,
 ) -> Result<ProviderStream, ProviderError> {
-    let mut source =
-        EventSource::new(request).map_err(|error| ProviderError::Transport(error.to_string()))?;
-    // Reconnecting would resend a generation POST.
-    source.set_retry_policy(Box::new(Never));
-    let chunks = source.filter_map(move |event| {
-        future::ready(match event {
-            Ok(Event::Open) => None,
-            Ok(Event::Message(message)) => parse(&message.data).transpose(),
-            Err(error) => Some(Err(ProviderError::Transport(error.to_string()))),
-        })
+    let chunks = events(request)?.filter_map(move |event| {
+        future::ready(event.and_then(|message| parse(&message.data)).transpose())
     });
     Ok(until_terminal(chunks))
+}
+
+pub fn spawn_stream<I>(
+    request: RequestBuilder,
+    parse: fn(&str, &str) -> Result<(I, bool), ProviderError>,
+) -> Result<ProviderStream, ProviderError>
+where
+    I: IntoIterator<Item = String> + Send + 'static,
+    I::IntoIter: Send,
+{
+    let mut source = events(request)?;
+    let (tx, rx) = mpsc::channel(32);
+    tokio::spawn(async move {
+        let terminal = loop {
+            let event = tokio::select! {
+                biased;
+                () = tx.closed() => return,
+                event = source.next() => event,
+            };
+            let Some(event) = event else { return };
+            let (texts, finished) =
+                match event.and_then(|message| parse(&message.event, &message.data)) {
+                    Ok(chunk) => chunk,
+                    Err(error) => break Err(error),
+                };
+            for text in texts.into_iter().filter(|text| !text.is_empty()) {
+                if tx.send(Ok(StreamChunk::Delta { text })).await.is_err() {
+                    return;
+                }
+            }
+            if finished {
+                break Ok(StreamChunk::Done);
+            }
+        };
+        drop(source);
+        let _ = tx.send(terminal).await;
+    });
+    Ok(Box::pin(ReceiverStream::new(rx)))
 }
 
 fn until_terminal(

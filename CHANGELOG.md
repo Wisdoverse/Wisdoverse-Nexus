@@ -168,6 +168,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The six Rust [streaming adapters](docs/en/design/provider-system-design.md#streaming-generation) now use `sseer` to decode server-sent events.
+  They omit request URLs from HTTP transport errors.
+
 - The workspace and mobile lockfiles now resolve the Expo tools' `minimatch` dependency to 11.0.25.
 
 - `GET /metrics` now counts [stored rooms](docs/en/api/metrics.md#stored-rooms) on each scrape.

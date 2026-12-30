@@ -30,7 +30,9 @@ operations, including replacement and failed selection.
 
 ## Streaming generation
 
-The Rust OpenAI, Anthropic and Gemini adapters submit one generation request to the configured endpoint. Configure its final URL. Streaming requests disable HTTP redirects, automatic HTTP retries and server-sent event reconnection. Dropping the stream releases the response.
+The Rust OpenAI, Anthropic and Gemini adapters submit one generation request to the configured endpoint. Configure its final URL. Streaming requests disable HTTP redirects, automatic HTTP retries and server-sent event reconnection. The adapters require HTTP 200 and the `text/event-stream` media type. Dropping the stream releases the response.
+
+The `nexis_ai` OpenAI and Anthropic adapters send the request on the first poll, while the other four adapters use a background task.
 
 Reuse a provider for repeated calls on one Tokio runtime to keep connections warm. For independent runtimes, construct a provider for each. Shutting down one runtime then leaves the other provider’s in-flight response intact.
 
@@ -42,7 +44,7 @@ Reuse a provider for repeated calls on one Tokio runtime to keep connections war
 | `nexis_mcp::AnthropicProvider` | A named `message_stop` event |
 | Gemini in either crate | A candidate with a finish reason, after its text parts |
 
-Each adapter yields text deltas in order. A successful terminal event yields one `Done`. A payload decoding error, a reported provider error or a premature disconnection yields one error. After either outcome, the stream ends immediately, even when the server keeps its connection open.
+Each adapter yields text deltas in order. A successful terminal event yields one `Done`. A payload decoding error or a reported provider error yields one error. If the response ends before completion, the adapter yields one transport error. The adapter releases the response before delivering the terminal item and ends the stream without waiting for the server to disconnect.
 
 The two public Gemini types share one transport implementation. Downstream crates can still implement a local trait separately for each type. A terminal Gemini candidate can omit its content. The room assistant uses a separate gateway adapter with its own token accounting. [Room assistant contract](../guides/room-agent.md) · [Anthropic event types](https://platform.claude.com/docs/en/build-with-claude/streaming) · [Gemini response fields](https://ai.google.dev/api/generate-content#Candidate)
 
