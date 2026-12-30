@@ -168,6 +168,8 @@ versions. Breaking changes must be called out in release notes.
 
 ### Fixed
 
+- The workspace and mobile lockfiles now resolve the Expo tools' `minimatch` dependency to 11.0.25.
+
 - `GET /metrics` now counts [stored rooms](docs/en/api/metrics.md#stored-rooms) on each scrape.
   The count reflects deletions, member erasure and restarts. The gateway omits the gauge when the count is unavailable.
 
