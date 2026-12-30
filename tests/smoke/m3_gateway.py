@@ -327,7 +327,6 @@ class Fixture:
             address = await self.crash(source, http, address, report)
             await self.verify_access(http, address)
             await self.verify_retries(http, address)
-            assert await self.read_history(http, self.room) == self.history[self.room]
             mark(report, "QG-04 retained acknowledged identities, order, reply and authorization",
                  retained_acknowledged_messages=len(self.history[self.room]), lost_acknowledged_messages=0,
                  duplicate_messages=0,
@@ -449,6 +448,7 @@ class Fixture:
                 acknowledgement = await frame(owner)
                 assert acknowledgement == self.ws_ack
                 await asyncio.gather(no_event(owner), no_event(peer))
+        assert await self.read_history(http, self.room) == self.history[self.room]
 
     async def outage(self, source, http, report):
         failed = {"roomId": self.room, "text": "Write during database outage", "clientMessageId": "outage-key"}

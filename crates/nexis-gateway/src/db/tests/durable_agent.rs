@@ -10,12 +10,10 @@ use crate::rooms::application::AgentRunDeletion;
 
 use super::*;
 
-async fn fixture() -> Fixture {
-    let fixture = Fixture::new().await;
-    initialize_schema_with_legacy_plaintext(&fixture.pool, false)
+async fn start_writer(fixture: &Fixture) -> SqlxAgentRunRepository {
+    SqlxAgentRunRepository::start(fixture.pool.clone())
         .await
-        .unwrap();
-    fixture
+        .unwrap()
 }
 
 fn actor(member_id: &str) -> RunActor {
@@ -77,13 +75,11 @@ async fn accepted(repository: &SqlxAgentRunRepository, command: RunAdmission) ->
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn recovers_after_writer_session_loss_without_interrupting_a_live_writer() {
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let room = owned_room(&rooms).await;
     let subject = actor("owner");
-    let repo = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let repo = start_writer(&fixture).await;
     let observer = SqlxAgentRunRepository::observer(fixture.pool.clone());
     let command = admission(&room, &subject, "retry-key\0exact", vec![]);
     let run = accepted(&repo, command.clone()).await;
@@ -118,9 +114,7 @@ async fn recovers_after_writer_session_loss_without_interrupting_a_live_writer()
     )
     .fetch_one(&fixture.pool).await.unwrap();
     assert!(terminated);
-    let replacement = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let replacement = start_writer(&fixture).await;
     assert!(matches!(
         repo.ready().await,
         Err(RunError::StorageUnavailable)
@@ -151,13 +145,7 @@ async fn recovers_after_writer_session_loss_without_interrupting_a_live_writer()
             .await,
         Err(RunError::Conflict)
     ));
-    rooms
-        .invite_member(InviteMemberCommand {
-            room_id: room.id.clone(),
-            member_id: "guest".to_string(),
-        })
-        .await
-        .unwrap();
+    invite_member(&rooms, &room.id, "guest").await;
     assert!(observer
         .replay(
             &room.id,
@@ -178,11 +166,9 @@ async fn recovers_after_writer_session_loss_without_interrupting_a_live_writer()
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn erases_runs_for_actors_sources_and_owned_rooms_in_one_transaction() {
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
-    let repository = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let repository = start_writer(&fixture).await;
     let owner = actor("owner");
     let subject = actor("source-author");
     let source_room = owned_room(&rooms).await;
@@ -202,23 +188,12 @@ async fn erases_runs_for_actors_sources_and_owned_rooms_in_one_transaction() {
         (&actor_room.id, &subject.member_id),
         (&subject_room.id, &owner.member_id),
     ] {
-        rooms
-            .invite_member(InviteMemberCommand {
-                room_id: room_id.clone(),
-                member_id: member_id.clone(),
-            })
-            .await
-            .unwrap();
+        invite_member(&rooms, room_id, member_id).await;
     }
     let text = "synthetic source\0雪";
     let source = rooms
         .send_authorized_message(
-            SendMessageCommand {
-                room_id: source_room.id.clone(),
-                sender: subject.member_id.clone(),
-                text: text.to_string(),
-                reply_to: None,
-            },
+            message_without_reply(&source_room.id, &subject.member_id, text),
             None,
         )
         .await
@@ -330,13 +305,11 @@ async fn erases_runs_for_actors_sources_and_owned_rooms_in_one_transaction() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn publishes_only_committed_agent_mutations_and_purges_idle_expired_records() {
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let room = owned_room(&rooms).await;
     let subject = actor("owner");
-    let repo = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let repo = start_writer(&fixture).await;
     let observer = SqlxAgentRunRepository::observer(fixture.pool.clone());
     let command = admission(&room, &subject, "retry-expiry", vec![]);
     let run = accepted(&repo, command.clone()).await;
@@ -397,11 +370,9 @@ async fn publishes_only_committed_agent_mutations_and_purges_idle_expired_record
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn enforces_room_and_global_agent_capacity() {
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
-    let repo = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let repo = start_writer(&fixture).await;
     let subject = actor("owner");
     let room = owned_room(&rooms).await;
     let first = accepted(&repo, admission(&room, &subject, "first", vec![])).await;
@@ -432,14 +403,12 @@ async fn enforces_room_and_global_agent_capacity() {
 #[tokio::test]
 #[ignore = "requires NEXIS_TEST_DATABASE_URL"]
 async fn existing_run_mutations_do_not_wait_for_unrelated_room_writes() {
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
     let subject = actor("owner");
     let room = owned_room(&rooms).await;
     let other_room = owned_room(&rooms).await;
-    let repo = SqlxAgentRunRepository::start(fixture.pool.clone())
-        .await
-        .unwrap();
+    let repo = start_writer(&fixture).await;
     let run = accepted(&repo, admission(&room, &subject, "run-key", vec![])).await;
     repo.mutate(&room.id, &run.id, &subject, RunMutation::Start, 0)
         .await
@@ -481,22 +450,13 @@ async fn existing_run_mutations_do_not_wait_for_unrelated_room_writes() {
 async fn rolls_back_admission_when_source_insert_wait_crosses_cutoff() {
     use std::time::Duration;
 
-    let fixture = fixture().await;
+    let fixture = Fixture::with_schema().await;
     let rooms = fixture.rooms();
-    let repo = Arc::new(
-        SqlxAgentRunRepository::start(fixture.pool.clone())
-            .await
-            .unwrap(),
-    );
+    let repo = Arc::new(start_writer(&fixture).await);
     let room = owned_room(&rooms).await;
     let message = rooms
         .send_authorized_message(
-            SendMessageCommand {
-                room_id: room.id.clone(),
-                sender: "owner".to_string(),
-                text: "synthetic source".to_string(),
-                reply_to: None,
-            },
+            message_without_reply(&room.id, "owner", "synthetic source"),
             None,
         )
         .await
