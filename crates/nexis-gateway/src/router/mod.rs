@@ -387,11 +387,15 @@ mod tests {
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
     use axum::response::Response;
-    use serde_json::{json, Value};
+    #[cfg(not(feature = "multi-tenant"))]
+    use serde_json::json;
+    use serde_json::Value;
     use tower::ServiceExt;
 
     use crate::auth::JwtConfig;
-    use crate::metrics::{OPERATION_THROUGHPUT_TOTAL, ROOMS_CREATED_TOTAL};
+    #[cfg(not(feature = "multi-tenant"))]
+    use crate::metrics::OPERATION_THROUGHPUT_TOTAL;
+    use crate::metrics::ROOMS_CREATED_TOTAL;
 
     async fn get(app: &Router, path: &str) -> Response {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -636,6 +640,7 @@ mod tests {
         assert!(response.headers().contains_key("x-correlation-id"));
     }
 
+    #[cfg(not(feature = "multi-tenant"))]
     #[tokio::test]
     async fn create_room_returns_201_and_room_identity() {
         let token = JwtConfig::test_token("test-user");
@@ -668,6 +673,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "multi-tenant"))]
     #[tokio::test]
     async fn create_room_validation_error_records_metric() {
         let token = JwtConfig::test_token("test-user");
@@ -695,6 +701,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "multi-tenant"))]
     #[tokio::test]
     async fn send_message_returns_404_for_unknown_room() {
         let token = JwtConfig::test_token("test-user");
@@ -713,6 +720,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
+    #[cfg(not(feature = "multi-tenant"))]
     #[tokio::test]
     async fn get_room_returns_messages_after_send() {
         let token = JwtConfig::test_token("test-user");
@@ -787,6 +795,7 @@ mod tests {
         let operations = [
             ("GET", "/v1/rooms", ""),
             ("POST", "/v1/rooms", r#"{"name":"general"}"#),
+            ("POST", "/v1/rooms", r#"{"name":"   "}"#),
             (
                 "POST",
                 "/v1/rooms",

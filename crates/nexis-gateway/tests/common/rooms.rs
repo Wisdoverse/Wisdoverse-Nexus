@@ -1,11 +1,15 @@
 use axum::{
     body::Body,
     http::{header, Request},
-    Router,
 };
-use serde_json::{json, Value};
 
-use crate::http::{json_body, request, send};
+use crate::http::request;
+#[cfg(not(feature = "multi-tenant"))]
+use {
+    crate::http::{json_body, send},
+    axum::Router,
+    serde_json::{json, Value},
+};
 
 pub fn json_request(method: &str, path: &str, auth: &str, body: impl Into<Body>) -> Request<Body> {
     request(method, path, auth)
@@ -14,6 +18,7 @@ pub fn json_request(method: &str, path: &str, auth: &str, body: impl Into<Body>)
         .unwrap()
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 pub async fn create_room(app: &Router, auth: &str, name: &str, topic: &str) -> String {
     let request = json_request(
         "POST",
@@ -29,6 +34,7 @@ pub async fn create_room(app: &Router, auth: &str, name: &str, topic: &str) -> S
         .to_string()
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 pub async fn send_message(
     app: &Router,
     auth: &str,
@@ -46,6 +52,7 @@ pub async fn send_message(
     send(app, request, status).await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 pub async fn get_room(app: &Router, auth: &str, room_id: &str) -> Value {
     let request = request("GET", &format!("/v1/rooms/{room_id}"), auth)
         .body(Body::empty())

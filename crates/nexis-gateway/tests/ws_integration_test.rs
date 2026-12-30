@@ -7,18 +7,24 @@
 //! - Connection Management (reconnect, cleanup)
 
 use axum::extract::ws::Message;
-use nexis_gateway::auth::JwtConfig;
-use nexis_gateway::connection::{ServerMessage, WebSocketState};
+use nexis_gateway::connection::WebSocketState;
 use nexis_gateway::router::ws_router::RouterState;
-use serde_json::json;
-use std::time::Duration;
-use tokio::{sync::mpsc, time::sleep};
+use tokio::sync::mpsc;
 
 #[path = "common/ws.rs"]
 pub mod ws;
 
-use ws::{generate_test_token, start_test_server, TestClient};
+use ws::start_test_server;
+#[cfg(not(feature = "multi-tenant"))]
+use {
+    nexis_gateway::{auth::JwtConfig, connection::ServerMessage},
+    serde_json::json,
+    std::time::Duration,
+    tokio::time::sleep,
+    ws::{generate_test_token, TestClient},
+};
 
+#[cfg(not(feature = "multi-tenant"))]
 fn join_room_message(room_id: &str) -> String {
     json!({
         "type": "join_room",
@@ -51,6 +57,7 @@ async fn multi_tenant_core_websocket_rejects_upgrade() {
     );
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_connection_established_successfully() {
     let (client, _handle) = TestClient::start().await;
@@ -61,6 +68,7 @@ async fn ws_connection_established_successfully() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_auth_with_valid_token_returns_success() {
     let (mut client, _handle) = TestClient::start().await;
@@ -82,6 +90,7 @@ async fn ws_auth_with_valid_token_returns_success() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_auth_with_invalid_token_returns_error() {
     let (mut client, _handle) = TestClient::start().await;
@@ -98,6 +107,7 @@ async fn ws_auth_with_invalid_token_returns_error() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_auth_with_expired_token_returns_error() {
     let (mut client, _handle) = TestClient::start().await;
@@ -112,8 +122,6 @@ async fn ws_auth_with_expired_token_returns_error() {
         iss: config.issuer.clone(),
         aud: config.audience.clone(),
         member_type: "human".to_string(),
-        #[cfg(feature = "multi-tenant")]
-        tenant_id: None,
     };
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
@@ -134,6 +142,7 @@ async fn ws_auth_with_expired_token_returns_error() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_message_before_auth_returns_auth_required() {
     let (mut client, _handle) = TestClient::start().await;
@@ -155,6 +164,7 @@ async fn ws_message_before_auth_returns_auth_required() {
 // Message Routing Tests
 // =============================================================================
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_join_room_returns_confirmation() {
     let (addr, handle) = start_test_server().await;
@@ -198,6 +208,7 @@ async fn ws_join_room_returns_confirmation() {
     handle.abort();
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_heartbeat_returns_ack() {
     let (mut client, _handle) = TestClient::start().await;
@@ -226,6 +237,7 @@ async fn ws_heartbeat_returns_ack() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_already_authenticated_error() {
     let (mut client, _handle) = TestClient::start().await;
@@ -247,6 +259,7 @@ async fn ws_already_authenticated_error() {
     client.close().await;
 }
 
+#[cfg(not(feature = "multi-tenant"))]
 #[tokio::test]
 async fn ws_invalid_message_format_returns_error() {
     let (mut client, _handle) = TestClient::start().await;

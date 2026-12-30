@@ -1,3 +1,5 @@
+#![cfg(not(feature = "multi-tenant"))]
+
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
