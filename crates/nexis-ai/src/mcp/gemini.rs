@@ -1,15 +1,9 @@
 use std::time::Duration;
 
-use crate::{
-    AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream, StreamChunk,
-};
+use crate::{AIProvider, GenerateRequest, GenerateResponse, ProviderError, ProviderStream};
 use async_trait::async_trait;
-use futures::StreamExt;
 use reqwest::StatusCode;
-use reqwest_eventsource::{retry::Never, Event, RequestBuilderExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 const DEFAULT_MODEL: &str = "gemini-1.5-flash";
@@ -214,79 +208,36 @@ impl AIProvider for GeminiProvider {
         let endpoint = parse_secure_endpoint(&endpoint_str)?;
         let request = self.stream_client.post(endpoint).json(&payload);
 
-        let mut event_source = request
-            .eventsource()
-            .map_err(|err| ProviderError::Transport(err.to_string()))?;
+        crate::providers::spawn_stream(request, parse_stream_event)
+    }
+}
 
-        event_source.set_retry_policy(Box::new(Never));
-
-        let (tx, rx) = mpsc::channel::<Result<StreamChunk, ProviderError>>(32);
-        tokio::spawn(async move {
-            let terminal = loop {
-                let event = tokio::select! {
-                    biased;
-                    () = tx.closed() => return,
-                    event = event_source.next() => event,
-                };
-                let message = match event {
-                    Some(Ok(Event::Open)) => continue,
-                    Some(Ok(Event::Message(message))) => message,
-                    Some(Err(err)) => {
-                        let message = match err {
-                            reqwest_eventsource::Error::Transport(err) => {
-                                // The request URL contains the Gemini API key.
-                                err.without_url().to_string()
-                            }
-                            err => err.to_string(),
-                        };
-                        break Err(ProviderError::Transport(message));
-                    }
-                    None => {
-                        break Err(ProviderError::Transport(
-                            "SSE ended before completion".into(),
-                        ));
-                    }
-                };
-
-                let chunk = match serde_json::from_str::<GeminiStreamEvent>(&message.data) {
-                    Ok(chunk) => chunk,
-                    Err(err) => break Err(ProviderError::Decode(err.to_string())),
-                };
-                if let Some(error) = chunk.error {
-                    break Err(ProviderError::Message(error.message));
-                }
-                let Some(candidate) = chunk.candidates.into_iter().next() else {
-                    continue;
-                };
-                let parts = match candidate.content.and_then(|content| content.parts) {
-                    Some(parts) => parts,
-                    None if candidate.finish_reason.is_some() => Vec::new(),
-                    None => {
-                        break Err(ProviderError::Decode(
-                            "missing parts in unfinished Gemini candidate".into(),
-                        ));
-                    }
-                };
-                for part in parts {
-                    if !part.text.is_empty()
-                        && tx
-                            .send(Ok(StreamChunk::Delta { text: part.text }))
-                            .await
-                            .is_err()
-                    {
-                        return;
-                    }
-                }
-                if candidate.finish_reason.is_some() {
-                    break Ok(StreamChunk::Done);
+fn parse_stream_event(
+    _event: &str,
+    data: &str,
+) -> Result<(impl Iterator<Item = String>, bool), ProviderError> {
+    let chunk = serde_json::from_str::<GeminiStreamEvent>(data)
+        .map_err(|err| ProviderError::Decode(err.to_string()))?;
+    if let Some(error) = chunk.error {
+        return Err(ProviderError::Message(error.message));
+    }
+    let (parts, finished) = match chunk.candidates.into_iter().next() {
+        Some(candidate) => {
+            let finished = candidate.finish_reason.is_some();
+            let parts = match candidate.content.and_then(|content| content.parts) {
+                Some(parts) => parts,
+                None if finished => Vec::new(),
+                None => {
+                    return Err(ProviderError::Decode(
+                        "missing parts in unfinished Gemini candidate".into(),
+                    ));
                 }
             };
-            drop(event_source);
-            let _ = tx.send(terminal).await;
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
-    }
+            (parts, finished)
+        }
+        None => (Vec::new(), false),
+    };
+    Ok((parts.into_iter().map(|part| part.text), finished))
 }
 
 #[derive(Debug, Serialize)]

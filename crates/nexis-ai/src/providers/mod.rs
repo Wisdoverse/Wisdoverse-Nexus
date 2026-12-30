@@ -8,6 +8,8 @@ pub mod openai;
 mod sse;
 
 pub(crate) use sse::build_stream_client;
+#[doc(hidden)]
+pub use sse::spawn_stream;
 
 pub use anthropic::AnthropicProvider;
 pub use openai::OpenAIProvider;
