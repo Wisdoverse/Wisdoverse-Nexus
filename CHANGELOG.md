@@ -10,6 +10,9 @@ versions. Breaking changes must be called out in release notes.
 
 ### Added
 
+- Added an optional [PostgreSQL room upgrade rehearsal](docs/en/guides/durable-rooms.md#rehearse-a-room-upgrade-and-rollback)
+  for schema 5 to 6 and rollback from the original backup.
+
 - Extended the PostgreSQL assistant recovery drill to verify confirmed erasures
   after restoring an older backup. See the [recovery guide](docs/en/guides/durable-rooms.md#reconcile-confirmed-erasures).
 
